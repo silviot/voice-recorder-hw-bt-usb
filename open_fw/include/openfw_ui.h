@@ -197,6 +197,17 @@ typedef struct {
 #define UI_BT_BG_XFER   2u
 #define UI_BT_BG_QUEUE  3u
 
+#define UI_HOME_MAX_TILES 6u
+
+typedef enum {
+    UI_HOME_TILE_LAST  = 0,
+    UI_HOME_TILE_FILES = 1, /* /record + /cassini */
+    UI_HOME_TILE_BOOKS = 2, /* /audiobooks (auto-shown when books_count > 0) */
+    UI_HOME_TILE_MUSIC = 3, /* /music (reserved for future Music tile, auto-shown when music_count > 0) */
+    UI_HOME_TILE_SETUP = 4,
+    UI_HOME_TILE_SYNC  = 5,
+} ui_home_tile_id_t;
+
 typedef struct {
     /* Global hardware telemetry */
     rtc_datetime_t now;
@@ -213,7 +224,12 @@ typedef struct {
     ui_settings_t  cfg;
 
     /* Home */
-    uint8_t        home_focus;      /* 0=Last, 1=Files (def), 2=Setup, 3=Sync */
+    uint8_t        home_focus;      /* 0 .. active_tiles - 1 (def 1=Files) */
+    uint8_t        rec_count_valid; /* 1 when rec_count holds /record+/cassini total */
+    uint8_t        last_in_books;   /* 1 when last_file lives under /audiobooks */
+    uint16_t       rec_count;       /* /record + /cassini item count for Files Home card */
+    uint16_t       books_count;     /* /audiobooks item count (>0 enables Books tile on Home) */
+    uint16_t       music_count;     /* /music item count (>0 enables Music tile on Home; 0 for now) */
     int            has_last;
     ui_file_entry_t last_file;
 
@@ -353,6 +369,22 @@ typedef struct {
 /* Same values as ui_transition_t (src/ui/ui_port.h). */
 #define UI_NAV_FORWARD 1u
 #define UI_NAV_BACK    2u
+
+static inline uint8_t ui_home_build_tiles(const ui_model_t *m, uint8_t out_tiles[UI_HOME_MAX_TILES])
+{
+    uint8_t n = 0u;
+    out_tiles[n++] = (uint8_t)UI_HOME_TILE_LAST;
+    out_tiles[n++] = (uint8_t)UI_HOME_TILE_FILES;
+    if (m && m->books_count > 0u) {
+        out_tiles[n++] = (uint8_t)UI_HOME_TILE_BOOKS;
+    }
+    if (m && m->music_count > 0u) {
+        out_tiles[n++] = (uint8_t)UI_HOME_TILE_MUSIC;
+    }
+    out_tiles[n++] = (uint8_t)UI_HOME_TILE_SETUP;
+    out_tiles[n++] = (uint8_t)UI_HOME_TILE_SYNC;
+    return n;
+}
 
 /* Request a push transition for the next render of the same screen. */
 static inline void ui_model_nav(ui_model_t *m, uint8_t dir)

@@ -679,6 +679,19 @@ static void check_bt_ui(ui_model_t *m)
     ui_render_screen(UI_SCR_BT, &b);
     assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), "Transcribing\xE2\x80\xA6") == 0);
     assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "In queue: 2") == 0);
+
+    /* 5-tile Home carousel (Books visible): Sync moves to slot 4 while Setup stays on slot 3. */
+    b.books_count = 3u;
+    b.music_count = 0u;
+    b.home_focus = 4u;
+    ui_render_screen(UI_SCR_HOME, &b);
+    s_now += 300u;
+    ui_port_task_handler();
+    ui_port_render_now();
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "*") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_4), "Q:2") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_4_0), "Transcribing\xE2\x80\xA6") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "In queue: 2") == 0);
 }
 #endif
 
@@ -803,6 +816,85 @@ int main(int argc, char **argv)
     m.home_focus = 99;
     ui_render_screen(UI_SCR_HOME, &m);
     assert(lv_obj_get_scroll_x(footer) == 3 * page_width);
+
+    /* 5-tile and 6-tile Home carousel stepping */
+    {
+        lv_obj_t *home_tiles[UI_HOME_MAX_TILES] = {
+            objects.home_tile_0, objects.home_tile_1, objects.home_tile_2,
+            objects.home_tile_3, objects.home_tile_4, objects.home_tile_5
+        };
+        uint8_t tile_ids[UI_HOME_MAX_TILES];
+
+        m.books_count = 3u;
+        m.music_count = 0u;
+        assert(ui_home_build_tiles(&m, tile_ids) == 5u);
+        assert(tile_ids[0] == UI_HOME_TILE_LAST && tile_ids[1] == UI_HOME_TILE_FILES &&
+               tile_ids[2] == UI_HOME_TILE_BOOKS && tile_ids[3] == UI_HOME_TILE_SETUP &&
+               tile_ids[4] == UI_HOME_TILE_SYNC);
+
+        for (int f = 0; f < 5; f++) {
+            m.home_focus = f;
+            ui_render_screen(UI_SCR_HOME, &m);
+            s_now += 300u;
+            ui_port_task_handler();
+            ui_port_render_now();
+            lv_coord_t exp_x = lv_obj_get_x(home_tiles[f]) +
+                (lv_obj_get_width(home_tiles[f]) - lv_obj_get_width(objects.home_focus_mark)) / 2;
+            assert(lv_obj_get_x(objects.home_focus_mark) == exp_x);
+            assert(lv_obj_get_scroll_x(footer) == f * page_width);
+            assert(lv_obj_get_scroll_x(objects.home_strip) == (f == 4 ? 39 : 0));
+        }
+
+        m.books_count = 3u;
+        m.music_count = 5u;
+        assert(ui_home_build_tiles(&m, tile_ids) == 6u);
+        assert(tile_ids[0] == UI_HOME_TILE_LAST && tile_ids[1] == UI_HOME_TILE_FILES &&
+               tile_ids[2] == UI_HOME_TILE_BOOKS && tile_ids[3] == UI_HOME_TILE_MUSIC &&
+               tile_ids[4] == UI_HOME_TILE_SETUP && tile_ids[5] == UI_HOME_TILE_SYNC);
+
+        m.home_focus = 0;
+        ui_render_screen(UI_SCR_HOME, &m);
+        s_now += 300u;
+        ui_port_task_handler();
+        ui_port_render_now();
+        assert(lv_obj_get_scroll_x(objects.home_strip) == 0);
+
+        for (int f = 1; f < 6; f++) {
+            m.home_focus = f;
+            ui_render_screen(UI_SCR_HOME, &m);
+            s_now += 300u;
+            ui_port_task_handler();
+            ui_port_render_now();
+            lv_coord_t exp_x = lv_obj_get_x(home_tiles[f]) +
+                (lv_obj_get_width(home_tiles[f]) - lv_obj_get_width(objects.home_focus_mark)) / 2;
+            assert(lv_obj_get_x(objects.home_focus_mark) == exp_x);
+            assert(lv_obj_get_scroll_x(footer) == f * page_width);
+            assert(lv_obj_get_scroll_x(objects.home_strip) == (f >= 4 ? (f - 3) * 39 : 0));
+        }
+
+        static const int32_t rev_strip_scroll[5] = { 0, 39, 78, 78, 78 };
+        for (int f = 4; f >= 0; f--) {
+            m.home_focus = f;
+            ui_render_screen(UI_SCR_HOME, &m);
+            s_now += 300u;
+            ui_port_task_handler();
+            ui_port_render_now();
+            lv_coord_t exp_x = lv_obj_get_x(home_tiles[f]) +
+                (lv_obj_get_width(home_tiles[f]) - lv_obj_get_width(objects.home_focus_mark)) / 2;
+            assert(lv_obj_get_x(objects.home_focus_mark) == exp_x);
+            assert(lv_obj_get_scroll_x(footer) == f * page_width);
+            assert(lv_obj_get_scroll_x(objects.home_strip) == rev_strip_scroll[f]);
+        }
+
+        /* Restore 4-tile Home focus=3 state for the following animation test */
+        m.books_count = 0u;
+        m.music_count = 0u;
+        m.home_focus = 3;
+        ui_render_screen(UI_SCR_HOME, &m);
+        s_now += 300u;
+        ui_port_task_handler();
+        ui_port_render_now();
+    }
 
     /* Enter recording while the return animation is running. */
     m.home_focus = 1;
@@ -1570,6 +1662,15 @@ int main(int argc, char **argv)
             if (lw + vw + 4 > 140) {
                 fprintf(stderr, "Settings Language row overflow for lang=%u (%s): lw=%d vw=%d\n",
                         (unsigned)lang, nam, (int)lw, (int)vw);
+                assert(0);
+            }
+            const char *books_lbl = ui_tr_lang(lang, UI_STR_TILE_BOOKS);
+            const char *music_lbl = ui_tr_lang(lang, UI_STR_TILE_MUSIC);
+            int32_t bw = lv_text_get_width(books_lbl, (uint32_t)strlen(books_lbl), &ui_font_sm, 0);
+            int32_t mw = lv_text_get_width(music_lbl, (uint32_t)strlen(music_lbl), &ui_font_sm, 0);
+            if (bw > 35 || mw > 35) {
+                fprintf(stderr, "Home tile label overflow for lang=%u (%s): books=%d music=%d\n",
+                        (unsigned)lang, nam, (int)bw, (int)mw);
                 assert(0);
             }
         }

@@ -117,139 +117,215 @@ void create_screen_home(void) {
             lv_obj_t *obj = lv_obj_create(parent_obj);
             lv_obj_remove_style_all(obj);
             lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-            objects.home_tile_0 = obj;
+            objects.home_strip = obj;
             lv_obj_set_pos(obj, 3, 16);
-            lv_obj_set_size(obj, 37, 37);
-            add_style_st_tile(obj);
+            lv_obj_set_size(obj, 154, 39);
+            lv_obj_set_style_bg_color(obj, lv_color_hex(0x070B14u), LV_PART_MAIN | LV_STATE_DEFAULT);
             {
                 lv_obj_t *parent_obj = obj;
                 {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_ic_0 = obj;
-                    lv_obj_set_pos(obj, 0, 4);
-                    lv_obj_set_size(obj, 37, 16);
-                    lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "\xE2\x96\xB6");
-                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_tile_0 = obj;
+                    lv_obj_set_pos(obj, 0, 0);
+                    lv_obj_set_size(obj, 37, 37);
+                    add_style_st_tile(obj);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_ic_0 = obj;
+                            lv_obj_set_pos(obj, 0, 4);
+                            lv_obj_set_size(obj, 37, 16);
+                            lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "\xE2\x96\xB6");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_lbl_0 = obj;
+                            lv_obj_set_pos(obj, 0, 22);
+                            lv_obj_set_size(obj, 37, 13);
+                            lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "Last");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                    }
                 }
                 {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_lbl_0 = obj;
-                    lv_obj_set_pos(obj, 0, 22);
-                    lv_obj_set_size(obj, 37, 13);
-                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "Last");
-                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_tile_1 = obj;
+                    lv_obj_set_pos(obj, 39, 0);
+                    lv_obj_set_size(obj, 37, 37);
+                    add_style_st_tile(obj);
+                    lv_obj_set_style_bg_color(obj, lv_color_hex(0x1F4E8Cu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_ic_1 = obj;
+                            lv_obj_set_pos(obj, 0, 4);
+                            lv_obj_set_size(obj, 37, 16);
+                            lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "=");
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_lbl_1 = obj;
+                            lv_obj_set_pos(obj, 0, 22);
+                            lv_obj_set_size(obj, 37, 13);
+                            lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "Files");
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                    }
+                }
+                {
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_tile_2 = obj;
+                    lv_obj_set_pos(obj, 78, 0);
+                    lv_obj_set_size(obj, 37, 37);
+                    add_style_st_tile(obj);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_ic_2 = obj;
+                            lv_obj_set_pos(obj, 0, 4);
+                            lv_obj_set_size(obj, 37, 16);
+                            lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "\xC2\xA7");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_lbl_2 = obj;
+                            lv_obj_set_pos(obj, 0, 22);
+                            lv_obj_set_size(obj, 37, 13);
+                            lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "Books");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                    }
+                }
+                {
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_tile_3 = obj;
+                    lv_obj_set_pos(obj, 117, 0);
+                    lv_obj_set_size(obj, 37, 37);
+                    add_style_st_tile(obj);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_ic_3 = obj;
+                            lv_obj_set_pos(obj, 0, 4);
+                            lv_obj_set_size(obj, 37, 16);
+                            lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "~");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_lbl_3 = obj;
+                            lv_obj_set_pos(obj, 0, 22);
+                            lv_obj_set_size(obj, 37, 13);
+                            lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "Music");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                    }
+                }
+                {
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_tile_4 = obj;
+                    lv_obj_set_pos(obj, 156, 0);
+                    lv_obj_set_size(obj, 37, 37);
+                    add_style_st_tile(obj);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_ic_4 = obj;
+                            lv_obj_set_pos(obj, 0, 4);
+                            lv_obj_set_size(obj, 37, 16);
+                            lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "*");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_lbl_4 = obj;
+                            lv_obj_set_pos(obj, 0, 22);
+                            lv_obj_set_size(obj, 37, 13);
+                            lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "Setup");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                    }
+                }
+                {
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_tile_5 = obj;
+                    lv_obj_set_pos(obj, 195, 0);
+                    lv_obj_set_size(obj, 37, 37);
+                    add_style_st_tile(obj);
+                    {
+                        lv_obj_t *parent_obj = obj;
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_ic_5 = obj;
+                            lv_obj_set_pos(obj, 0, 4);
+                            lv_obj_set_size(obj, 37, 16);
+                            lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "BT");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                        {
+                            lv_obj_t *obj = lv_label_create(parent_obj);
+                            objects.home_tile_lbl_5 = obj;
+                            lv_obj_set_pos(obj, 0, 22);
+                            lv_obj_set_size(obj, 37, 13);
+                            lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_label_set_text(obj, "Sync");
+                            lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                            lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                        }
+                    }
+                }
+                {
+                    lv_obj_t *obj = lv_obj_create(parent_obj);
+                    lv_obj_remove_style_all(obj);
+                    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+                    objects.home_focus_mark = obj;
+                    lv_obj_set_pos(obj, 48, 37);
+                    lv_obj_set_size(obj, 19, 2);
+                    lv_obj_set_style_bg_color(obj, lv_color_hex(0x42C8FFu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_set_style_bg_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_set_style_radius(obj, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
                 }
             }
-        }
-        {
-            lv_obj_t *obj = lv_obj_create(parent_obj);
-            lv_obj_remove_style_all(obj);
-            lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-            objects.home_tile_1 = obj;
-            lv_obj_set_pos(obj, 42, 16);
-            lv_obj_set_size(obj, 37, 37);
-            add_style_st_tile(obj);
-            lv_obj_set_style_bg_color(obj, lv_color_hex(0x1F4E8Cu), LV_PART_MAIN | LV_STATE_DEFAULT);
-            {
-                lv_obj_t *parent_obj = obj;
-                {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_ic_1 = obj;
-                    lv_obj_set_pos(obj, 0, 4);
-                    lv_obj_set_size(obj, 37, 16);
-                    lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "=");
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-                }
-                {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_lbl_1 = obj;
-                    lv_obj_set_pos(obj, 0, 22);
-                    lv_obj_set_size(obj, 37, 13);
-                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "Files");
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-                }
-            }
-        }
-        {
-            lv_obj_t *obj = lv_obj_create(parent_obj);
-            lv_obj_remove_style_all(obj);
-            lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-            objects.home_tile_2 = obj;
-            lv_obj_set_pos(obj, 81, 16);
-            lv_obj_set_size(obj, 37, 37);
-            add_style_st_tile(obj);
-            {
-                lv_obj_t *parent_obj = obj;
-                {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_ic_2 = obj;
-                    lv_obj_set_pos(obj, 0, 4);
-                    lv_obj_set_size(obj, 37, 16);
-                    lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "*");
-                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-                }
-                {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_lbl_2 = obj;
-                    lv_obj_set_pos(obj, 0, 22);
-                    lv_obj_set_size(obj, 37, 13);
-                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "Setup");
-                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-                }
-            }
-        }
-        {
-            lv_obj_t *obj = lv_obj_create(parent_obj);
-            lv_obj_remove_style_all(obj);
-            lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-            objects.home_tile_3 = obj;
-            lv_obj_set_pos(obj, 120, 16);
-            lv_obj_set_size(obj, 37, 37);
-            add_style_st_tile(obj);
-            {
-                lv_obj_t *parent_obj = obj;
-                {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_ic_3 = obj;
-                    lv_obj_set_pos(obj, 0, 4);
-                    lv_obj_set_size(obj, 37, 16);
-                    lv_obj_set_style_text_font(obj, &ui_font_md, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "BT");
-                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-                }
-                {
-                    lv_obj_t *obj = lv_label_create(parent_obj);
-                    objects.home_tile_lbl_3 = obj;
-                    lv_obj_set_pos(obj, 0, 22);
-                    lv_obj_set_size(obj, 37, 13);
-                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_label_set_text(obj, "Sync");
-                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
-                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-                }
-            }
-        }
-        {
-            lv_obj_t *obj = lv_obj_create(parent_obj);
-            lv_obj_remove_style_all(obj);
-            lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-            objects.home_focus_mark = obj;
-            lv_obj_set_pos(obj, 51, 53);
-            lv_obj_set_size(obj, 19, 2);
-            lv_obj_set_style_bg_color(obj, lv_color_hex(0x42C8FFu), LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_bg_opa(obj, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_radius(obj, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
         }
         {
             lv_obj_t *obj = lv_obj_create(parent_obj);
@@ -311,7 +387,7 @@ void create_screen_home(void) {
                     lv_obj_set_size(obj, 154, 12);
                     lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
-                    lv_label_set_text(obj, "Gain 20");
+                    lv_label_set_text(obj, "1 audiobook");
                     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
                 }
                 {
@@ -321,7 +397,7 @@ void create_screen_home(void) {
                     lv_obj_set_size(obj, 154, 12);
                     lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
-                    lv_label_set_text(obj, "Voice trigger off");
+                    lv_label_set_text(obj, "Audiobooks");
                     lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
                 }
@@ -332,13 +408,55 @@ void create_screen_home(void) {
                     lv_obj_set_size(obj, 154, 12);
                     lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
-                    lv_label_set_text(obj, "Bluetooth file sync");
+                    lv_label_set_text(obj, "1 track");
                     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
                 }
                 {
                     lv_obj_t *obj = lv_label_create(parent_obj);
                     objects.home_detail_3_1 = obj;
                     lv_obj_set_pos(obj, 462, 12);
+                    lv_obj_set_size(obj, 154, 12);
+                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+                    lv_label_set_text(obj, "Play from start");
+                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                }
+                {
+                    lv_obj_t *obj = lv_label_create(parent_obj);
+                    objects.home_detail_4_0 = obj;
+                    lv_obj_set_pos(obj, 616, 0);
+                    lv_obj_set_size(obj, 154, 12);
+                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+                    lv_label_set_text(obj, "Gain 20");
+                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                }
+                {
+                    lv_obj_t *obj = lv_label_create(parent_obj);
+                    objects.home_detail_4_1 = obj;
+                    lv_obj_set_pos(obj, 616, 12);
+                    lv_obj_set_size(obj, 154, 12);
+                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+                    lv_label_set_text(obj, "Voice trigger off");
+                    lv_obj_set_style_text_color(obj, lv_color_hex(0x9CB0CEu), LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                }
+                {
+                    lv_obj_t *obj = lv_label_create(parent_obj);
+                    objects.home_detail_5_0 = obj;
+                    lv_obj_set_pos(obj, 770, 0);
+                    lv_obj_set_size(obj, 154, 12);
+                    lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
+                    lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+                    lv_label_set_text(obj, "Bluetooth file sync");
+                    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                }
+                {
+                    lv_obj_t *obj = lv_label_create(parent_obj);
+                    objects.home_detail_5_1 = obj;
+                    lv_obj_set_pos(obj, 770, 12);
                     lv_obj_set_size(obj, 154, 12);
                     lv_obj_set_style_text_font(obj, &ui_font_sm, LV_PART_MAIN | LV_STATE_DEFAULT);
                     lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
@@ -364,6 +482,7 @@ void delete_screen_home(void) {
         objects.home_batt = 0;
         objects.home_batt_fill = 0;
         objects.home_batt_nub = 0;
+        objects.home_strip = 0;
         objects.home_tile_0 = 0;
         objects.home_tile_ic_0 = 0;
         objects.home_tile_lbl_0 = 0;
@@ -376,6 +495,12 @@ void delete_screen_home(void) {
         objects.home_tile_3 = 0;
         objects.home_tile_ic_3 = 0;
         objects.home_tile_lbl_3 = 0;
+        objects.home_tile_4 = 0;
+        objects.home_tile_ic_4 = 0;
+        objects.home_tile_lbl_4 = 0;
+        objects.home_tile_5 = 0;
+        objects.home_tile_ic_5 = 0;
+        objects.home_tile_lbl_5 = 0;
         objects.home_focus_mark = 0;
         objects.home_details = 0;
         objects.home_detail_0_0 = 0;
@@ -386,6 +511,10 @@ void delete_screen_home(void) {
         objects.home_detail_2_1 = 0;
         objects.home_detail_3_0 = 0;
         objects.home_detail_3_1 = 0;
+        objects.home_detail_4_0 = 0;
+        objects.home_detail_4_1 = 0;
+        objects.home_detail_5_0 = 0;
+        objects.home_detail_5_1 = 0;
     }
 }
 

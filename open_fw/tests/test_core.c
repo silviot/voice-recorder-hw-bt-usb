@@ -12,6 +12,7 @@
 
 #include "openfw_apmem.h"
 #include "openfw_bt_ui_pace.h"
+#include "openfw_browse_filter.h"
 #include "openfw_power_policy.h"
 #include "openfw_crypto.h"
 #include "openfw_cwx.h"
@@ -3907,6 +3908,132 @@ static void test_xrec_z(void)
     assert(wcrc == openfw_crc16_ccitt_false(&frame[6], 14u + wl));
 }
 
+static void test_browse_filter(void)
+{
+    assert(openfw_browse_eq_ci("DBROOT", "dbroot") == 1);
+    assert(openfw_browse_eq_ci("audiobooks", "AUDIOBOOKS") == 1);
+    assert(openfw_browse_eq_ci("book", "books") == 0);
+    assert(openfw_browse_starts_with_ci("/audiobooks/Book1", "/audiobooks") == 1);
+    assert(openfw_browse_starts_with_ci("/AUDIOBOOKS", "/audiobooks") == 1);
+    assert(openfw_browse_starts_with_ci("/audiobooks2", "/audiobooks") == 0);
+    assert(openfw_browse_ends_with_ci("CH01.WAV", ".wav") == 1);
+    assert(openfw_browse_ends_with_ci("notes.txt", ".wav") == 0);
+
+    char joined[16];
+    assert(openfw_browse_join_path(joined, (int)sizeof(joined), "/", "audiobooks") == 1);
+    assert(strcmp(joined, "/audiobooks") == 0);
+    assert(openfw_browse_join_path(joined, (int)sizeof(joined), "/audiobooks", "long_book_name") == 0);
+
+    assert(openfw_is_ignored_dir_name("DBROOT") == 1);
+    assert(openfw_is_ignored_dir_name("dbroot") == 1);
+    assert(openfw_is_ignored_dir_name("LOST.DIR") == 1);
+    assert(openfw_is_ignored_dir_name("System Volume Information") == 1);
+    assert(openfw_is_ignored_dir_name("$RECYCLE.BIN") == 1);
+    assert(openfw_is_ignored_dir_name(".Trash-1000") == 1);
+    assert(openfw_is_ignored_dir_name("Jekyll_Hyde") == 0);
+
+    exfat_entry_t wav_ok = { .is_dir = 0u };
+    snprintf(wav_ok.name, sizeof(wav_ok.name), "%s", "JH_01.wav");
+    assert(openfw_is_listable_wav_entry(&wav_ok) == 1);
+    exfat_entry_t wav_dot = { .is_dir = 0u };
+    snprintf(wav_dot.name, sizeof(wav_dot.name), "%s", "._JH_01.wav");
+    assert(openfw_is_listable_wav_entry(&wav_dot) == 0);
+
+    /* Synthetic exFAT image: LBA 4 = VBR, LBA 16..19 = FAT, LBA 20.. = Cluster 2.. */
+    memset(g_disk, 0, sizeof(g_disk));
+    g_disk[510] = 0x55u;
+    g_disk[511] = 0xAAu;
+    g_disk[0x1BEu + 4u] = 0x07u;
+    put_le32(&g_disk[0x1BEu + 8u], 4u);
+    put_le32(&g_disk[0x1BEu + 12u], MEM_DISK_SECTORS - 4u);
+
+    uint8_t *vbr = &g_disk[4u * 512u];
+    memcpy(&vbr[3], "EXFAT   ", 8u);
+    put_le64(&vbr[0x40], 4u);
+    put_le64(&vbr[0x48], MEM_DISK_SECTORS - 4u);
+    put_le32(&vbr[0x50], 12u); /* FatOffset -> LBA 16 */
+    put_le32(&vbr[0x54], 4u);  /* FatLength */
+    put_le32(&vbr[0x58], 16u); /* ClusterHeapOffset -> LBA 20 */
+    put_le32(&vbr[0x5C], 64u); /* ClusterCount */
+    put_le32(&vbr[0x60], 2u);  /* RootDirCluster = Cluster 2 */
+    vbr[0x6C] = 9u;            /* 512 B/sector */
+    vbr[0x6D] = 0u;            /* 1 sector/cluster */
+    vbr[510]  = 0x55u;
+    vbr[511]  = 0xAAu;
+
+    uint8_t *fat = &g_disk[16u * 512u];
+    put_le32(fat + 0u * 4u, 0xFFFFFFF8u);
+    for (uint32_t c = 1u; c < 32u; c++) {
+        put_le32(fat + c * 4u, 0xFFFFFFFFu);
+    }
+
+    /* Cluster 2 (LBA 20): root directory */
+    write_exfat_entry_set(&g_disk[(20u + 0u) * 512u + 0u * 96u], "DBROOT",     EXFAT_ATTR_DIR, 1u, 3u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 0u) * 512u + 1u * 96u], "audiobooks", EXFAT_ATTR_DIR, 1u, 5u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 0u) * 512u + 2u * 96u], "LOST.DIR",   EXFAT_ATTR_DIR, 1u, 12u, 512u);
+
+    /* Cluster 3 (LBA 21): /DBROOT -> db_wave.db + empty /DBROOT/ebook/ (Cluster 4 zeroed) */
+    write_exfat_entry_set(&g_disk[(20u + 1u) * 512u + 0u * 96u], "db_wave.db", 0x0020u,        1u, 30u, 128u);
+    write_exfat_entry_set(&g_disk[(20u + 1u) * 512u + 1u * 96u], "ebook",      EXFAT_ATTR_DIR, 1u, 4u, 512u);
+
+    /* Cluster 5 (LBA 23): /audiobooks */
+    write_exfat_entry_set(&g_disk[(20u + 3u) * 512u + 0u * 96u], "Notes_Only",  EXFAT_ATTR_DIR, 1u, 6u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 3u) * 512u + 1u * 96u], "Jekyll_Hyde", EXFAT_ATTR_DIR, 1u, 8u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 3u) * 512u + 2u * 96u], "Series",      EXFAT_ATTR_DIR, 1u, 9u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 3u) * 512u + 3u * 96u], "LOST.DIR",    EXFAT_ATTR_DIR, 1u, 12u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 3u) * 512u + 4u * 96u], ".hidden_dir", EXFAT_ATTR_DIR, 1u, 11u, 512u);
+
+    /* Cluster 6 (LBA 24): /audiobooks/Notes_Only -> readme.txt + empty_sub (Cluster 7 zeroed) */
+    write_exfat_entry_set(&g_disk[(20u + 4u) * 512u + 0u * 96u], "readme.txt", 0x0020u,        1u, 30u, 64u);
+    write_exfat_entry_set(&g_disk[(20u + 4u) * 512u + 1u * 96u], "empty_sub",  EXFAT_ATTR_DIR, 1u, 7u, 512u);
+
+    /* Cluster 8 (LBA 26): /audiobooks/Jekyll_Hyde -> .autoplay + ._JH_01.wav + JH_01.wav + JH_02.wav */
+    write_exfat_entry_set(&g_disk[(20u + 6u) * 512u + 0u * 96u], ".autoplay",   0x0020u, 1u, 30u, 0u);
+    write_exfat_entry_set(&g_disk[(20u + 6u) * 512u + 1u * 96u], "._JH_01.wav", 0x0020u, 1u, 30u, 4096u);
+    write_exfat_entry_set(&g_disk[(20u + 6u) * 512u + 2u * 96u], "JH_01.wav",   0x0020u, 1u, 30u, 1024u);
+    write_exfat_entry_set(&g_disk[(20u + 6u) * 512u + 3u * 96u], "JH_02.wav",   0x0020u, 1u, 30u, 1024u);
+
+    /* Cluster 9 (LBA 27): /audiobooks/Series -> Book1 (Cluster 10) -> Ch01.wav */
+    write_exfat_entry_set(&g_disk[(20u + 7u) * 512u + 0u * 96u], "Book1",    EXFAT_ATTR_DIR, 1u, 10u, 512u);
+    write_exfat_entry_set(&g_disk[(20u + 8u) * 512u + 0u * 96u], "Ch01.wav", 0x0020u,        1u, 30u, 1024u);
+
+    /* Cluster 11 (LBA 29): .hidden_dir contains Secret.wav (must remain hidden) */
+    write_exfat_entry_set(&g_disk[(20u + 9u) * 512u + 0u * 96u], "Secret.wav", 0x0020u, 1u, 30u, 512u);
+
+    /* Cluster 12 (LBA 30): LOST.DIR contains FOUND.WAV (must remain ignored) */
+    write_exfat_entry_set(&g_disk[(20u + 10u) * 512u + 0u * 96u], "FOUND.WAV", 0x0020u, 1u, 30u, 512u);
+
+    blkdev_t dev = { mem_read_sectors, NULL, MEM_DISK_SECTORS, NULL };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    exfat_entry_t ent;
+    uint32_t direct_wavs = 99u;
+
+    assert(exfat_find_path(&vol, "/DBROOT", &ent) == 0);
+    assert(openfw_is_ignored_dir_name(ent.name) == 1);
+    assert(openfw_dir_inspect_wavs(&vol, &ent, "/DBROOT", 56, NULL, &direct_wavs) == 0);
+    assert(direct_wavs == 0u);
+
+    assert(exfat_find_path(&vol, "/audiobooks/Notes_Only", &ent) == 0);
+    assert(openfw_dir_inspect_wavs(&vol, &ent, "/audiobooks/Notes_Only", 56, NULL, &direct_wavs) == 0);
+    assert(direct_wavs == 0u);
+
+    assert(exfat_find_path(&vol, "/audiobooks/Jekyll_Hyde", &ent) == 0);
+    assert(openfw_dir_inspect_wavs(&vol, &ent, "/audiobooks/Jekyll_Hyde", 56, NULL, &direct_wavs) == 1);
+    assert(direct_wavs == 2u);
+
+    assert(exfat_find_path(&vol, "/audiobooks/Series", &ent) == 0);
+    assert(openfw_dir_inspect_wavs(&vol, &ent, "/audiobooks/Series", 56, NULL, &direct_wavs) == 1);
+    assert(direct_wavs == 0u);
+    assert(openfw_dir_inspect_wavs(&vol, &ent, "/audiobooks/Series", 20, NULL, &direct_wavs) == 0);
+
+    assert(openfw_count_media_root_wavs(&vol, "/audiobooks", 56, 96u, NULL) == 2u);
+    assert(openfw_count_media_root_wavs(&vol, "/music", 56, 96u, NULL) == 0u);
+
+    printf("  [PASS] browse_filter (ignored dirs, nested empty, Jekyll_Hyde, transitive Series)\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -3939,6 +4066,7 @@ int main(int argc, char **argv)
     test_bt_ui_pace();
     test_auto_poweroff_policy();
     test_completed_sync_idle();
+    test_browse_filter();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

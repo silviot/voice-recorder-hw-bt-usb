@@ -96,34 +96,36 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 
 ```text
 /
-├── record/                     # On-device voice recordings saved by recorder.c
+├── record/                     # On-device voice recordings saved by recorder.c (browsed in Home -> Files)
 │   ├── REC_0001.wav            # 16 kHz mono/stereo PCM WAV (newest-first in Files root)
 │   ├── REC_0001.cwx            # Optional synced word-timed transcript sidecar (CWX1)
-│   └── <subfolder>/            # Optional nested folders (also surfaced in Files root)
-├── audiobooks/                 # Recommended location for multi-chapter audiobooks / audio folders
-│   └── <Book_Name>/            # Surfaced as a folder row ("Book Name", "<N> ▶") in Files root
+│   └── <subfolder>/            # Optional nested folders containing .wavs (surfaced in Files root)
+├── audiobooks/                 # Dedicated audiobook library (browsed in auto-showing Home -> Books tile)
+│   └── <Book_Name>/            # Surfaced as a folder row ("Book Name", "<N> ▶") in Books root
 │       ├── .autoplay           # Optional marker (any content, may be empty): continue to next chapter
 │       ├── .autoplay.state     # Firmware-written 16 KiB memory (per-file positions + last focus); safe to delete
 │       ├── 01_Cap1.wav         # Chapters listed ascending (A–Z) inside the folder
 │       └── 01_Cap1.cwx         # Optional synced UTF-8 transcript sidecar per chapter
-├── cassini/                    # Firmware state & metadata
+├── cassini/                    # Firmware state & metadata (subfolders/WAVs surfaced in Home -> Files)
 │   ├── settings.bin            # Persisted UI/audio settings + last played file & resume offset
-│   └── <subfolder>/            # Optional nested audio folders (also surfaced in Files root)
+│   └── <subfolder>/            # Optional nested audio folders (surfaced in Files root)
 ├── cassini.key                 # +XREC v5 paired host key ("CSK5" + 32 B)
 ├── bt_bonds.bin                # BT=1: phone-mode Bluedroid bonds (bt_port/bt_xrec_fw.c)
 ├── bt_phone_cfg.bin            # BT=1: phone-mode auto-sync & auto-off preferences
 ├── bt_hp_bonds.bin             # BT=1: headphones-mode bonds (headsets)
 ├── bt_hp_cfg.bin               # BT=1: headphones settings (output mode, volume, last headset)
-├── update.up                   # Optional SD OTA firmware update package (Stage-1 HLKJ)
-└── <Custom_Folder>/            # Any other non-empty root folder (excluding dotfiles, System Volume Information, $RECYCLE.BIN)
+└── update.up                   # Optional SD OTA firmware update package (Stage-1 HLKJ)
 ```
+
+Other files and folders at disk root `/` (including stock/OS folders such as `DBROOT`, `LOST.DIR`, `System Volume Information`, and `$RECYCLE.BIN`) are ignored by the UI browser; `/music/` is reserved for a future **Music** tile (auto-hidden while empty).
 
 A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ignored: bonds are not migrated
 (docs/BLUETOOTH_BLUEDROID_PLAN.md D8), so phones and headsets pair again once.
 
-### File Browser Rules (`src/main.c`, `src/ui/ui_screens.c`)
-- **Root `Files` view:** Shows all non-empty subfolders discovered under `/audiobooks/`, `/cassini/`, `/record/`, and `/` (sorted A–Z with an amber dot and `<N> ▶` chapter count), followed by loose `.wav` files from `/record/`, `/cassini/`, and `/` sorted **newest-first** (up to `96` entries per view).
-- **Inside a folder (`OK` to enter, `BACK` to return):** Shows any nested subfolders first, followed by `.wav` files sorted **ascending (A–Z)** so audiobook chapters play in order. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
+### File Browser Rules (`src/main.c`, `src/ui/ui_screens.c`, `include/openfw_browse_filter.h`)
+- **Dedicated Home libraries (`Files` & `Books`):** Disk root `/` is ignored. The **Files** Home tile shows non-empty subfolders and loose `.wav` files under `/record/` and `/cassini/` (subfolders A–Z first, then loose `.wav` files newest-first, up to `96` entries per view). The **Books** Home tile appears automatically on Home when `/audiobooks/` has at least one listable `.wav` (directly or in a non-empty subfolder) and stays hidden when `/audiobooks/` is missing or empty; **Last** resumes whichever recording or audiobook track was played most recently.
+- **Transitive empty- & system-folder filtering:** Any directory tree with zero listable `.wav` files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Files** and **Books**.
+- **Inside a folder (`OK` to enter, `BACK` to step up):** Shows any non-empty nested subfolders first, followed by `.wav` files sorted **ascending (A–Z)** so audiobook chapters play in order; pressing `BACK` steps cleanly up nested folders to the enclosing library root (`Files` or `Books`) before returning Home. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).
 - **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as `<stem>.wav` is automatically matched and displayed as live karaoke captions during playback.
 - **Hidden files:** Names starting with `.` (the `.autoplay` marker, the `.autoplay.state` memory file, macOS `._*` AppleDouble twins) are never listed as tracks, counted as chapters, or returned by `+XREC:LS`; dot-directories are never listed as folders or counted as subfolders either.

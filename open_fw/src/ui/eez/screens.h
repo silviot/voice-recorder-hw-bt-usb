@@ -54,6 +54,7 @@ typedef struct _objects_t {
     lv_obj_t *home_batt;
     lv_obj_t *home_batt_fill;
     lv_obj_t *home_batt_nub;
+    lv_obj_t *home_strip;
     lv_obj_t *home_tile_0;
     lv_obj_t *home_tile_ic_0;
     lv_obj_t *home_tile_lbl_0;
@@ -66,6 +67,12 @@ typedef struct _objects_t {
     lv_obj_t *home_tile_3;
     lv_obj_t *home_tile_ic_3;
     lv_obj_t *home_tile_lbl_3;
+    lv_obj_t *home_tile_4;
+    lv_obj_t *home_tile_ic_4;
+    lv_obj_t *home_tile_lbl_4;
+    lv_obj_t *home_tile_5;
+    lv_obj_t *home_tile_ic_5;
+    lv_obj_t *home_tile_lbl_5;
     lv_obj_t *home_focus_mark;
     lv_obj_t *home_details;
     lv_obj_t *home_detail_0_0;
@@ -76,6 +83,10 @@ typedef struct _objects_t {
     lv_obj_t *home_detail_2_1;
     lv_obj_t *home_detail_3_0;
     lv_obj_t *home_detail_3_1;
+    lv_obj_t *home_detail_4_0;
+    lv_obj_t *home_detail_4_1;
+    lv_obj_t *home_detail_5_0;
+    lv_obj_t *home_detail_5_1;
     lv_obj_t *rec_bar;
     lv_obj_t *rec_bar_ic;
     lv_obj_t *rec_bar_l;

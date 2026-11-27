@@ -20,10 +20,15 @@
 #endif
 
 static lv_image_dsc_t          s_spec_dsc;
-static enum ScreensEnum        s_active_eez_scr = (enum ScreensEnum)0;
-static lv_obj_t               *s_home_bound_view = NULL;
-static const ui_spectrogram_t *s_last_spec_ptr  = NULL;
-static uint32_t                s_last_spec_sig  = 0u;
+static enum ScreensEnum        s_active_eez_scr   = (enum ScreensEnum)0;
+static lv_obj_t               *s_home_bound_view  = NULL;
+static lv_obj_t               *s_home_bound_strip = NULL;
+static uint8_t                 s_home_prev_n      = 0u;
+static uint8_t                 s_home_prev_tiles[UI_HOME_MAX_TILES];
+static uint8_t                 s_home_win_start   = 0u;
+static uint8_t                 s_home_prev_focus  = 0u;
+static const ui_spectrogram_t *s_last_spec_ptr    = NULL;
+static uint32_t                s_last_spec_sig    = 0u;
 
 #define TR_ROW_H         16
 #define TR_TRACK_REST_Y  (-19)
@@ -416,6 +421,18 @@ static void bind_scrollbar(lv_obj_t *thumb, int total, int scroll, int visible, 
 /* =========================================================================
  * Per-Screen Data Binders
  * ========================================================================= */
+/* Match home_strip carousel animation cadence with home_details. */
+static void home_strip_scroll_event(lv_event_t *event)
+{
+    if (lv_event_get_code(event) == LV_EVENT_SCROLL_BEGIN) {
+        lv_anim_t *anim = lv_event_get_param(event);
+        if (anim) {
+            lv_anim_set_duration(anim, 90u);
+            lv_anim_set_path_cb(anim, lv_anim_path_ease_in_out);
+        }
+    }
+}
+
 /* The footer and underline share one native scroll animation. */
 static void home_scroll_event(lv_event_t *event)
 {
@@ -458,7 +475,8 @@ static void bt_xfer_sizes(char *dst, int cap, uint32_t done, uint32_t total)
     lv_snprintf(dst, (uint32_t)cap, "%s / %s", ds, ts);
 }
 
-static void bind_home_detail(const ui_model_t *m, unsigned page, lv_obj_t *title, lv_obj_t *detail)
+static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
+                             lv_obj_t *title, lv_obj_t *detail)
 {
     char l1[64] = "", l2[64] = "";
     uint32_t col1 = UI_HEX_TEXT;
@@ -466,7 +484,7 @@ static void bind_home_detail(const ui_model_t *m, unsigned page, lv_obj_t *title
         lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_STORAGE_ERROR));
         lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_CONNECT_USB_CHECK));
         col1 = UI_HEX_RED;
-    } else if (page == 0u) {
+    } else if (tile_id == UI_HOME_TILE_LAST) {
         if (!m->has_last) {
             lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_NOTHING_PLAYED));
             col1 = UI_HEX_DIM;
@@ -482,13 +500,25 @@ static void bind_home_detail(const ui_model_t *m, unsigned page, lv_obj_t *title
                 lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_PLAY_FROM_START));
             }
         }
-    } else if (page == 1u) {
+    } else if (tile_id == UI_HOME_TILE_FILES) {
         char free_s[20];
+        int rc = m->rec_count_valid ? (int)m->rec_count : m->file_count;
         ui_format_free_time(free_s, (int)sizeof(free_s), m->sd_free_sec);
-        lv_snprintf(l1, sizeof(l1), "%d %s", m->file_count,
-                    ui_tr((m->file_count == 1) ? UI_STR_RECORDING_ONE : UI_STR_RECORDING_MANY));
+        lv_snprintf(l1, sizeof(l1), "%d %s", rc,
+                    ui_tr((rc == 1) ? UI_STR_RECORDING_ONE : UI_STR_RECORDING_MANY));
         lv_snprintf(l2, sizeof(l2), ui_tr(UI_STR_SPACE_LEFT_FMT), free_s);
-    } else if (page == 2u) {
+    } else if (tile_id == UI_HOME_TILE_BOOKS) {
+        lv_snprintf(l1, sizeof(l1), "%u %s", (unsigned)m->books_count,
+                    ui_tr((m->books_count == 1u) ? UI_STR_BOOK_ONE : UI_STR_BOOK_MANY));
+        if (m->has_last && m->last_in_books) {
+            format_file_title(l2, (int)sizeof(l2), &m->now, &m->last_file);
+        } else {
+            lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_AUDIOBOOKS));
+        }
+    } else if (tile_id == UI_HOME_TILE_MUSIC) {
+        lv_snprintf(l1, sizeof(l1), "%u %s", (unsigned)m->music_count, ui_tr(UI_STR_TILE_MUSIC));
+        lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_PLAY_FROM_START));
+    } else if (tile_id == UI_HOME_TILE_SETUP) {
         lv_snprintf(l1, sizeof(l1), "%s \xC2\xB7 %s",
                     (m->cfg.channels == 1u) ? "1ch" : "2ch",
                     sound_mode_name(m->cfg.sound_mode));
@@ -524,6 +554,30 @@ static void bind_home_detail(const ui_model_t *m, unsigned page, lv_obj_t *title
     set_changed_text(detail, l2);
 }
 
+static const char *home_tile_icon(ui_home_tile_id_t id)
+{
+    switch (id) {
+    case UI_HOME_TILE_LAST:  return "\xE2\x96\xB6";
+    case UI_HOME_TILE_FILES: return "=";
+    case UI_HOME_TILE_BOOKS: return "\xC2\xA7";
+    case UI_HOME_TILE_MUSIC: return "~";
+    case UI_HOME_TILE_SETUP: return "*";
+    case UI_HOME_TILE_SYNC:  default: return "BT";
+    }
+}
+
+static ui_str_id_t home_tile_label_id(ui_home_tile_id_t id)
+{
+    switch (id) {
+    case UI_HOME_TILE_LAST:  return UI_STR_TILE_LAST;
+    case UI_HOME_TILE_FILES: return UI_STR_TILE_FILES;
+    case UI_HOME_TILE_BOOKS: return UI_STR_TILE_BOOKS;
+    case UI_HOME_TILE_MUSIC: return UI_STR_TILE_MUSIC;
+    case UI_HOME_TILE_SETUP: return UI_STR_TILE_SETUP;
+    case UI_HOME_TILE_SYNC:  default: return UI_STR_TILE_SYNC;
+    }
+}
+
 static void bind_home(const ui_model_t *m, bool entering)
 {
     char date_str[28];
@@ -535,86 +589,157 @@ static void bind_home(const ui_model_t *m, bool entering)
                     objects.home_batt_fill, objects.home_batt_nub,
                     m, UI_COL_BAR, UI_COL_DIM, UI_ICON_NONE, UI_COL_TEXT, date_str, NULL, NULL, 0);
 
-    lv_obj_t *tiles[4] = { objects.home_tile_0, objects.home_tile_1, objects.home_tile_2, objects.home_tile_3 };
-    lv_obj_t *ics[4]   = { objects.home_tile_ic_0, objects.home_tile_ic_1, objects.home_tile_ic_2, objects.home_tile_ic_3 };
-    lv_obj_t *lbls[4]  = { objects.home_tile_lbl_0, objects.home_tile_lbl_1, objects.home_tile_lbl_2, objects.home_tile_lbl_3 };
-    set_changed_text(lbls[0], ui_tr(UI_STR_TILE_LAST));
-    set_changed_text(lbls[1], ui_tr(UI_STR_TILE_FILES));
-    set_changed_text(lbls[2], ui_tr(UI_STR_TILE_SETUP));
-    set_changed_text(lbls[3], ui_tr(UI_STR_TILE_SYNC));
-    static uint8_t previous_focus;
-    uint8_t focus = (m->home_focus < 4u) ? m->home_focus : 3u;
-    if (entering || focus != previous_focus) {
-        for (int i = 0; i < 4; i++) {
-            if (!entering && i != previous_focus && i != focus) continue;
-            bool selected = i == focus;
+    lv_obj_t *tiles[UI_HOME_MAX_TILES] = {
+        objects.home_tile_0, objects.home_tile_1, objects.home_tile_2,
+        objects.home_tile_3, objects.home_tile_4, objects.home_tile_5
+    };
+    lv_obj_t *ics[UI_HOME_MAX_TILES] = {
+        objects.home_tile_ic_0, objects.home_tile_ic_1, objects.home_tile_ic_2,
+        objects.home_tile_ic_3, objects.home_tile_ic_4, objects.home_tile_ic_5
+    };
+    lv_obj_t *lbls[UI_HOME_MAX_TILES] = {
+        objects.home_tile_lbl_0, objects.home_tile_lbl_1, objects.home_tile_lbl_2,
+        objects.home_tile_lbl_3, objects.home_tile_lbl_4, objects.home_tile_lbl_5
+    };
+    lv_obj_t *titles[UI_HOME_MAX_TILES] = {
+        objects.home_detail_0_0, objects.home_detail_1_0, objects.home_detail_2_0,
+        objects.home_detail_3_0, objects.home_detail_4_0, objects.home_detail_5_0
+    };
+    lv_obj_t *details[UI_HOME_MAX_TILES] = {
+        objects.home_detail_0_1, objects.home_detail_1_1, objects.home_detail_2_1,
+        objects.home_detail_3_1, objects.home_detail_4_1, objects.home_detail_5_1
+    };
+
+    uint8_t tile_ids[UI_HOME_MAX_TILES];
+    uint8_t n_tiles = ui_home_build_tiles(m, tile_ids);
+    uint8_t focus   = (m->home_focus < n_tiles) ? m->home_focus : (uint8_t)(n_tiles - 1u);
+
+    bool layout_changed = entering || (n_tiles != s_home_prev_n);
+    for (uint8_t i = 0u; !layout_changed && i < n_tiles; i++) {
+        if (tile_ids[i] != s_home_prev_tiles[i]) {
+            layout_changed = true;
+        }
+    }
+
+    for (uint8_t i = 0u; i < UI_HOME_MAX_TILES; i++) {
+        bool hidden = (i >= n_tiles);
+        set_hidden(tiles[i], hidden);
+        set_hidden(titles[i], hidden);
+        set_hidden(details[i], hidden);
+        if (!hidden) {
+            ui_home_tile_id_t tid = (ui_home_tile_id_t)tile_ids[i];
+            set_changed_text(lbls[i], ui_tr(home_tile_label_id(tid)));
+#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+            if (tid != UI_HOME_TILE_SYNC) {
+                set_changed_text(ics[i], home_tile_icon(tid));
+            }
+#else
+            set_changed_text(ics[i], home_tile_icon(tid));
+#endif
+        }
+    }
+
+    uint8_t win_start = 0u;
+    if (n_tiles > 4u) {
+        win_start = (entering || layout_changed) ? 0u : s_home_win_start;
+        if (focus < win_start) {
+            win_start = focus;
+        } else if (focus > (uint8_t)(win_start + 3u)) {
+            win_start = (uint8_t)(focus - 3u);
+        }
+        if (win_start > (uint8_t)(n_tiles - 4u)) {
+            win_start = (uint8_t)(n_tiles - 4u);
+        }
+    }
+
+    if (entering || layout_changed || focus != s_home_prev_focus) {
+        for (uint8_t i = 0u; i < n_tiles; i++) {
+            if (!entering && !layout_changed && i != s_home_prev_focus && i != focus) {
+                continue;
+            }
+            bool selected = (i == focus);
             set_changed_bg_color(tiles[i], lv_color_hex(selected ? UI_HEX_PILL : UI_HEX_TILE));
             lv_color_t ink = lv_color_hex(selected ? UI_HEX_TEXT : UI_HEX_DIM);
             set_changed_text_color(ics[i], ink);
             set_changed_text_color(lbls[i], ink);
         }
 
-        lv_obj_t *view = objects.home_details;
-        if (entering) {
-            if (view != s_home_bound_view) {
-                s_home_bound_view = view;
-                lv_obj_set_scrollbar_mode(view, LV_SCROLLBAR_MODE_OFF);
-                lv_obj_add_event_cb(view, home_scroll_event, LV_EVENT_SCROLL_BEGIN, NULL);
-                lv_obj_add_event_cb(view, home_scroll_event, LV_EVENT_SCROLL, NULL);
-            }
-            int32_t first_x = lv_obj_get_style_x(tiles[0], LV_PART_MAIN);
-            int32_t stride  = lv_obj_get_style_x(tiles[1], LV_PART_MAIN) - first_x;
-            int32_t center  = (lv_obj_get_style_width(tiles[0], LV_PART_MAIN) -
-                               lv_obj_get_style_width(objects.home_focus_mark, LV_PART_MAIN)) / 2;
+        lv_obj_t *strip = objects.home_strip;
+        lv_obj_t *view  = objects.home_details;
+        if (strip != s_home_bound_strip) {
+            s_home_bound_strip = strip;
+            lv_obj_set_scrollbar_mode(strip, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_add_event_cb(strip, home_strip_scroll_event, LV_EVENT_SCROLL_BEGIN, NULL);
+        }
+        if (view != s_home_bound_view) {
+            s_home_bound_view = view;
+            lv_obj_set_scrollbar_mode(view, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_add_event_cb(view, home_scroll_event, LV_EVENT_SCROLL_BEGIN, NULL);
+            lv_obj_add_event_cb(view, home_scroll_event, LV_EVENT_SCROLL, NULL);
+        }
+        int32_t first_x = lv_obj_get_style_x(tiles[0], LV_PART_MAIN);
+        int32_t stride  = lv_obj_get_style_x(tiles[1], LV_PART_MAIN) - first_x;
+        if (entering || layout_changed) {
+            int32_t center = (lv_obj_get_style_width(tiles[0], LV_PART_MAIN) -
+                              lv_obj_get_style_width(objects.home_focus_mark, LV_PART_MAIN)) / 2;
             set_changed_x(objects.home_focus_mark, first_x + center + (int32_t)focus * stride);
+            lv_obj_update_layout(strip);
+            lv_obj_update_layout(view);
+        }
+        if (entering || layout_changed || win_start != s_home_win_start) {
+            lv_obj_scroll_to_x(strip, (int32_t)win_start * stride,
+                               (entering || layout_changed) ? LV_ANIM_OFF : LV_ANIM_ON);
         }
         lv_obj_scroll_to_x(view, focus * lv_obj_get_style_width(view, LV_PART_MAIN),
-                           entering ? LV_ANIM_OFF : LV_ANIM_ON);
-        previous_focus = focus;
+                           (entering || layout_changed) ? LV_ANIM_OFF : LV_ANIM_ON);
+
+        s_home_prev_n = n_tiles;
+        for (uint8_t i = 0u; i < UI_HOME_MAX_TILES; i++) {
+            s_home_prev_tiles[i] = (i < n_tiles) ? tile_ids[i] : 0xFFu;
+        }
+        s_home_win_start  = win_start;
+        s_home_prev_focus = focus;
     }
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     {
-        char ic3[12] = "BT";
-        uint32_t ic3_col = (focus == 3u) ? UI_HEX_TEXT : UI_HEX_DIM;
+        uint8_t sync_idx = (uint8_t)(n_tiles - 1u);
+        char ic_sync[12] = "BT";
+        uint32_t ic_col = (focus == sync_idx) ? UI_HEX_TEXT : UI_HEX_DIM;
         if (m->bt_bg_state == UI_BT_BG_XFER) {
             if (!m->bt_xfer_up && m->bt_xfer_total > 0u) {
-                lv_snprintf(ic3, sizeof(ic3), "\xE2\x96\xBC%u%%", (unsigned)(m->bt_pct > 99u ? 99u : m->bt_pct));
-                if (lv_text_get_width(ic3, (uint32_t)lv_strlen(ic3), &ui_font_md, 0) > 35) {
-                    lv_snprintf(ic3, sizeof(ic3), "%u%%", (unsigned)(m->bt_pct > 99u ? 99u : m->bt_pct));
+                lv_snprintf(ic_sync, sizeof(ic_sync), "\xE2\x96\xBC%u%%", (unsigned)(m->bt_pct > 99u ? 99u : m->bt_pct));
+                if (lv_text_get_width(ic_sync, (uint32_t)lv_strlen(ic_sync), &ui_font_md, 0) > 35) {
+                    lv_snprintf(ic_sync, sizeof(ic_sync), "%u%%", (unsigned)(m->bt_pct > 99u ? 99u : m->bt_pct));
                 }
             } else {
-                lv_snprintf(ic3, sizeof(ic3), "%sBT", m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC");
+                lv_snprintf(ic_sync, sizeof(ic_sync), "%sBT", m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC");
             }
-            if (focus != 3u) {
-                ic3_col = m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN;
+            if (focus != sync_idx) {
+                ic_col = m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN;
             }
         } else if (m->bt_bg_state == UI_BT_BG_QUEUE && m->bt_sync_pending > 0u) {
-            lv_snprintf(ic3, sizeof(ic3), "Q:%u", (unsigned)(m->bt_sync_pending > 99u ? 99u : m->bt_sync_pending));
-            if (focus != 3u) {
-                ic3_col = UI_HEX_CYAN;
+            lv_snprintf(ic_sync, sizeof(ic_sync), "Q:%u", (unsigned)(m->bt_sync_pending > 99u ? 99u : m->bt_sync_pending));
+            if (focus != sync_idx) {
+                ic_col = UI_HEX_CYAN;
             }
         } else if (m->bt_bg_state == UI_BT_BG_CONN || m->bt_bg_syncing) {
-            lv_snprintf(ic3, sizeof(ic3), "BT\xE2\x80\xA6");
-            if (focus != 3u) {
-                ic3_col = UI_HEX_CYAN;
+            lv_snprintf(ic_sync, sizeof(ic_sync), "BT\xE2\x80\xA6");
+            if (focus != sync_idx) {
+                ic_col = UI_HEX_CYAN;
             }
         } else if (m->bt_auto_sync && m->bt_unsynced_count > 0u) {
-            lv_snprintf(ic3, sizeof(ic3), "Q:%u", (unsigned)(m->bt_unsynced_count > 99u ? 99u : m->bt_unsynced_count));
-            if (focus != 3u) {
-                ic3_col = UI_HEX_AMBER;
+            lv_snprintf(ic_sync, sizeof(ic_sync), "Q:%u", (unsigned)(m->bt_unsynced_count > 99u ? 99u : m->bt_unsynced_count));
+            if (focus != sync_idx) {
+                ic_col = UI_HEX_AMBER;
             }
         }
-        set_changed_text(ics[3], ic3);
-        set_changed_text_color(ics[3], lv_color_hex(ic3_col));
+        set_changed_text(ics[sync_idx], ic_sync);
+        set_changed_text_color(ics[sync_idx], lv_color_hex(ic_col));
     }
 #endif
 
-    lv_obj_t *titles[] = {objects.home_detail_0_0, objects.home_detail_1_0,
-                          objects.home_detail_2_0, objects.home_detail_3_0};
-    lv_obj_t *details[] = {objects.home_detail_0_1, objects.home_detail_1_1,
-                           objects.home_detail_2_1, objects.home_detail_3_1};
-    for (unsigned page = 0; page < 4; page++) {
-        bind_home_detail(m, page, titles[page], details[page]);
+    for (uint8_t page = 0u; page < n_tiles; page++) {
+        bind_home_detail(m, (ui_home_tile_id_t)tile_ids[page], titles[page], details[page]);
     }
 }
 
@@ -1832,7 +1957,8 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
     }
     if (entering) {
         /* loadScreen() frees the previous screen; clear cached pointers in case TLSF reuses the address. */
-        s_home_bound_view = NULL;
+        s_home_bound_view  = NULL;
+        s_home_bound_strip = NULL;
     }
     loadScreen(target);
     s_active_eez_scr = target;

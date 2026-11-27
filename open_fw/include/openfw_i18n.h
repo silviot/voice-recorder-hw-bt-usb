@@ -44,6 +44,8 @@ typedef enum {
     /* Home tiles & details */
     UI_STR_TILE_LAST,
     UI_STR_TILE_FILES,
+    UI_STR_TILE_BOOKS,
+    UI_STR_TILE_MUSIC,         /* reserved for future Music tile */
     UI_STR_TILE_SETUP,
     UI_STR_TILE_SYNC,
     UI_STR_STORAGE_ERROR,
@@ -53,6 +55,9 @@ typedef enum {
     UI_STR_PLAY_FROM_START,
     UI_STR_RECORDING_ONE,
     UI_STR_RECORDING_MANY,
+    UI_STR_AUDIOBOOKS,
+    UI_STR_BOOK_ONE,
+    UI_STR_BOOK_MANY,
     UI_STR_GAIN,
     UI_STR_VOR_ON,
     UI_STR_VOR_OFF,

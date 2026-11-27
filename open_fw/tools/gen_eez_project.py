@@ -247,14 +247,14 @@ def make_page(name: str, bg: str, components: list[dict]) -> dict:
 def build_pages() -> list[dict]:
     pages: list[dict] = []
 
-    # 1. Home
+    # 1. Home (dynamic 4..6 tile carousel: Last, Files, [Books, Music,] Setup, Sync)
     home_tiles = []
-    icons = ["\u25b6", "=", "*", "BT"]
-    labels = ["Last", "Files", "Setup", "Sync"]
-    for i in range(4):
-        tx = 3 + i * 39
+    icons = ["\u25b6", "=", "\u00a7", "~", "*", "BT"]
+    labels = ["Last", "Files", "Books", "Music", "Setup", "Sync"]
+    for i in range(6):
+        tx = i * 39
         home_tiles.append(w_panel(
-            f"home_t{i}", f"home_tile_{i}", tx, 16, 37, 37, "st_tile",
+            f"home_t{i}", f"home_tile_{i}", tx, 0, 37, 37, "st_tile",
             bg=COL["pill"] if i == 1 else COL["tile"], bg_opa=255, radius=6,
             children=[
                 w_label(f"home_t{i}_ic", f"home_tile_ic_{i}", 0, 4, 37, 16, icons[i],
@@ -267,6 +267,8 @@ def build_pages() -> list[dict]:
     for i, (title, detail) in enumerate([
         ("Last recording", "Play from start"),
         ("4 recordings", "18h 20m of space left"),
+        ("1 audiobook", "Audiobooks"),
+        ("1 track", "Play from start"),
         ("Gain 20", "Voice trigger off"),
         ("Bluetooth file sync", "Device name HW_76"),
     ]):
@@ -276,9 +278,12 @@ def build_pages() -> list[dict]:
                                         text, "ui_font_sm", color, "CENTER", "DOT"))
     pages.append(make_page("home", COL["bg"], [
         make_status_bar("home", "Fri 20 Nov", "14:32", COL["bar"], COL["dim"]),
-        *home_tiles,
-        w_panel("home_focus_mark", "home_focus_mark", 51, 53, 19, 2,
-                bg=COL["cyan"], bg_opa=255, radius=1),
+        w_panel("home_strip", "home_strip", 3, 16, 154, 39,
+                bg=COL["bg"], bg_opa=0, children=[
+                    *home_tiles,
+                    w_panel("home_focus_mark", "home_focus_mark", 48, 37, 19, 2,
+                            bg=COL["cyan"], bg_opa=255, radius=1),
+                ]),
         w_panel("home_details", "home_details", 3, 55, 154, 24,
                 bg=COL["bg"], bg_opa=255, children=home_details),
     ]))
