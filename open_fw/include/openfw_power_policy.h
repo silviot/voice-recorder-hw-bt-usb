@@ -57,8 +57,34 @@ static inline int openfw_sync_idle_due(openfw_sync_idle_t *idle, uint32_t now_ms
     return (uint32_t)(now_ms - idle->since_ms) >= 4000u;
 }
 
-/* Peers that already sent +XREC:SYNC in this session (sync_seq > 0) keep awaiting reconnect even after
- * bt_xrec_clear_sync_done() clears sync_seen at REC transitions; only silent legacy peers use the 20 s cutoff. */
+/* Peers that already sent +XREC:SYNC in this session (sync_seq > 0) or were cut off mid-transfer keep awaiting
+ * reconnect even after bt_xrec_clear_sync_done() clears sync_seen at REC transitions; only silent legacy peers
+ * with no incomplete transfer use the 20 s cutoff. */
+static inline int openfw_bt_bg_xfer_incomplete(uint8_t xfer_active,
+                                               uint8_t xfer_upload,
+                                               uint32_t xfer_done,
+                                               uint32_t xfer_total)
+{
+    if (!xfer_active) {
+        return 0;
+    }
+    return (xfer_upload != 0u || (xfer_total > 0u && xfer_done < xfer_total)) ? 1 : 0;
+}
+
+static inline int openfw_bt_bg_legacy_idle_due_ex(int rec_active,
+                                                  uint8_t sync_seen,
+                                                  uint32_t sync_seq,
+                                                  uint8_t xfer_incomplete,
+                                                  uint32_t now_ms,
+                                                  uint32_t last_disc_ms,
+                                                  uint32_t legacy_idle_ms)
+{
+    if (rec_active || sync_seen || sync_seq != 0u || xfer_incomplete != 0u) {
+        return 0;
+    }
+    return (uint32_t)(now_ms - last_disc_ms) >= legacy_idle_ms;
+}
+
 static inline int openfw_bt_bg_legacy_idle_due(int rec_active,
                                                uint8_t sync_seen,
                                                uint32_t sync_seq,
@@ -66,16 +92,59 @@ static inline int openfw_bt_bg_legacy_idle_due(int rec_active,
                                                uint32_t last_disc_ms,
                                                uint32_t legacy_idle_ms)
 {
-    if (rec_active || sync_seen || sync_seq != 0u) {
-        return 0;
-    }
-    return (uint32_t)(now_ms - last_disc_ms) >= legacy_idle_ms;
+    return openfw_bt_bg_legacy_idle_due_ex(rec_active, sync_seen, sync_seq, 0u,
+                                            now_ms, last_disc_ms, legacy_idle_ms);
 }
 
 /* Re-arm the post-stop doorbell poke if an SPP link held across REC stop drops before sending +XREC:SYNC. */
 static inline int openfw_bt_bg_rearm_poke_on_disc(uint8_t poke_on_disc, uint8_t sync_seen)
 {
     return (poke_on_disc != 0u && sync_seen == 0u) ? 1 : 0;
+}
+
+/* Re-arm outbound pokes after any unexpected disconnect while work remains (open link across REC stop,
+ * interrupted mid-file transfer, explicit +XREC:SYNC pending items, or post-stop sync_pending). */
+static inline int openfw_bt_bg_should_poke_after_disc(int complete,
+                                                      uint8_t poke_on_disc,
+                                                      uint8_t xfer_incomplete,
+                                                      uint8_t sync_seen,
+                                                      uint16_t sync_pending,
+                                                      uint8_t cfg_sync_pending)
+{
+    if (complete) {
+        return 0;
+    }
+    if (openfw_bt_bg_rearm_poke_on_disc(poke_on_disc, sync_seen)) {
+        return 1;
+    }
+    if (xfer_incomplete != 0u || cfg_sync_pending != 0u) {
+        return 1;
+    }
+    return (sync_seen != 0u && sync_pending > 0u) ? 1 : 0;
+}
+
+/* 3-shot outbound doorbell poke schedule (+0.2 s, +15 s, +38 s) so a poke still lands after a phone's
+ * 20-25 s Classic BT supervision teardown if the recorder rebooted or dropped mid-transfer. */
+static inline int openfw_bt_bg_poke_due(uint8_t poke_armed,
+                                        uint8_t pokes,
+                                        uint32_t now_ms,
+                                        uint32_t poke_ready_ms,
+                                        uint32_t last_poke_ms)
+{
+    if (!poke_armed || pokes >= 3u) {
+        return 0;
+    }
+    if (pokes == 0u) {
+        return (poke_ready_ms != 0u && (int32_t)(now_ms - poke_ready_ms) >= 0) ? 1 : 0;
+    }
+    uint32_t wait_ms = (pokes == 1u) ? 15000u : 23000u;
+    return ((uint32_t)(now_ms - last_poke_ms) >= wait_ms) ? 1 : 0;
+}
+
+/* Wrap-safe one-shot retry deadline check (0 = disarmed). */
+static inline int openfw_bt_bg_timer_due(uint32_t retry_at_ms, uint32_t now_ms)
+{
+    return (retry_at_ms != 0u && (int32_t)(now_ms - retry_at_ms) >= 0) ? 1 : 0;
 }
 
 #endif /* OPENFW_POWER_POLICY_H */

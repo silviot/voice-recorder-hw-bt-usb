@@ -156,11 +156,19 @@ static struct {
     uint8_t  ever_connected;
     uint8_t  was_spp_open;
     uint8_t  poke_on_disc;
+    uint8_t  poke_armed;
+    uint8_t  xfer_incomplete;
+    uint8_t  rec_reprobe;
+    uint8_t  fault_retries;
+    uint8_t  idle_retries;
     uint8_t  pokes;
     uint8_t  suppress_until_rec;
     uint32_t start_ms;
     uint32_t ready_ms;
+    uint32_t poke_ready_ms;
     uint32_t poke_ms;
+    uint32_t retry_at_ms;
+    uint32_t last_stop_ms;
     openfw_sync_idle_t sync_idle;
     uint32_t last_conn_ms;
     uint32_t last_disc_ms;
@@ -192,6 +200,7 @@ static int has_untranscribed_recording(void);
 static void bt_bg_stop(const char *why);
 static void bt_bg_ensure_started(uint32_t now_ms, int *dirty);
 static void bt_bg_rearm_if_needed(void);
+static void bt_bg_rearm_on_user_wake(uint32_t now_ms);
 static void bt_bg_apply_cwx(const char *cwx_name, uint8_t tr_state, int *dirty);
 static void bt_ui_sync_refresh(int *dirty);
 static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_block_bt, int *dirty);
@@ -313,6 +322,13 @@ static void backlight_wake(uint32_t now_ms)
         }
         g_cur_bl_pct = user_bl_pct();
         lcd_backlight_fade(0u, g_cur_bl_pct, BL_FADE_IN_MS);
+#if OPENFW_BT_HP
+        if (!keys_read_rec_switch() && g_ui_screen != UI_SCR_USB &&
+            g_ui_screen != UI_SCR_POWER && g_ui_screen != UI_SCR_BT &&
+            g_ui_screen != UI_SCR_PLAYER) {
+            bt_bg_rearm_on_user_wake(now_ms);
+        }
+#endif
     } else {
         backlight_apply(user_bl_pct());
     }
@@ -2117,6 +2133,10 @@ static void run_bt_xrec_mode(void)
             g_bt_bg.active             = 1u;
             g_bt_bg.requested          = 0u;
             g_bt_bg.suppress_until_rec = 0u;
+            g_bt_bg.rec_reprobe        = 0u;
+            g_bt_bg.fault_retries      = 0u;
+            g_bt_bg.idle_retries       = 0u;
+            g_bt_bg.retry_at_ms        = 0u;
             if (!adopted_bg) {
                 g_bt_bg.start_ms       = end_ms;
                 g_bt_bg.pokes          = 0u;
@@ -2125,14 +2145,18 @@ static void run_bt_xrec_mode(void)
             } else if (st_end.xrec_auth || si.sync_seen || si.cwx_seq > 0u) {
                 g_bt_bg.ever_connected = 1u;
             }
+            g_bt_bg.xfer_incomplete = openfw_bt_bg_xfer_incomplete(st_end.xfer_active, st_end.xfer_upload,
+                                                                   st_end.xfer_done, st_end.xfer_total);
             g_bt_bg.sync_idle.timing = 0u;
             g_bt_bg.poke_on_disc     = 0u;
-            g_bt_bg.ready_ms     = end_ms ? end_ms : 1u;
-            g_bt_bg.last_conn_ms = end_ms;
-            g_bt_bg.last_disc_ms = end_ms;
-            g_bt_bg.was_spp_open = st_end.spp_open;
-            g_bt_bg.seen_cwx_seq = si.cwx_seq;
-            g_bt_bg.seen_fs_seq  = si.fs_seq;
+            g_bt_bg.poke_armed       = (!st_end.spp_open && !g_bt_bg.ever_connected) ? 1u : 0u;
+            g_bt_bg.ready_ms         = end_ms ? end_ms : 1u;
+            g_bt_bg.poke_ready_ms    = g_bt_bg.poke_armed ? ((end_ms + 200u) ? (end_ms + 200u) : 1u) : 0u;
+            g_bt_bg.last_conn_ms     = end_ms;
+            g_bt_bg.last_disc_ms     = end_ms;
+            g_bt_bg.was_spp_open     = st_end.spp_open;
+            g_bt_bg.seen_cwx_seq     = si.cwx_seq;
+            g_bt_bg.seen_fs_seq      = si.fs_seq;
             if (cfg_save_deferred || g_phone_cfg_dirty) {
                 save_persisted_state();
             }
@@ -2675,6 +2699,9 @@ static void run_bt_hp_screen(int bench)
 static void run_bt_choice(void)
 {
     g_ui_screen = UI_SCR_LIST;
+    if (!bt_hp_active()) {
+        bt_bg_rearm_on_user_wake(millis());
+    }
     uint8_t sel = bt_hp_active() ? 1u : 0u;
     uint32_t last_ui = 0u;
     uint32_t iter_rx = 0u;
@@ -2931,11 +2958,23 @@ static int hp_auto_connect_for_play(void)
  * XREC-bound phone exists on SD. Pages the phone once READY (esp_spp_start_discovery doorbell poke), serves LS/GETS/
  * PUT REC, applies incoming .cwx transcript badges live to g_files[], and shuts Bluetooth down automatically as soon
  * as +XREC:SYNC,0 completes (or after a bounded idle window if the phone is out of range). */
-#define BT_BG_NO_CONN_MS    45000u
-#define BT_BG_POKE_RETRY_MS 18000u
-#define BT_BG_WAIT_MAX_MS   600000u
-#define BT_BG_SYNC0_DISC_MS 1200u
-#define BT_BG_LEGACY_IDLE_MS 20000u
+#define BT_BG_NO_CONN_MS            75000u
+#define BT_BG_REC_PROBE_NO_CONN_MS  35000u
+#define BT_BG_REC_PROBE_INTERVAL_MS 180000u
+#define BT_BG_DISC_POKE_DELAY_MS    3000u
+#define BT_BG_FAULT_RETRY_MS        5000u
+#define BT_BG_IDLE_RETRY_1_MS       120000u
+#define BT_BG_IDLE_RETRY_2_MS       300000u
+#define BT_BG_USER_WAKE_COOLDOWN_MS 10000u
+#define BT_BG_WAIT_MAX_MS           600000u
+#define BT_BG_SYNC0_DISC_MS         1200u
+#define BT_BG_LEGACY_IDLE_MS        20000u
+
+static uint32_t bt_bg_deadline(uint32_t base_ms, uint32_t delta_ms)
+{
+    uint32_t t = base_ms + delta_ms;
+    return (t != 0u) ? t : 1u;
+}
 
 typedef struct {
     uint64_t *cwx_hashes;
@@ -3085,8 +3124,27 @@ static void bt_bg_rearm_if_needed(void)
 {
     if (g_phone_cfg.auto_sync && (g_phone_cfg.sync_pending || has_untranscribed_recording())) {
         g_bt_bg.suppress_until_rec = 0u;
+        g_bt_bg.rec_reprobe        = 0u;
+        g_bt_bg.fault_retries      = 0u;
+        g_bt_bg.idle_retries       = 0u;
+        g_bt_bg.retry_at_ms        = 0u;
         g_bt_bg.requested          = 1u;
     }
+}
+
+static void bt_bg_rearm_on_user_wake(uint32_t now_ms)
+{
+    if (!g_phone_cfg.auto_sync || g_bt_bg.active || g_bt_bg.requested) {
+        return;
+    }
+    if (!g_phone_cfg.sync_pending && !has_untranscribed_recording()) {
+        return;
+    }
+    if (g_bt_bg.last_stop_ms != 0u &&
+        (uint32_t)(now_ms - g_bt_bg.last_stop_ms) < BT_BG_USER_WAKE_COOLDOWN_MS) {
+        return;
+    }
+    bt_bg_rearm_if_needed();
 }
 
 static void bt_bg_stop(const char *why)
@@ -3100,8 +3158,14 @@ static void bt_bg_stop(const char *why)
     if (!keys_read_rec_switch() && recorder_is_saving()) {
         (void)recorder_stop();
     }
-    g_bt_bg.active     = 0u;
+    g_bt_bg.active          = 0u;
+    g_bt_bg.poke_armed      = 0u;
+    g_bt_bg.poke_on_disc    = 0u;
+    g_bt_bg.xfer_incomplete = 0u;
+    g_bt_bg.retry_at_ms     = 0u;
     bt_xrec_stop();
+    uint32_t stop_ms        = millis();
+    g_bt_bg.last_stop_ms    = stop_ms ? stop_ms : 1u;
     bt_ui_sync_refresh(0);
     if (g_phone_cfg_dirty && !recorder_is_saving()) {
         save_persisted_state();
@@ -3150,6 +3214,11 @@ static void bt_bg_arm_transition(uint32_t now_ms)
     bt_xrec_clear_sync_done();
     g_bt_bg.requested          = 0u;
     g_bt_bg.suppress_until_rec = 0u;
+    g_bt_bg.rec_reprobe        = 0u;
+    g_bt_bg.fault_retries      = 0u;
+    g_bt_bg.idle_retries       = 0u;
+    g_bt_bg.retry_at_ms        = 0u;
+    g_bt_bg.xfer_incomplete    = 0u;
     g_bt_bg.start_ms           = now_ms;
     g_bt_bg.last_conn_ms       = now_ms;
     g_bt_bg.last_disc_ms       = now_ms;
@@ -3158,11 +3227,15 @@ static void bt_bg_arm_transition(uint32_t now_ms)
     bt_xrec_get_status(&st);
     if (!st.spp_open) {
         g_bt_bg.ever_connected = 0u;
+        g_bt_bg.poke_armed     = 1u;
         g_bt_bg.pokes          = 0u;
         g_bt_bg.poke_ms        = 0u;
         g_bt_bg.ready_ms       = now_ms ? now_ms : 1u;
+        g_bt_bg.poke_ready_ms  = bt_bg_deadline(now_ms, 200u);
         g_bt_bg.poke_on_disc   = 0u;
     } else {
+        g_bt_bg.poke_armed     = 0u;
+        g_bt_bg.poke_ready_ms  = 0u;
         g_bt_bg.poke_on_disc   = 1u;
     }
 }
@@ -3173,6 +3246,10 @@ static void sync_mark_saved_recording_pending(uint32_t now_ms, int allow_bg_star
     g_phone_cfg.sync_pending   = 1u;
     g_phone_cfg_dirty          = 1u;
     g_bt_bg.suppress_until_rec = 0u;
+    g_bt_bg.rec_reprobe        = 0u;
+    g_bt_bg.fault_retries      = 0u;
+    g_bt_bg.idle_retries       = 0u;
+    g_bt_bg.retry_at_ms        = 0u;
     if (allow_bg_start) {
         g_bt_bg.requested = 1u;
     }
@@ -3196,26 +3273,35 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
         wdt_feed();
         (void)bt_rf_init_calibrated(0x53u, 32000000u);
         if (bt_xrec_start(&g_exfat_vol, g_sd_mounted) != 0) {
-            g_bt_bg.requested          = 0u;
-            g_bt_bg.suppress_until_rec = 1u;
+            g_bt_bg.requested = 0u;
+            if (bt_xrec_plat_start_allowed() && g_bt_bg.fault_retries < 2u && !keys_read_rec_switch()) {
+                g_bt_bg.fault_retries++;
+                g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, BT_BG_FAULT_RETRY_MS);
+            } else {
+                g_bt_bg.suppress_until_rec = 1u;
+            }
             return;
         }
         bt_xrec_sync_info_t si0;
         bt_xrec_get_sync_info(&si0);
-        g_bt_bg.active         = 1u;
-        g_bt_bg.requested      = 0u;
-        g_bt_bg.ever_connected = 0u;
-        g_bt_bg.was_spp_open   = 0u;
-        g_bt_bg.poke_on_disc   = 0u;
-        g_bt_bg.pokes          = 0u;
-        g_bt_bg.start_ms       = now_ms;
-        g_bt_bg.ready_ms       = 0u;
-        g_bt_bg.poke_ms        = 0u;
-        g_bt_bg.last_conn_ms   = now_ms;
-        g_bt_bg.last_disc_ms   = now_ms;
-        g_bt_bg.seen_cwx_seq   = si0.cwx_seq;
-        g_bt_bg.seen_fs_seq    = si0.fs_seq;
-        g_ui.bt_bg_syncing     = 1u;
+        g_bt_bg.active          = 1u;
+        g_bt_bg.requested       = 0u;
+        g_bt_bg.ever_connected  = 0u;
+        g_bt_bg.was_spp_open    = 0u;
+        g_bt_bg.poke_on_disc    = 0u;
+        g_bt_bg.poke_armed      = 1u;
+        g_bt_bg.xfer_incomplete = 0u;
+        g_bt_bg.pokes           = 0u;
+        g_bt_bg.start_ms        = now_ms;
+        g_bt_bg.ready_ms        = 0u;
+        g_bt_bg.poke_ready_ms   = 0u;
+        g_bt_bg.poke_ms         = 0u;
+        g_bt_bg.retry_at_ms     = 0u;
+        g_bt_bg.last_conn_ms    = now_ms;
+        g_bt_bg.last_disc_ms    = now_ms;
+        g_bt_bg.seen_cwx_seq    = si0.cwx_seq;
+        g_bt_bg.seen_fs_seq     = si0.fs_seq;
+        g_ui.bt_bg_syncing      = 1u;
         if (dirty) {
             *dirty = 1;
         }
@@ -3225,15 +3311,55 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
     }
 }
 
+static void bt_bg_handle_timeout(uint32_t now_ms, int rec_active, const char *why, int *dirty)
+{
+    int can_rec_probe = rec_active && recorder_is_saving() && recorder_get_channels() == 1u;
+    int can_idle_retry = !rec_active && (g_phone_cfg.sync_pending || has_untranscribed_recording()) &&
+                         g_bt_bg.idle_retries < 2u;
+    if (!can_rec_probe && !can_idle_retry) {
+        g_bt_bg.suppress_until_rec = 1u;
+    }
+    bt_bg_stop(why);
+    if (can_rec_probe) {
+        g_bt_bg.rec_reprobe = 1u;
+        g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, BT_BG_REC_PROBE_INTERVAL_MS);
+    } else if (can_idle_retry) {
+        uint32_t wait_ms = (g_bt_bg.idle_retries == 0u) ? BT_BG_IDLE_RETRY_1_MS : BT_BG_IDLE_RETRY_2_MS;
+        g_bt_bg.idle_retries++;
+        g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, wait_ms);
+    }
+    if (dirty) {
+        *dirty = 1;
+    }
+}
+
 static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_block_bt, int *dirty)
 {
     if (usb_busy || bench_block_bt || !g_phone_cfg.auto_sync) {
+        g_bt_bg.retry_at_ms = 0u;
         if (g_bt_bg.active) {
             bt_bg_stop(usb_busy ? "usb" : "disabled");
         }
         return;
     }
     if (!g_bt_bg.active) {
+        if (!g_bt_bg.requested && g_sd_mounted && now_ms >= 2500u &&
+            openfw_bt_bg_timer_due(g_bt_bg.retry_at_ms, now_ms)) {
+            if (!rec_active || (recorder_is_saving() && recorder_get_channels() == 1u &&
+                                audio_ring_pending() == 0u)) {
+                g_bt_bg.retry_at_ms        = 0u;
+                g_bt_bg.suppress_until_rec = 0u;
+                g_bt_bg.requested          = 1u;
+            } else if (rec_active && recorder_is_saving() && recorder_get_channels() != 1u) {
+                g_bt_bg.retry_at_ms        = 0u;
+                g_bt_bg.rec_reprobe        = 0u;
+                g_bt_bg.suppress_until_rec = 1u;
+            } else if (rec_active && !recorder_is_saving()) {
+                g_bt_bg.retry_at_ms = 0u;
+            } else {
+                g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, 1000u);
+            }
+        }
         if (!g_bt_bg.requested || g_bt_bg.suppress_until_rec || !g_sd_mounted || now_ms < 2500u) {
             return;
         }
@@ -3270,8 +3396,20 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
     bt_xrec_get_sync_info(&si);
 
     if (!st.active || dbg.state == BT_XREC_ST_FAULTED || dbg.state == BT_XREC_ST_DEAD) {
-        g_bt_bg.active             = 0u;
-        g_bt_bg.suppress_until_rec = 1u;
+        g_bt_bg.active          = 0u;
+        g_bt_bg.poke_armed      = 0u;
+        g_bt_bg.poke_on_disc    = 0u;
+        g_bt_bg.xfer_incomplete = 0u;
+        g_bt_bg.last_stop_ms    = now_ms ? now_ms : 1u;
+        int can_fault_retry = (dbg.state == BT_XREC_ST_FAULTED) && bt_xrec_plat_start_allowed() &&
+                              (rec_active || g_phone_cfg.sync_pending || has_untranscribed_recording()) &&
+                              g_bt_bg.fault_retries < 2u;
+        if (can_fault_retry) {
+            g_bt_bg.fault_retries++;
+            g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, BT_BG_FAULT_RETRY_MS);
+        } else {
+            g_bt_bg.suppress_until_rec = 1u;
+        }
         bt_ui_sync_refresh(dirty);
         if (dirty) {
             *dirty = 1;
@@ -3291,8 +3429,9 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
 
     if (si.cwx_seq != g_bt_bg.seen_cwx_seq) {
         g_bt_bg.sync_idle.timing = 0u;
-        g_bt_bg.seen_cwx_seq = si.cwx_seq;
-        g_bt_bg.last_conn_ms = now_ms;
+        g_bt_bg.seen_cwx_seq    = si.cwx_seq;
+        g_bt_bg.last_conn_ms    = now_ms;
+        g_bt_bg.xfer_incomplete = 0u;
         bt_bg_apply_cwx(si.last_cwx_name, si.last_cwx_state, dirty);
     }
     if (si.fs_seq != g_bt_bg.seen_fs_seq && !rec_active && !recorder_is_saving()) {
@@ -3311,18 +3450,32 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
 
     if ((st.spp_open && st.xrec_auth) || si.sync_seen) {
         g_bt_bg.ever_connected = 1u;
+        g_bt_bg.poke_armed     = 0u;
+        g_bt_bg.rec_reprobe    = 0u;
+        g_bt_bg.fault_retries  = 0u;
+        g_bt_bg.idle_retries   = 0u;
     }
     if (st.spp_open || st.xfer_active) {
         g_bt_bg.last_conn_ms = now_ms;
     }
+    if (st.spp_open && st.xrec_auth) {
+        g_bt_bg.xfer_incomplete = openfw_bt_bg_xfer_incomplete(st.xfer_active, st.xfer_upload,
+                                                               st.xfer_done, st.xfer_total);
+    }
     if (g_bt_bg.was_spp_open && !st.spp_open) {
         g_bt_bg.last_disc_ms = now_ms;
-        if (!rec_active && openfw_bt_bg_rearm_poke_on_disc(g_bt_bg.poke_on_disc, si.sync_seen)) {
+        int complete_now = !rec_active && si.sync_seen && si.sync_pending == 0u;
+        if (!rec_active && openfw_bt_bg_should_poke_after_disc(complete_now, g_bt_bg.poke_on_disc,
+                                                              g_bt_bg.xfer_incomplete, si.sync_seen,
+                                                              si.sync_pending, g_phone_cfg.sync_pending)) {
             g_bt_bg.ever_connected = 0u;
+            g_bt_bg.poke_armed     = 1u;
             g_bt_bg.pokes          = 0u;
             g_bt_bg.poke_ms        = 0u;
             g_bt_bg.ready_ms       = now_ms ? now_ms : 1u;
+            g_bt_bg.poke_ready_ms  = bt_bg_deadline(now_ms, BT_BG_DISC_POKE_DELAY_MS);
             g_bt_bg.start_ms       = now_ms;
+            g_bt_bg.last_conn_ms   = now_ms;
             g_bt_bg.poke_on_disc   = 0u;
         }
     }
@@ -3330,6 +3483,9 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
 
     if (dbg.state == BT_XREC_ST_READY && g_bt_bg.ready_ms == 0u) {
         g_bt_bg.ready_ms = now_ms ? now_ms : 1u;
+        if (g_bt_bg.poke_armed && g_bt_bg.poke_ready_ms == 0u) {
+            g_bt_bg.poke_ready_ms = bt_bg_deadline(now_ms, 200u);
+        }
         if (!bt_xrec_has_mitm_bond(0)) {
             g_bt_bg.suppress_until_rec = 1u;
             bt_bg_stop("no MITM bond");
@@ -3340,16 +3496,14 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         }
     }
 
-    /* Outbound doorbell poke: once shortly after READY, and one retry at +18 s if the phone has not connected yet. */
-    if (dbg.state == BT_XREC_ST_READY && !g_bt_bg.ever_connected && !st.spp_open &&
-        dbg.acl_links == 0u && !si.poke_busy) {
-        int due = (g_bt_bg.pokes == 0u && (uint32_t)(now_ms - g_bt_bg.ready_ms) >= 200u) ||
-                  (g_bt_bg.pokes == 1u && (uint32_t)(now_ms - g_bt_bg.poke_ms) >= BT_BG_POKE_RETRY_MS);
-        if (due) {
-            (void)bt_xrec_poke_bonded(g_phone_cfg.phone_valid ? g_phone_cfg.phone_bda : 0);
-            g_bt_bg.pokes++;
-            g_bt_bg.poke_ms = now_ms;
-        }
+    /* Outbound doorbell poke schedule (+0.2 s / +15 s / +38 s, or +3 s settle after an unexpected link drop). */
+    if (dbg.state == BT_XREC_ST_READY && g_bt_bg.poke_armed && !st.spp_open &&
+        dbg.acl_links == 0u && !si.poke_busy &&
+        openfw_bt_bg_poke_due(g_bt_bg.poke_armed, g_bt_bg.pokes, now_ms,
+                              g_bt_bg.poke_ready_ms, g_bt_bg.poke_ms)) {
+        (void)bt_xrec_poke_bonded(g_phone_cfg.phone_valid ? g_phone_cfg.phone_bda : 0);
+        g_bt_bg.pokes++;
+        g_bt_bg.poke_ms = now_ms;
     }
 
     /* The link may stay open after SYNC,0. Its presence still feeds the
@@ -3358,6 +3512,7 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
     int open_idle_due = openfw_sync_idle_due(&g_bt_bg.sync_idle, now_ms,
                                              complete && st.spp_open && !st.xfer_active);
     if (complete) {
+        g_bt_bg.xfer_incomplete = 0u;
         if (g_phone_cfg.sync_pending) {
             g_phone_cfg.sync_pending = 0u;
             g_phone_cfg_dirty        = 1u;
@@ -3371,17 +3526,19 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
             return;
         }
     } else if (!g_bt_bg.ever_connected) {
-        if (!st.spp_open && !si.poke_busy && (uint32_t)(now_ms - g_bt_bg.start_ms) >= BT_BG_NO_CONN_MS) {
-            g_bt_bg.suppress_until_rec = 1u;
-            bt_bg_stop("phone not in range (45 s)");
-            if (dirty) {
-                *dirty = 1;
-            }
+        uint32_t no_conn_ms = (rec_active && g_bt_bg.rec_reprobe) ? BT_BG_REC_PROBE_NO_CONN_MS : BT_BG_NO_CONN_MS;
+        if (!st.spp_open && !si.poke_busy && (uint32_t)(now_ms - g_bt_bg.start_ms) >= no_conn_ms) {
+            bt_bg_handle_timeout(now_ms, rec_active,
+                                 (rec_active && g_bt_bg.rec_reprobe)
+                                     ? "range probe (no phone)"
+                                     : "phone not in range (75 s)",
+                                 dirty);
             return;
         }
     } else if (!st.spp_open) {
-        if (openfw_bt_bg_legacy_idle_due(rec_active, si.sync_seen, si.sync_seq,
-                                         now_ms, g_bt_bg.last_disc_ms, BT_BG_LEGACY_IDLE_MS)) {
+        if (openfw_bt_bg_legacy_idle_due_ex(rec_active, si.sync_seen, si.sync_seq,
+                                            g_bt_bg.xfer_incomplete, now_ms,
+                                            g_bt_bg.last_disc_ms, BT_BG_LEGACY_IDLE_MS)) {
             if (!has_untranscribed_recording() && g_phone_cfg.sync_pending) {
                 g_phone_cfg.sync_pending = 0u;
                 g_phone_cfg_dirty        = 1u;
@@ -3393,11 +3550,7 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
             return;
         }
         if ((uint32_t)(now_ms - g_bt_bg.last_conn_ms) >= BT_BG_WAIT_MAX_MS) {
-            g_bt_bg.suppress_until_rec = 1u;
-            bt_bg_stop("pending wait timeout (10 m)");
-            if (dirty) {
-                *dirty = 1;
-            }
+            bt_bg_handle_timeout(now_ms, rec_active, "pending wait timeout (10 m)", dirty);
             return;
         }
     }
@@ -4609,10 +4762,7 @@ int openfw_main(void)
                 }
                 usb_suppress_until_unpl = (manual && pmu_is_vbus_present()) ? 1 : 0;
 #if OPENFW_BT_HP
-                if (g_phone_cfg.auto_sync && (g_phone_cfg.sync_pending || has_untranscribed_recording())) {
-                    g_bt_bg.suppress_until_rec = 0u;
-                    g_bt_bg.requested          = 1u;
-                }
+                bt_bg_rearm_if_needed();
 #endif
                 g_ui_screen = (uint32_t)scr;
                 prev_key    = KEY_NONE;

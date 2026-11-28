@@ -3639,6 +3639,39 @@ static void test_completed_sync_idle(void)
     assert(openfw_bt_bg_rearm_poke_on_disc(1u, 0u) == 1);
     assert(openfw_bt_bg_rearm_poke_on_disc(1u, 1u) == 0);
     assert(openfw_bt_bg_rearm_poke_on_disc(0u, 0u) == 0);
+
+    /* Incomplete mid-file transfer detection and legacy cutoff guard */
+    assert(openfw_bt_bg_xfer_incomplete(1u, 0u, 1024u, 8192u) == 1);
+    assert(openfw_bt_bg_xfer_incomplete(1u, 0u, 8192u, 8192u) == 0);
+    assert(openfw_bt_bg_xfer_incomplete(1u, 1u, 128u, 0u) == 1);
+    assert(openfw_bt_bg_xfer_incomplete(0u, 0u, 1024u, 8192u) == 0);
+
+    /* Interrupted GETS transfer must never hit the 20 s legacy cutoff, even across millis() wrap */
+    assert(!openfw_bt_bg_legacy_idle_due_ex(0, 0u, 0u, 1u, 0x00001000u, 0xFFFFC1E0u, 20000u));
+    /* Silent legacy session with no incomplete transfer stops at 20 s */
+    assert(!openfw_bt_bg_legacy_idle_due_ex(0, 0u, 0u, 0u, 0x00000FFFu, 0xFFFFC1E0u, 20000u));
+    assert(openfw_bt_bg_legacy_idle_due_ex(0, 0u, 0u, 0u, 0x00001000u, 0xFFFFC1E0u, 20000u));
+
+    /* Post-disconnect poke re-arm: yes while incomplete or pending, never after SYNC,0 complete */
+    assert(openfw_bt_bg_should_poke_after_disc(0, 1u, 0u, 0u, 0u, 0u) == 1);
+    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 1u, 0u, 0u, 0u) == 1);
+    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 1u, 2u, 0u) == 1);
+    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 0u, 0u, 1u) == 1);
+    assert(openfw_bt_bg_should_poke_after_disc(1, 1u, 1u, 1u, 2u, 1u) == 0);
+    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 0u, 0u, 0u) == 0);
+
+    /* 3-shot poke schedule (+0.2 s, +15 s, +38 s) and one-shot timer deadlines across millis() wrap */
+    assert(!openfw_bt_bg_poke_due(0u, 0u, 5000u, 1000u, 0u));
+    assert(!openfw_bt_bg_poke_due(1u, 0u, 0xFFFFFFFEu, 0x00000010u, 0u));
+    assert(openfw_bt_bg_poke_due(1u, 0u, 0x00000010u, 0x00000010u, 0u));
+    assert(!openfw_bt_bg_poke_due(1u, 1u, 15999u, 1000u, 1000u));
+    assert(openfw_bt_bg_poke_due(1u, 1u, 16000u, 1000u, 1000u));
+    assert(!openfw_bt_bg_poke_due(1u, 2u, 38999u, 1000u, 16000u));
+    assert(openfw_bt_bg_poke_due(1u, 2u, 39000u, 1000u, 16000u));
+    assert(!openfw_bt_bg_poke_due(1u, 3u, 90000u, 1000u, 39000u));
+    assert(!openfw_bt_bg_timer_due(0u, 5000u));
+    assert(!openfw_bt_bg_timer_due(0x00000010u, 0xFFFFFFFEu));
+    assert(openfw_bt_bg_timer_due(0x00000010u, 0x00000010u));
 }
 
 static void test_auto_poweroff_policy(void)
