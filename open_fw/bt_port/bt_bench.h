@@ -128,6 +128,10 @@
 #define BT_BENCH_SPP_BUF_MAX   9900u          /* ESP_SPP_MAX_TX_BUFFER_SIZE */
 #define BT_BENCH_TX_RING_DEF   8192u          /* = BT_XREC_TX_RING */
 #define BT_BENCH_COALESCE_DEF  1u             /* = the release TX path (bt_xrec_bluedroid.c tx_kick) */
+#define BT_BENCH_LC24_DEF      1u             /* hook_21bc_acl_con_cmp writes *(uint16_t *)(lc + 0x24) = m2 */
+#define BT_BENCH_POKE_HOLD_MIN 400u
+#define BT_BENCH_POKE_HOLD_MAX 15000u
+#define BT_BENCH_POKE_HOLD_DEF 400u
 
 #define BT_BENCH_MODE_PHONE    0u
 #define BT_BENCH_MODE_HP       1u
@@ -149,8 +153,8 @@ typedef struct {
     uint8_t  reboot;        /* reboot after the run */
     char     xrec_pin[8];   /* "" = DRBG PIN; else the bench XREC PIN (6 digits, NUL-terminated) */
     /* phone-mode throughput keys (see above) */
-    uint8_t  ui, smp, coalesce;
-    uint16_t spp_wr, spp_buf, tx_ring, stat_secs;
+    uint8_t  ui, smp, coalesce, lc24;
+    uint16_t spp_wr, spp_buf, tx_ring, stat_secs, poke_hold;
     /* headphones mode (mode=hp); defaults as in the table above */
     uint8_t  mode;          /* BT_BENCH_MODE_* */
     uint8_t  hp_stage;      /* BT_BENCH_HP_* */

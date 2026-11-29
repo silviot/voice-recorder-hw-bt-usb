@@ -117,4 +117,14 @@ typedef struct {
 void bt_rom_real_stage_p192(const uint8_t priv_le[24], const uint8_t pub_le[48]);
 void bt_rom_real_sec(bt_rom_real_sec_t *out);
 
+#if defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+/* BENCH=1 only: per-link ROM LC/LD/EM EDR packet-type snapshot (read-only RAM/EM reads). */
+typedef struct {
+    uint8_t  lc_st, ld_st, ld_id, ptt_cur, ptt_new, ld_ptt, em_cs0c;
+    uint8_t  f6c, f6f, f70, f71;
+    uint16_t m22, m24, m26, br_msk, br_max, edr_msk, edr_max;
+} bt_rom_real_edr_t;
+void bt_rom_real_edr(bt_rom_real_edr_t out[BT_ROM_REAL_LINKS]);
+#endif
+
 #endif /* BT_ROM_REAL_H */

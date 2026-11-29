@@ -15,7 +15,12 @@ extern uint32_t g_bt_heap[BT_HEAP_WORDS];
 void bt_rom_bringup_ld_layer(const uint8_t bd_addr[6]);
 /* F:1289-1311: LC layer (hook table 0x008021BC, TASK_LC and its 7 instances). */
 void bt_rom_bringup_lc_layer(void);
-/* F:1313-1351: LM layer (LM env, SSP / sync / ACL / con-info / P-192 init, TASK_LM). */
+/* LM layer (LM env, SSP / sync / ACL / con-info / P-192 init, TASK_LM). */
 void bt_rom_bringup_lm_layer(void);
+
+#if defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+/* BENCH=1 only: control whether hook_21bc_acl_con_cmp writes m2 into *(uint16_t *)(lc + 0x24) (ROM 040F parity). */
+void bt_rom_bringup_set_lc24(int en);
+#endif
 
 #endif

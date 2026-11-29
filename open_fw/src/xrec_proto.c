@@ -179,6 +179,28 @@ static void append_hex(char *dst, int *pos, int max, const uint8_t *in, uint32_t
     }
 }
 
+static inline uint16_t xrec_get_le16(const uint8_t *p)
+{
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static inline uint32_t xrec_get_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void xrec_cache_invalidate(xrec_ctx_t *ctx)
+{
+    if (ctx) {
+        ctx->file_cache.valid      = 0u;
+        ctx->file_cache.wav_pcm_ok = 0u;
+        ctx->file_cache.wav_ch     = 0u;
+        ctx->file_cache.name[0]    = '\0';
+        ctx->file_cache.pcm_start  = 0u;
+        ctx->file_cache.pcm_end    = 0u;
+    }
+}
+
 static void send_text(xrec_ctx_t *ctx, const char *s, int len)
 {
     if (ctx->ops.send && len > 0) {
@@ -346,6 +368,81 @@ static int str_eq_ci(const char *a, const char *b)
         b++;
     }
     return *a == *b;
+}
+
+static int is_wav_filename(const char *s)
+{
+    if (!s) {
+        return 0;
+    }
+    uint32_t n = 0u;
+    while (s[n] != '\0') {
+        n++;
+    }
+    return n > 4u && str_eq_ci(&s[n - 4u], ".wav");
+}
+
+/* Scan first <=512 B of a .wav entry for valid 16-bit LE PCM format & data bounds. */
+static int parse_wav_pcm_bounds(const uint8_t *hdr, uint32_t n, uint32_t file_size, uint8_t is_live,
+                                uint8_t *out_ch, uint32_t *out_start, uint32_t *out_end)
+{
+    if (n < 44u || file_size < 44u ||
+        hdr[0] != 'R' || hdr[1] != 'I' || hdr[2] != 'F' || hdr[3] != 'F' ||
+        hdr[8] != 'W' || hdr[9] != 'A' || hdr[10] != 'V' || hdr[11] != 'E') {
+        return 0;
+    }
+    uint32_t pos    = 12u;
+    uint8_t  fmt_ok = 0u;
+    uint16_t ch     = 0u;
+    while (pos + 8u <= n) {
+        uint32_t csz = xrec_get_le32(&hdr[pos + 4u]);
+        if (hdr[pos] == 'f' && hdr[pos + 1u] == 'm' && hdr[pos + 2u] == 't' && hdr[pos + 3u] == ' ') {
+            if (csz < 16u || pos + 8u + 16u > n) {
+                return 0;
+            }
+            uint16_t tag = xrec_get_le16(&hdr[pos + 8u]);
+            uint16_t fch = xrec_get_le16(&hdr[pos + 10u]);
+            uint16_t ba  = xrec_get_le16(&hdr[pos + 20u]);
+            uint16_t bps = xrec_get_le16(&hdr[pos + 22u]);
+            if (tag == 1u && (fch == 1u || fch == 2u) && bps == 16u && ba == (uint16_t)(2u * fch)) {
+                fmt_ok = 1u;
+                ch     = fch;
+            } else {
+                return 0;
+            }
+        } else if (hdr[pos] == 'd' && hdr[pos + 1u] == 'a' && hdr[pos + 2u] == 't' && hdr[pos + 3u] == 'a') {
+            if (!fmt_ok) {
+                return 0;
+            }
+            uint32_t dstart = pos + 8u;
+            if (dstart >= file_size) {
+                return 0;
+            }
+            uint32_t dend = file_size;
+            if (!is_live) {
+                uint64_t de64 = (uint64_t)dstart + (uint64_t)csz;
+                if (de64 < (uint64_t)dend) {
+                    dend = (uint32_t)de64;
+                }
+            }
+            uint32_t fb   = (uint32_t)(2u * ch);
+            uint32_t span = dend - dstart;
+            dend = dstart + (span / fb) * fb;
+            if (dend <= dstart) {
+                return 0;
+            }
+            *out_ch    = (uint8_t)ch;
+            *out_start = dstart;
+            *out_end   = dend;
+            return 1;
+        }
+        uint64_t adv = 8ull + (uint64_t)csz + ((uint64_t)csz & 1ull);
+        if (pos + adv > (uint64_t)n) {
+            return 0;
+        }
+        pos += (uint32_t)adv;
+    }
+    return 0;
 }
 
 /* PUT REC,<name>: only a transcript sidecar can be written into /record, never a recording or a hidden file.
@@ -677,7 +774,7 @@ static void handle_ping(xrec_ctx_t *ctx)
      * rec=1 = PUT target REC,<stem>.cwx; sync=1 = +XREC:SYNC,<pending>[,<eta_s>];
      * live=1 = best-effort live GETS of active recording up to flushed disk bytes;
      * lst=1 = +XREC:LS,T emitting +XREC:FT,<size>,<ISO-or--> ,<name> */
-    append_str(buf, &pos, (int)sizeof(buf), ",rec=1,sync=1,live=1,lst=1\r\n");
+    append_str(buf, &pos, (int)sizeof(buf), ",rec=1,sync=1,live=1,lst=1,getz=1\r\n");
     send_text(ctx, buf, pos);
 }
 
@@ -1105,7 +1202,12 @@ static void handle_get_common(xrec_ctx_t *ctx, const char *args, int is_stream)
         ctx->gets_chunk_max = (uint16_t)chunk;
         copy_cstr(ctx->gets_name, (uint32_t)sizeof(ctx->gets_name), p);
         mem_zero(&ctx->gets_find_pos, sizeof(ctx->gets_find_pos));
-        ctx->gets_lookup = 1u;
+        ctx->gets_lookup    = 1u;
+        ctx->gets_z_mode    = 0u;
+        ctx->gets_pcm_ch    = 0u;
+        ctx->gets_wav_probed = 1u;
+        ctx->gets_is_live   = 0u;
+        ctx->gets_req_id    = 0u;
         xrec_poll(ctx);
         return;
     }
@@ -1125,10 +1227,138 @@ static void handle_get_common(xrec_ctx_t *ctx, const char *args, int is_stream)
 
     /* Stop any active LS stream so text lines never interleave with binary GETS frames */
     ctx->ls_active      = 0u;
+    ctx->gets_z_mode    = 0u;
+    ctx->gets_pcm_ch    = 0u;
+    ctx->gets_wav_probed = 1u;
+    ctx->gets_is_live   = live ? 1u : 0u;
+    ctx->gets_req_id    = 0u;
     ctx->gets_file      = found;
     ctx->gets_offset    = off;
     ctx->gets_rem       = tot;
     ctx->gets_chunk_max = (uint16_t)chunk;
+    gets_begin(ctx);
+    xrec_poll(ctx);
+}
+
+static void handle_getz(xrec_ctx_t *ctx, const char *args)
+{
+    if (str_starts_with(args, "STOP,")) {
+        const char *sp = args + 5;
+        uint32_t req_id = 0u;
+        if (parse_u32_step(&sp, &req_id) != 0 || *sp != '\0' || req_id > 0xFFFFu) {
+            send_err(ctx, "ARGS");
+            return;
+        }
+        if (req_id == 0u || (ctx->gets_z_mode && (uint32_t)ctx->gets_req_id == req_id)) {
+            ctx->gets_lookup = 0u;
+            ctx->gets_active = 0u;
+            ctx->gets_staged = 0u;
+        }
+        char ok[40];
+        int opos = 0;
+        append_str(ok, &opos, (int)sizeof(ok), "+XREC:OK,GETZ,STOP,");
+        append_u32(ok, &opos, (int)sizeof(ok), req_id);
+        append_str(ok, &opos, (int)sizeof(ok), "\r\n");
+        send_text(ctx, ok, opos);
+        return;
+    }
+
+    if (!ctx->vol) {
+        send_err(ctx, "NOSD");
+        return;
+    }
+    const char *p = args;
+    uint32_t req_id = 0u, off = 0u, tot = 0u, max_blk = 0u;
+    if (parse_u32_step(&p, &req_id) != 0 || *p++ != ',' ||
+        req_id == 0u || req_id > 0xFFFFu ||
+        parse_u32_step(&p, &off) != 0 || *p++ != ',' ||
+        parse_u32_step(&p, &tot) != 0 || *p++ != ',' ||
+        tot == 0u ||
+        parse_u32_step(&p, &max_blk) != 0 || *p++ != ',' ||
+        max_blk == 0u || max_blk > XREC_Z_MAX_BLOCK) {
+        send_err(ctx, "ARGS");
+        return;
+    }
+    if (!is_safe_filename(p)) {
+        send_err(ctx, "NAME");
+        return;
+    }
+    if (ctx->ops.file_busy && ctx->ops.file_busy(ctx->user, p) != 0 &&
+        (!ctx->ops.rec_flushed_size || ctx->ops.rec_flushed_size(ctx->user) <= 44u)) {
+        ctx->pace.busy++;
+        send_err(ctx, "BUSY");
+        return;
+    }
+
+    exfat_entry_t found;
+    int live       = ctx->ops.live_entry && ctx->ops.live_entry(ctx->vol, p, &found);
+    int from_cache = 0;
+    if (!live && ctx->file_cache.valid && str_eq_ci(ctx->file_cache.name, p)) {
+        found      = ctx->file_cache.entry;
+        from_cache = 1;
+    }
+    if (!live && !from_cache && rec_channels(ctx) != 0u) {
+        exfat_entry_t rec_dir;
+        if (exfat_find_path(ctx->vol, "/record", &rec_dir) != 0 || !rec_dir.is_dir) {
+            send_err(ctx, "NOENT");
+            return;
+        }
+        ctx->ls_active       = 0u;
+        ctx->gets_active     = 0u;
+        ctx->gets_staged     = 0u;
+        ctx->gets_z_mode     = 1u;
+        ctx->gets_pcm_ch     = 0u;
+        ctx->gets_wav_probed = 1u;
+        ctx->gets_is_live    = 0u;
+        ctx->gets_req_id     = (uint16_t)req_id;
+        ctx->gets_dir        = rec_dir;
+        ctx->gets_offset     = off;
+        ctx->gets_rem        = tot;
+        ctx->gets_chunk_max  = (uint16_t)max_blk;
+        copy_cstr(ctx->gets_name, (uint32_t)sizeof(ctx->gets_name), p);
+        mem_zero(&ctx->gets_find_pos, sizeof(ctx->gets_find_pos));
+        ctx->gets_lookup = 1u;
+        xrec_poll(ctx);
+        return;
+    }
+    if (!live && !from_cache) {
+        char path[96];
+        int pos = 0;
+        append_str(path, &pos, (int)sizeof(path), "/record/");
+        append_str(path, &pos, (int)sizeof(path), p);
+        path[pos] = '\0';
+        if (exfat_find_path(ctx->vol, path, &found) != 0 || found.is_dir) {
+            send_err(ctx, "NOENT");
+            return;
+        }
+        ctx->file_cache.valid      = 1u;
+        copy_cstr(ctx->file_cache.name, (uint32_t)sizeof(ctx->file_cache.name), found.name);
+        ctx->file_cache.entry      = found;
+        ctx->file_cache.wav_pcm_ok = 0u;
+        ctx->file_cache.wav_ch     = 0u;
+        ctx->file_cache.pcm_start  = 0u;
+        ctx->file_cache.pcm_end    = 0u;
+    }
+
+    ctx->ls_active      = 0u;
+    ctx->gets_z_mode    = 1u;
+    ctx->gets_req_id    = (uint16_t)req_id;
+    ctx->gets_is_live   = live ? 1u : 0u;
+    ctx->gets_file      = found;
+    ctx->gets_offset    = off;
+    ctx->gets_rem       = tot;
+    ctx->gets_chunk_max = (uint16_t)max_blk;
+    if (from_cache) {
+        ctx->gets_pcm_ch     = ctx->file_cache.wav_pcm_ok ? ctx->file_cache.wav_ch : 0u;
+        ctx->gets_pcm_start  = ctx->file_cache.pcm_start;
+        ctx->gets_pcm_end    = ctx->file_cache.pcm_end;
+        ctx->gets_wav_probed = 1u;
+    } else {
+        ctx->gets_pcm_ch     = 0u;
+        ctx->gets_pcm_start  = 0u;
+        ctx->gets_pcm_end    = 0u;
+        ctx->gets_wav_probed = (is_wav_filename(found.name) && found.size >= 44u) ? 0u : 1u;
+    }
     gets_begin(ctx);
     xrec_poll(ctx);
 }
@@ -1181,6 +1411,7 @@ static void handle_del(xrec_ctx_t *ctx, const char *filename)
     if (ctx->ops.on_fs_change) {
         ctx->ops.on_fs_change(ctx->user);
     }
+    xrec_cache_invalidate(ctx);
     static const char ok[] = "+XREC:OK,DEL\r\n";
     send_text(ctx, ok, (int)(sizeof(ok) - 1u));
 }
@@ -1204,6 +1435,7 @@ static void handle_recstart(xrec_ctx_t *ctx, const char *opt_name)
     }
     char resp[112];
     int pos = 0;
+    xrec_cache_invalidate(ctx);
     append_str(resp, &pos, (int)sizeof(resp), "+XREC:OK,RECSTART,");
     append_str(resp, &pos, (int)sizeof(resp), out_name);
     append_str(resp, &pos, (int)sizeof(resp), "\r\n");
@@ -1223,6 +1455,7 @@ static void handle_recstop(xrec_ctx_t *ctx)
     if (ctx->ops.on_fs_change) {
         ctx->ops.on_fs_change(ctx->user);
     }
+    xrec_cache_invalidate(ctx);
     static const char ok[] = "+XREC:OK,RECSTOP\r\n";
     send_text(ctx, ok, (int)(sizeof(ok) - 1u));
 }
@@ -1529,6 +1762,7 @@ static void handle_putend(xrec_ctx_t *ctx)
     if (ctx->ops.on_fs_change) {
         ctx->ops.on_fs_change(ctx->user);
     }
+    xrec_cache_invalidate(ctx);
     send_putend_ok(ctx, total);
 }
 
@@ -1985,6 +2219,8 @@ static void process_line(xrec_ctx_t *ctx, const char *line)
         handle_rtc(ctx, cmd + 3);
     } else if (str_starts_with(cmd, "LS") && (cmd[2] == '\0' || cmd[2] == ',')) {
         handle_ls(ctx, cmd + 2);
+    } else if (str_starts_with(cmd, "GETZ,")) {
+        handle_getz(ctx, cmd + 5);
     } else if (str_starts_with(cmd, "GETS,")) {
         handle_get_common(ctx, cmd + 5, 1);
     } else if (str_starts_with(cmd, "GET,")) {
@@ -2118,7 +2354,13 @@ void xrec_on_disconnect(xrec_ctx_t *ctx)
     ctx->rx_overflow        = 0u;
     ctx->gets_active        = 0u;
     ctx->gets_staged        = 0u;
+    ctx->gets_z_mode        = 0u;
+    ctx->gets_pcm_ch        = 0u;
+    ctx->gets_wav_probed    = 1u;
+    ctx->gets_is_live       = 0u;
+    ctx->gets_req_id        = 0u;
     ctx->ls_active          = 0u;
+    xrec_cache_invalidate(ctx);
     ctx->ls_has_dir         = 0u;
     mem_zero(&ctx->ls_pos, sizeof(ctx->ls_pos));
     ctx->gets_lookup        = 0u;
@@ -2258,6 +2500,9 @@ void xrec_poll(xrec_ctx_t *ctx)
     }
     uint8_t rec_ch = rec_channels(ctx);
     if (rec_ch == 0u) {
+        if (ctx->pace_live) {
+            xrec_cache_invalidate(ctx);
+        }
         ctx->pace_live = 0u;                     /* the next recording starts with a full bucket */
     }
     if ((!ctx->gets_active && !ctx->gets_lookup) || ctx->put_active) {
@@ -2284,6 +2529,21 @@ void xrec_poll(xrec_ctx_t *ctx)
             send_err(ctx, "BUSY");
             return;
         }
+        ctx->gets_is_live   = (ctx->ops.file_busy && ctx->ops.file_busy(ctx->user, ctx->gets_file.name) != 0) ? 1u : 0u;
+        ctx->gets_pcm_ch    = 0u;
+        ctx->gets_pcm_start = 0u;
+        ctx->gets_pcm_end   = 0u;
+        ctx->gets_wav_probed = (ctx->gets_z_mode && is_wav_filename(ctx->gets_file.name) &&
+                                ctx->gets_file.size >= 44u) ? 0u : 1u;
+        if (ctx->gets_z_mode && !ctx->gets_is_live) {
+            ctx->file_cache.valid      = 1u;
+            copy_cstr(ctx->file_cache.name, (uint32_t)sizeof(ctx->file_cache.name), ctx->gets_file.name);
+            ctx->file_cache.entry      = ctx->gets_file;
+            ctx->file_cache.wav_pcm_ok = 0u;
+            ctx->file_cache.wav_ch     = 0u;
+            ctx->file_cache.pcm_start  = 0u;
+            ctx->file_cache.pcm_end    = 0u;
+        }
         gets_begin(ctx);
         return;                                  /* the stream starts at the next pass, with a budget of its own */
     }
@@ -2294,11 +2554,91 @@ void xrec_poll(xrec_ctx_t *ctx)
     }
 
     while (ctx->gets_active && ctx->gets_rem > 0u) {
+        if (!ctx->gets_staged && ctx->gets_z_mode && !ctx->gets_wav_probed) {
+            uint32_t probe_len = (ctx->gets_file.size < 512ull) ? (uint32_t)ctx->gets_file.size : 512u;
+            if (rec_ch != 0u && probe_len > 0u) {
+                if (rec_ring_busy(ctx)) {
+                    return;
+                }
+                if ((uint32_t)(pace_now_us(ctx) - pass_t0) >= eff_rec_budget_us(ctx)) {
+                    ctx->pace.budget_stops++;
+                    return;
+                }
+                if (ctx->pace_tokens < probe_len) {
+                    ctx->pace.cap_stops++;
+                    return;
+                }
+            }
+            uint8_t  hdr[512];
+            uint32_t hgot = 0u;
+            if (probe_len > 0u && exfat_read_file(ctx->vol, &ctx->gets_file, 0u, hdr, probe_len, &hgot) != 0) {
+                ctx->gets_active = 0u;
+                ctx->gets_staged = 0u;
+                xrec_cache_invalidate(ctx);
+                send_err(ctx, "SDIO");
+                return;
+            }
+            if (rec_ch != 0u && hgot > 0u) {
+                ctx->pace_tokens -= (hgot < ctx->pace_tokens) ? hgot : ctx->pace_tokens;
+                ctx->pace.rec_bytes += hgot;
+            }
+            uint32_t fsz32 = (ctx->gets_file.size > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)ctx->gets_file.size;
+            (void)parse_wav_pcm_bounds(hdr, hgot, fsz32, ctx->gets_is_live,
+                                       &ctx->gets_pcm_ch, &ctx->gets_pcm_start, &ctx->gets_pcm_end);
+            ctx->gets_wav_probed = 1u;
+            if (!ctx->gets_is_live) {
+                ctx->file_cache.valid      = 1u;
+                copy_cstr(ctx->file_cache.name, (uint32_t)sizeof(ctx->file_cache.name), ctx->gets_file.name);
+                ctx->file_cache.entry      = ctx->gets_file;
+                ctx->file_cache.wav_pcm_ok = (ctx->gets_pcm_ch != 0u) ? 1u : 0u;
+                ctx->file_cache.wav_ch     = ctx->gets_pcm_ch;
+                ctx->file_cache.pcm_start  = ctx->gets_pcm_start;
+                ctx->file_cache.pcm_end    = ctx->gets_pcm_end;
+            }
+        }
+
         if (!ctx->gets_staged) {
             uint32_t want = (ctx->gets_rem < ctx->gets_chunk_max) ? ctx->gets_rem : ctx->gets_chunk_max;
             uint32_t max_off_rem = 0xFFFFFFFFu - ctx->gets_offset;
             if (want > max_off_rem) {
                 want = max_off_rem;
+            }
+            uint8_t pcm_this = 0u;
+            if (ctx->gets_z_mode && ctx->gets_pcm_ch != 0u && want > 0u) {
+                uint32_t off = ctx->gets_offset;
+                uint32_t fb  = (uint32_t)(2u * ctx->gets_pcm_ch);
+                if (off < ctx->gets_pcm_start) {
+                    uint32_t rem_hdr = ctx->gets_pcm_start - off;
+                    if (want > rem_hdr) {
+                        want = rem_hdr;
+                    }
+                } else if (off < ctx->gets_pcm_end) {
+                    uint32_t rem_pcm = ctx->gets_pcm_end - off;
+                    uint32_t mis     = (off - ctx->gets_pcm_start) % fb;
+                    if (mis == 0u && rem_pcm >= fb && want >= fb) {
+                        pcm_this = 1u;
+                        if (want > rem_pcm) {
+                            want = rem_pcm;
+                        }
+                        if ((off & 511u) != 0u) {
+                            uint32_t to_sec = 512u - (off & 511u);
+                            if (want > to_sec && to_sec >= fb && (to_sec % fb) == 0u) {
+                                want = to_sec;
+                            }
+                        }
+                        want = (want / fb) * fb;
+                    } else {
+                        if (mis != 0u) {
+                            uint32_t to_align = fb - mis;
+                            if (want > to_align) {
+                                want = to_align;
+                            }
+                        }
+                        if (want > rem_pcm) {
+                            want = rem_pcm;
+                        }
+                    }
+                }
             }
             if (rec_ch != 0u && want > 0u) {
                 /* recorder first (F1): card reads only with the audio ring drained, within the pass budget, and
@@ -2315,42 +2655,86 @@ void xrec_poll(xrec_ctx_t *ctx)
                     return;
                 }
             }
-            uint32_t got = 0u;
-            if (want > 0u &&
-                exfat_read_file(ctx->vol, &ctx->gets_file, (uint64_t)ctx->gets_offset,
-                                &ctx->xfer.gets_frame[12], want, &got) != 0) {
-                ctx->gets_active = 0u;
-                ctx->gets_staged = 0u;
-                send_err(ctx, "SDIO");
-                return;
-            }
+            if (ctx->gets_z_mode) {
+                uint8_t  raw[XREC_Z_MAX_BLOCK];
+                uint32_t got = 0u;
+                if (want > 0u &&
+                    exfat_read_file(ctx->vol, &ctx->gets_file, (uint64_t)ctx->gets_offset, raw, want, &got) != 0) {
+                    ctx->gets_active = 0u;
+                    ctx->gets_staged = 0u;
+                    xrec_cache_invalidate(ctx);
+                    send_err(ctx, "SDIO");
+                    return;
+                }
+                if (got == 0u) {
+                    uint16_t pcm_crc = openfw_crc16_ccitt_false(raw, 0u);
+                    (void)xrec_z_pack_frame(ctx->xfer.getz_frame, ctx->gets_req_id, ctx->gets_offset,
+                                            0u, 0u, XREC_Z_KIND_END, 0u, pcm_crc);
+                    ctx->gets_staged          = 1u;
+                    ctx->gets_staged_len      = 0u;
+                    ctx->gets_staged_wire_len = 0u;
+                    ctx->gets_staged_eof      = 1u;
+                } else {
+                    uint8_t  enc_ch   = (pcm_this && (got % (uint32_t)(2u * ctx->gets_pcm_ch)) == 0u)
+                                            ? ctx->gets_pcm_ch : 0u;
+                    uint16_t pcm_crc  = openfw_crc16_ccitt_false(raw, got);
+                    uint8_t  kind_hdr = XREC_Z_KIND_RAW;
+                    uint8_t  param    = 0u;
+                    uint16_t wire_len = xrec_z_encode(raw, (uint16_t)got, enc_ch,
+                                                      &ctx->xfer.getz_frame[XREC_Z_HEADER_BYTES],
+                                                      &kind_hdr, &param);
+                    (void)xrec_z_pack_frame(ctx->xfer.getz_frame, ctx->gets_req_id, ctx->gets_offset,
+                                            (uint16_t)got, wire_len, kind_hdr, param, pcm_crc);
+                    if (rec_ch != 0u) {
+                        ctx->pace_tokens -= (got < ctx->pace_tokens) ? got : ctx->pace_tokens;
+                        ctx->pace.rec_bytes += got;
+                    }
+                    ctx->gets_staged          = 1u;
+                    ctx->gets_staged_len      = (uint16_t)got;
+                    ctx->gets_staged_wire_len = wire_len;
+                    ctx->gets_staged_eof      = (uint8_t)((got >= ctx->gets_rem || got >= max_off_rem) ? 1u : 0u);
+                }
+            } else {
+                uint32_t got = 0u;
+                if (want > 0u &&
+                    exfat_read_file(ctx->vol, &ctx->gets_file, (uint64_t)ctx->gets_offset,
+                                    &ctx->xfer.gets_frame[12], want, &got) != 0) {
+                    ctx->gets_active = 0u;
+                    ctx->gets_staged = 0u;
+                    xrec_cache_invalidate(ctx);
+                    send_err(ctx, "SDIO");
+                    return;
+                }
 
-            uint16_t crc = openfw_crc16_ccitt_false(&ctx->xfer.gets_frame[12], got);
-            ctx->xfer.gets_frame[0]  = 'X';
-            ctx->xfer.gets_frame[1]  = 'R';
-            ctx->xfer.gets_frame[2]  = 'E';
-            ctx->xfer.gets_frame[3]  = 'C';
-            ctx->xfer.gets_frame[4]  = (uint8_t)(ctx->gets_offset);
-            ctx->xfer.gets_frame[5]  = (uint8_t)(ctx->gets_offset >> 8);
-            ctx->xfer.gets_frame[6]  = (uint8_t)(ctx->gets_offset >> 16);
-            ctx->xfer.gets_frame[7]  = (uint8_t)(ctx->gets_offset >> 24);
-            ctx->xfer.gets_frame[8]  = (uint8_t)(got);
-            ctx->xfer.gets_frame[9]  = (uint8_t)(got >> 8);
-            ctx->xfer.gets_frame[10] = (uint8_t)(crc);
-            ctx->xfer.gets_frame[11] = (uint8_t)(crc >> 8);
+                uint16_t crc = openfw_crc16_ccitt_false(&ctx->xfer.gets_frame[12], got);
+                ctx->xfer.gets_frame[0]  = 'X';
+                ctx->xfer.gets_frame[1]  = 'R';
+                ctx->xfer.gets_frame[2]  = 'E';
+                ctx->xfer.gets_frame[3]  = 'C';
+                ctx->xfer.gets_frame[4]  = (uint8_t)(ctx->gets_offset);
+                ctx->xfer.gets_frame[5]  = (uint8_t)(ctx->gets_offset >> 8);
+                ctx->xfer.gets_frame[6]  = (uint8_t)(ctx->gets_offset >> 16);
+                ctx->xfer.gets_frame[7]  = (uint8_t)(ctx->gets_offset >> 24);
+                ctx->xfer.gets_frame[8]  = (uint8_t)(got);
+                ctx->xfer.gets_frame[9]  = (uint8_t)(got >> 8);
+                ctx->xfer.gets_frame[10] = (uint8_t)(crc);
+                ctx->xfer.gets_frame[11] = (uint8_t)(crc >> 8);
 
-            if (rec_ch != 0u) {
-                ctx->pace_tokens -= (got < ctx->pace_tokens) ? got : ctx->pace_tokens;
-                ctx->pace.rec_bytes += got;
+                if (rec_ch != 0u) {
+                    ctx->pace_tokens -= (got < ctx->pace_tokens) ? got : ctx->pace_tokens;
+                    ctx->pace.rec_bytes += got;
+                }
+                ctx->gets_staged          = 1u;
+                ctx->gets_staged_len      = (uint16_t)got;
+                ctx->gets_staged_wire_len = (uint16_t)got;
+                ctx->gets_staged_eof      = (uint8_t)((got < want || got >= ctx->gets_rem ||
+                                                      got >= max_off_rem) ? 1u : 0u);
             }
-            ctx->gets_staged     = 1u;
-            ctx->gets_staged_len = (uint16_t)got;
-            ctx->gets_staged_eof = (uint8_t)((got < want || got >= ctx->gets_rem ||
-                                              got >= max_off_rem) ? 1u : 0u);
         }
 
-        if (ctx->ops.send(ctx->user, ctx->xfer.gets_frame,
-                          (uint16_t)(12u + ctx->gets_staged_len)) != 0) {
+        uint16_t frame_len = (uint16_t)((ctx->gets_z_mode ? XREC_Z_HEADER_BYTES : 12u) + ctx->gets_staged_wire_len);
+        uint8_t *frame_ptr = ctx->gets_z_mode ? ctx->xfer.getz_frame : ctx->xfer.gets_frame;
+        if (ctx->ops.send(ctx->user, frame_ptr, frame_len) != 0) {
             /* Transport busy/no credits: retain staged frame and retry on next poll */
             return;
         }

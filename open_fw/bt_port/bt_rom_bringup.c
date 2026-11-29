@@ -126,6 +126,15 @@ static void hook_2904_00(void *cs, uint8_t link_id)
     }
 }
 
+#if defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+static volatile uint8_t s_lc24_en = 1u;
+
+void bt_rom_bringup_set_lc24(int en)
+{
+    s_lc24_en = en ? 1u : 0u;
+}
+#endif
+
 static void hook_21bc_acl_con_cmp(uint16_t dest_id)
 {
     uint32_t link_id = (uint32_t)dest_id >> 8;
@@ -141,6 +150,13 @@ static void hook_21bc_acl_con_cmp(uint16_t dest_id)
     uint16_t pkt = *(uint16_t *)(lc + 0x22);
     uint16_t m1  = rom_lc_pkt_mask1(pkt, 0x7Fu, lc[0x6C]);
     uint16_t m2  = rom_lc_pkt_mask2(pkt, 0xFAu, lc[0x6F], 0xDBu, lc[0x70], 0xFDu, lc[0x71]);
+#if defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+    if (s_lc24_en) {
+        *(uint16_t *)(lc + 0x24) = m2;
+    }
+#else
+    *(uint16_t *)(lc + 0x24) = m2;
+#endif
     *(uint16_t *)(lc + 0x22) = (uint16_t)(m1 | m2);
 
     rom_ld_acl_con_setup3(lc[0x41]);

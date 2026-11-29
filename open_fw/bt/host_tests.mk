@@ -136,7 +136,7 @@ test-bt-xrec:
 	@mkdir -p $(BT_XREC_TEST_DIR)
 	$(HOST_CC) $(BT_CTRL_TEST_CFLAGS) $(BT_CTRL_BD_DEFS) $(BT_CTRL_BD_INCS) -DBT_XREC_TEST_HOOKS=1 \
 		-DOPENFW_BT_BENCH_IMAGE=1 \
-		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/crypto.c src/exfat.c src/bench_meas.c \
+		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c src/bench_meas.c \
 		-o $(BT_XREC_TEST_DIR)/test_bt_xrec
 	@# [26] streams GETS windows from a real exFAT volume (coalesced TX path)
 	dd if=/dev/zero of=$(BT_XREC_TEST_DIR)/xrec_tx.img bs=512 count=4096 status=none
@@ -145,7 +145,7 @@ test-bt-xrec:
 	@# the same session built as in a release image (no OPENFW_BT_BENCH_IMAGE: constant TX knobs, no bench counters or
 	@# overrides): [26] runs the release TX path itself; tests that need a bench override are compiled out (TB_BENCH)
 	$(HOST_CC) $(BT_CTRL_TEST_CFLAGS) $(BT_CTRL_BD_DEFS) $(BT_CTRL_BD_INCS) -DBT_XREC_TEST_HOOKS=1 \
-		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/crypto.c src/exfat.c src/bench_meas.c \
+		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c src/bench_meas.c \
 		-o $(BT_XREC_TEST_DIR)/test_bt_xrec_rel
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BT_XREC_TEST_DIR)/xrec_tx.img
 	$(BT_XREC_TEST_DIR)/test_bt_xrec_rel --exfat-img $(BT_XREC_TEST_DIR)/xrec_tx.img

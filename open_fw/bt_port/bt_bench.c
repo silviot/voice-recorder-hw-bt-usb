@@ -57,10 +57,12 @@ void bt_bench_cfg_default(bt_bench_cfg_t *cfg)
     cfg->ui = 1u;
     cfg->smp = 1u;
     cfg->coalesce = BT_BENCH_COALESCE_DEF;
+    cfg->lc24 = BT_BENCH_LC24_DEF;
     cfg->spp_wr = BT_BENCH_SPP_WR_DEF;
     cfg->spp_buf = BT_BENCH_SPP_BUF_DEF;
     cfg->tx_ring = BT_BENCH_TX_RING_DEF;
     cfg->stat_secs = BT_BENCH_STATUS_MS / 1000u;
+    cfg->poke_hold = BT_BENCH_POKE_HOLD_DEF;
     cfg->mode = BT_BENCH_MODE_PHONE;
     cfg->hp_stage = BT_BENCH_HP_SCAN;
     cfg->hp_addr_set = 0u;
@@ -192,7 +194,7 @@ const char *bt_bench_hp_stage_name(uint8_t stage)
 
 enum {
     K_SECS = 0, K_PAIR, K_PAIR_EVERY, K_PAIR_SECS, K_AUTOCONFIRM, K_EXIT, K_REBOOT, K_XREC_PIN,
-    K_UI, K_SMP, K_COALESCE, K_SPP_WR, K_SPP_BUF, K_TX_RING, K_STAT_SECS,   /* phone-mode throughput keys */
+    K_UI, K_SMP, K_COALESCE, K_SPP_WR, K_SPP_BUF, K_TX_RING, K_STAT_SECS, K_LC24, K_POKE_HOLD,   /* phone-mode throughput keys */
     K_MODE, K_HP_FIRST,                      /* K_HP_FIRST.. are the hp_* keys (need mode=hp) */
     K_HP_STAGE = K_HP_FIRST, K_HP_ADDR, K_HP_PICK, K_HP_PAIR, K_HP_PSCAN, K_HP_SECS, K_HP_RATE, K_HP_BITPOOL,
     K_HP_SPEECH_BP, K_HP_MONO, K_HP_TICK_MS, K_HP_PKT_PER_TICK, K_HP_TXQ, K_HP_CREDIT_TICKS, K_HP_TONE_HZ, K_HP_FILE,
@@ -202,11 +204,11 @@ enum {
 };
 static const char *const k_keys[K_N] = { "secs", "pair", "pair_every", "pair_secs", "autoconfirm", "exit", "reboot",
                                          "xrec_pin", "ui", "smp", "coalesce", "spp_wr", "spp_buf", "tx_ring",
-                                         "stat_secs", "mode", "hp_stage", "hp_addr", "hp_pick", "hp_pair", "hp_pscan",
-                                         "hp_secs", "hp_rate", "hp_bitpool", "hp_speech_bp", "hp_mono", "hp_tick_ms",
-                                         "hp_pkt_per_tick", "hp_txq", "hp_credit_ticks", "hp_tone_hz", "hp_file",
-                                         "hp_credits", "hp_pin", "rec", "rec_secs", "rec_ch", "rec_gain",
-                                         "rec_dsp", "rec_vor", "delay_s", "sync_s" };
+                                         "stat_secs", "lc24", "poke_hold", "mode", "hp_stage", "hp_addr", "hp_pick",
+                                         "hp_pair", "hp_pscan", "hp_secs", "hp_rate", "hp_bitpool", "hp_speech_bp",
+                                         "hp_mono", "hp_tick_ms", "hp_pkt_per_tick", "hp_txq", "hp_credit_ticks",
+                                         "hp_tone_hz", "hp_file", "hp_credits", "hp_pin", "rec", "rec_secs",
+                                         "rec_ch", "rec_gain", "rec_dsp", "rec_vor", "delay_s", "sync_s" };
 _Static_assert(K_N <= 64, "seen is a 64-bit key mask");
 #define KBIT(k) (1ull << (k))
 #define SEEN(k) ((seen & KBIT(k)) != 0u)
@@ -274,7 +276,8 @@ static int hp_rules(uint64_t seen, bt_bench_cfg_t *c)
         return (seen & hp_keys) != 0u ? -1 : 0;
     }
     if (SEEN(K_PAIR) || SEEN(K_PAIR_EVERY) || SEEN(K_AUTOCONFIRM) || SEEN(K_XREC_PIN) || SEEN(K_UI) || SEEN(K_SMP) ||
-        SEEN(K_COALESCE) || SEEN(K_SPP_WR) || SEEN(K_SPP_BUF) || SEEN(K_TX_RING) || SEEN(K_STAT_SECS)) {
+        SEEN(K_COALESCE) || SEEN(K_SPP_WR) || SEEN(K_SPP_BUF) || SEEN(K_TX_RING) || SEEN(K_STAT_SECS) ||
+        SEEN(K_LC24) || SEEN(K_POKE_HOLD)) {
         return -1;                                       /* phone-session overrides */
     }
     if (c->hp_stage >= BT_BENCH_HP_CONNECT && !c->hp_addr_set && !c->hp_pick_first && !c->hp_pick_last) {
@@ -318,7 +321,7 @@ static int rec_rules(uint64_t seen, const bt_bench_cfg_t *c)
         /* no Bluetooth this boot: the phone-session keys mean nothing; secs is the recording length */
         if (SEEN(K_PAIR) || SEEN(K_PAIR_EVERY) || SEEN(K_PAIR_SECS) || SEEN(K_AUTOCONFIRM) || SEEN(K_XREC_PIN) ||
             SEEN(K_REC) || SEEN(K_REC_SECS) || SEEN(K_UI) || SEEN(K_SMP) || SEEN(K_COALESCE) || SEEN(K_SPP_WR) ||
-            SEEN(K_SPP_BUF) || SEEN(K_TX_RING) || SEEN(K_STAT_SECS)) {
+            SEEN(K_SPP_BUF) || SEEN(K_TX_RING) || SEEN(K_STAT_SECS) || SEEN(K_LC24) || SEEN(K_POKE_HOLD)) {
             return -1;
         }
         return 0;
@@ -528,6 +531,7 @@ bt_bench_err_t bt_bench_parse(const uint8_t *buf, uint32_t len, bt_bench_cfg_t *
         case K_UI:
         case K_SMP:
         case K_COALESCE:
+        case K_LC24:
             if (n != 0 && n != 1) {
                 return BT_BENCH_E_VALUE;
             }
@@ -535,9 +539,17 @@ bt_bench_err_t bt_bench_parse(const uint8_t *buf, uint32_t len, bt_bench_cfg_t *
                 c.ui = (uint8_t)n;
             } else if (k == K_SMP) {
                 c.smp = (uint8_t)n;
-            } else {
+            } else if (k == K_COALESCE) {
                 c.coalesce = (uint8_t)n;
+            } else {
+                c.lc24 = (uint8_t)n;
             }
+            break;
+        case K_POKE_HOLD:
+            if (n < (int32_t)BT_BENCH_POKE_HOLD_MIN || n > (int32_t)BT_BENCH_POKE_HOLD_MAX) {
+                return BT_BENCH_E_VALUE;
+            }
+            c.poke_hold = (uint16_t)n;
             break;
         case K_SPP_WR:
             if (n < 64 || n > (int32_t)BT_BENCH_SPP_WR_DEF) {

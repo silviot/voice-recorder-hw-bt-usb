@@ -5,6 +5,12 @@
  */
 #include "openfw_crypto.h"
 
+#if defined(__arm__) && !defined(OPENFW_HOST_MMIO)
+#define CRYPTO_FAST_CODE __attribute__((section(".fast_ramtext")))
+#else
+#define CRYPTO_FAST_CODE
+#endif
+
 static const uint32_t SHA256_K[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
     0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -37,7 +43,7 @@ static void zero_bytes(uint8_t *dst, uint32_t n)
     }
 }
 
-uint16_t openfw_crc16_ccitt_false(const uint8_t *buf, uint32_t len)
+CRYPTO_FAST_CODE uint16_t openfw_crc16_ccitt_false(const uint8_t *buf, uint32_t len)
 {
     uint32_t c = 0xFFFFu;
     for (uint32_t i = 0u; i < len; i++) {

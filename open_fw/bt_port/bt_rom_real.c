@@ -887,6 +887,38 @@ void bt_rom_real_links(uint8_t lc[BT_ROM_REAL_LINKS], uint8_t ld[BT_ROM_REAL_LIN
     }
 }
 
+#if defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+void bt_rom_real_edr(bt_rom_real_edr_t out[BT_ROM_REAL_LINKS])
+{
+    for (uint32_t i = 0u; i < BT_ROM_REAL_LINKS; i++) {
+        const volatile uint8_t *lc = (const volatile uint8_t *)(uintptr_t)(ROM_LC_ENV + ROM_LC_STRIDE * i);
+        bt_rom_real_edr_t e = { 0 };
+        e.lc_st = *(const volatile uint8_t *)(uintptr_t)(ROM_LC_STATE + i);
+        e.ld_st = *(const volatile uint8_t *)(uintptr_t)(ROM_LD_LINK_ST + i);
+        e.ld_id = lc[0x41];
+        e.ptt_cur = lc[0x4C];
+        e.ptt_new = lc[0x4D];
+        e.m22 = *(const volatile uint16_t *)(uintptr_t)(lc + 0x22u);
+        e.m24 = *(const volatile uint16_t *)(uintptr_t)(lc + 0x24u);
+        e.m26 = *(const volatile uint16_t *)(uintptr_t)(lc + 0x26u);
+        e.f6c = lc[0x6C];
+        e.f6f = lc[0x6F];
+        e.f70 = lc[0x70];
+        e.f71 = lc[0x71];
+        if (e.ld_id < BT_ROM_REAL_LINKS) {
+            uint32_t ld = e.ld_id;
+            e.ld_ptt = *(const volatile uint8_t *)(uintptr_t)(0x00802A83u + ld);
+            e.br_msk = *(const volatile uint16_t *)(uintptr_t)(0x00802CF4u + 0x1D2u + 2u * ld);
+            e.br_max = *(const volatile uint16_t *)(uintptr_t)(0x00802CF4u + 0x1E4u + 2u * ld);
+            e.edr_msk = *(const volatile uint16_t *)(uintptr_t)(0x00802CF4u + 0x1F6u + 2u * ld);
+            e.edr_max = *(const volatile uint16_t *)(uintptr_t)(0x00802CF4u + 0x208u + 2u * ld);
+            e.em_cs0c = *(const volatile uint8_t *)(uintptr_t)(0x400302B0u + 0x5Cu * ld + 0x0Cu);
+        }
+        out[i] = e;
+    }
+}
+#endif
+
 void bt_rom_real_diag(bt_rom_real_diag_t *out)
 {
     uint32_t pm = raw_irq_save();

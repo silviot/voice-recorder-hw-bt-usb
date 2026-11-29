@@ -179,6 +179,7 @@ static char s_bench_pin[8];                     /* BENCH ONLY (bt_xrec_set_bench
 static bt_xrec_bench_tput_t s_bench_tput = {
     BT_XREC_WRITE_MAX, BT_XREC_SPP_TX_BUF, BT_XREC_TX_RING, 1u,
 };
+static volatile uint16_t s_bench_poke_hold = BT_XREC_POKE_HOLD_MS;
 static uint32_t (*volatile s_bench_clock_us)(void);   /* BENCH ONLY: xrec_poll timing */
 static volatile uint8_t s_bench_gets;                 /* xrec_proto has a GETS stream running (app task writes) */
 static uint32_t s_bench_xrec_us, s_bench_xrec_n, s_bench_co_waits, s_bench_co_forced, s_bench_wr_wrap;
@@ -690,7 +691,8 @@ static bool tx_hold(uint32_t n, uint32_t used)
         return false;
     }
     const xrec_ctx_t *x = &s.b->xrec;
-    bool more = x->gets_active && !s.gets_stalled && TXSZ - used >= 12u + (uint32_t)x->gets_chunk_max;
+    uint32_t hdr = x->gets_z_mode ? XREC_Z_HEADER_BYTES : 12u;
+    bool more = x->gets_active && !s.gets_stalled && TXSZ - used >= hdr + (uint32_t)x->gets_chunk_max;
     bool capped = n < used && s.inflight > 0u;   /* the in-flight cap (not the ring) made the write short */
     if (!more && !capped) {
         return false;
@@ -787,7 +789,8 @@ static void gets_stall_note(void)
     s_test_gets_sent = 0u;
 #endif
     const xrec_ctx_t *x = &s.b->xrec;
-    s.gets_stalled = (uint8_t)(x->gets_active && TXSZ - (s.tx_head - s.tx_tail) >= 12u + (uint32_t)x->gets_chunk_max);
+    uint32_t hdr = x->gets_z_mode ? XREC_Z_HEADER_BYTES : 12u;
+    s.gets_stalled = (uint8_t)(x->gets_active && TXSZ - (s.tx_head - s.tx_tail) >= hdr + (uint32_t)x->gets_chunk_max);
 }
 
 /* ---- xrec_proto ops owned by the session ---- */
@@ -804,7 +807,8 @@ static int xo_send(void *user, const uint8_t *data, uint16_t len)
         return -1;
     }
 #if defined(BT_XREC_TEST_HOOKS) && BT_XREC_TEST_HOOKS
-    if (data == s.b->xrec.xfer.gets_frame && s_test_gets_budget != 0u && s_test_gets_sent++ >= s_test_gets_budget) {
+    if ((const void *)data == (const void *)&s.b->xrec.xfer &&
+        s_test_gets_budget != 0u && s_test_gets_sent++ >= s_test_gets_budget) {
         return -1;
     }
 #endif
@@ -821,7 +825,7 @@ static int xo_send(void *user, const uint8_t *data, uint16_t len)
     memcpy(&s.b->tx[off], data, first);
     memcpy(&s.b->tx[0], data + first, (size_t)len - first);
     s.tx_head += len;
-    if (data != s.b->xrec.xfer.gets_frame) {
+    if ((const void *)data != (const void *)&s.b->xrec.xfer) {
         s.tx_urgent = s.tx_head; /* not a GETS data frame: a reply the peer waits for, never held for coalescing */
     }
     tx_kick();
@@ -2139,7 +2143,11 @@ void bt_xrec_poll(void)
         conn_close_request("BT XREC close: entropy not ready");
     }
     if (s.poke_active && s.poke_acl_up && !s.poke_drop_sent && !s.conn_open) {
+#if BENCH_IMAGE
+        uint32_t hold_ms = s.poke_busy ? BT_XREC_POKE_FALLBACK_MS : (uint32_t)s_bench_poke_hold;
+#else
         uint32_t hold_ms = s.poke_busy ? BT_XREC_POKE_FALLBACK_MS : BT_XREC_POKE_HOLD_MS;
+#endif
         if ((uint32_t)(now - s.poke_acl_t0) >= hold_ms) {
             s.poke_drop_sent = 1u;
             s.d.poke_acl_drops++;
@@ -2409,6 +2417,18 @@ void bt_xrec_set_bench_tput(const bt_xrec_bench_tput_t *t)
     s.co_holding = 0u;
 }
 
+void bt_xrec_set_bench_poke_hold(uint16_t hold_ms)
+{
+    if (hold_ms == 0u) {
+        s_bench_poke_hold = BT_XREC_POKE_HOLD_MS;
+    } else if (hold_ms < BT_XREC_POKE_HOLD_MS || hold_ms > 15000u) {
+        bt_xrec_plat_log("BT XREC BENCH poke_hold refused (out of range): default kept");
+        s_bench_poke_hold = BT_XREC_POKE_HOLD_MS;
+    } else {
+        s_bench_poke_hold = hold_ms;
+    }
+}
+
 void bt_xrec_set_bench_clock_us(uint32_t (*now_us)(void))
 {
     s_bench_clock_us = now_us;
@@ -2588,6 +2608,7 @@ void bt_xrec_test_reset(void)
     s_bench_autoconfirm = 0u;
     memset(s_bench_pin, 0, sizeof(s_bench_pin));
     bt_xrec_set_bench_tput(NULL);
+    bt_xrec_set_bench_poke_hold(0u);
 #endif
     s_spp_init_posted = 0u;
 }

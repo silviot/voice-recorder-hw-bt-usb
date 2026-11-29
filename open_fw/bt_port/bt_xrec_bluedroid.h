@@ -185,6 +185,7 @@ typedef struct {
     uint8_t  coalesce;
 } bt_xrec_bench_tput_t;
 void bt_xrec_set_bench_tput(const bt_xrec_bench_tput_t *t);
+void bt_xrec_set_bench_poke_hold(uint16_t hold_ms);
 void bt_xrec_set_bench_clock_us(uint32_t (*now_us)(void));   /* xrec_poll timing + coalesce wait bound; NULL = off */
 typedef struct {
     uint32_t tx_used, tx_size, inflight, inflight_cap, handle;

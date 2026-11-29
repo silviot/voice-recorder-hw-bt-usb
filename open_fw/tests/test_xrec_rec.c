@@ -1325,6 +1325,117 @@ int main(int argc, char **argv)
         assert(exfat_delete_file(&g_vol, "/record", "REC_VAL.cwx") == 0);
     }
 
+    /* 13. +XREC:GETZ lossless compressed transfer, sector alignment, F3 cache & invalidation, GETZ,STOP, KIND_END */
+    {
+        assert(strstr(cmd("+XREC:PING"), ",getz=1") != NULL);
+
+        /* Build a real 16 kHz mono 16-bit PCM WAV (44 B header + 4096 B smooth speech-like wave = 4140 B) */
+        static uint8_t wav[4140];
+        memset(wav, 0, sizeof(wav));
+        memcpy(&wav[0], "RIFF", 4u);
+        uint32_t riff_sz = sizeof(wav) - 8u, fmt_sz = 16u, sr = 16000u, br = 32000u, dsz = sizeof(wav) - 44u;
+        memcpy(&wav[4], &riff_sz, 4u);
+        memcpy(&wav[8], "WAVEfmt ", 8u);
+        memcpy(&wav[16], &fmt_sz, 4u);
+        wav[20] = 1u; wav[22] = 1u;
+        memcpy(&wav[24], &sr, 4u);
+        memcpy(&wav[28], &br, 4u);
+        wav[32] = 2u; wav[34] = 16u;
+        memcpy(&wav[36], "data", 4u);
+        memcpy(&wav[40], &dsz, 4u);
+        for (uint32_t i = 0u; i < 2048u; i++) {
+            int16_t s = (int16_t)(8000 * ((i & 31u) < 16u ? (int32_t)(i & 15u) - 8 : 8 - (int32_t)(i & 15u)) / 8);
+            wav[44u + i * 2u] = (uint8_t)(uint16_t)s;
+            wav[44u + i * 2u + 1u] = (uint8_t)((uint16_t)s >> 8);
+        }
+        make_wav("REC_Z001.wav", wav, (uint32_t)sizeof(wav));
+
+        static uint8_t got_wav[4140];
+        uint32_t rec_off = 0u;
+        uint32_t wire_total = 0u;
+        uint32_t reads0 = g_reads;
+        /* Window 1 (cache miss): 0..2048 -> expects 0..44 RAW, 44..512 (sector aligned!), 512..1536, 1536..2048 */
+        const char *r = cmd("+XREC:GETZ,1,0,2048,1024,REC_Z001.wav");
+        (void)r;
+        uint32_t pos = 0u;
+        uint32_t first_off = 0u;
+        int saw_44_to_512 = 0, saw_1024 = 0;
+        while (pos < g_out_len) {
+            assert(pos + 20u <= g_out_len && memcmp(&g_out[pos], "XREZ", 4u) == 0);
+            uint16_t wcrc  = (uint16_t)(uint8_t)g_out[pos + 4u] | ((uint16_t)(uint8_t)g_out[pos + 5u] << 8);
+            uint16_t rid   = (uint16_t)(uint8_t)g_out[pos + 6u] | ((uint16_t)(uint8_t)g_out[pos + 7u] << 8);
+            uint32_t foff  = (uint32_t)(uint8_t)g_out[pos + 8u] | ((uint32_t)(uint8_t)g_out[pos + 9u] << 8) |
+                             ((uint32_t)(uint8_t)g_out[pos + 10u] << 16) | ((uint32_t)(uint8_t)g_out[pos + 11u] << 24);
+            uint16_t rlen  = (uint16_t)(uint8_t)g_out[pos + 12u] | ((uint16_t)(uint8_t)g_out[pos + 13u] << 8);
+            uint16_t wlen  = (uint16_t)(uint8_t)g_out[pos + 14u] | ((uint16_t)(uint8_t)g_out[pos + 15u] << 8);
+            uint8_t  kh    = (uint8_t)g_out[pos + 16u];
+            uint8_t  param = (uint8_t)g_out[pos + 17u];
+            uint16_t pcrc  = (uint16_t)(uint8_t)g_out[pos + 18u] | ((uint16_t)(uint8_t)g_out[pos + 19u] << 8);
+            assert(pos + 20u + wlen <= g_out_len);
+            assert(wcrc == openfw_crc16_ccitt_false((const uint8_t *)&g_out[pos + 6u], 14u + wlen));
+            assert(rid == 1u && foff == rec_off);
+            if (foff == 44u && rlen == 468u) {
+                saw_44_to_512 = 1;
+            }
+            if (foff == 512u && rlen == 1024u) {
+                saw_1024 = 1;
+            }
+            assert(xrec_z_decode((const uint8_t *)&g_out[pos + 20u], wlen, rlen, kh, param, &got_wav[rec_off]) == 0);
+            assert(pcrc == openfw_crc16_ccitt_false(&got_wav[rec_off], rlen));
+            rec_off += rlen;
+            wire_total += 20u + wlen;
+            pos += 20u + wlen;
+            first_off++;
+        }
+        assert(rec_off == 2048u && saw_44_to_512 && saw_1024 && wire_total < 1400u && first_off == 4u);
+        uint32_t reads_miss = g_reads - reads0;
+
+        /* Window 2 (F3 cache hit): 2048..4140 -> zero dir walk / header probe reads! */
+        reads0 = g_reads;
+        (void)cmd("+XREC:GETZ,2,2048,2092,1024,REC_Z001.wav");
+        pos = 0u;
+        while (pos < g_out_len) {
+            uint16_t rid  = (uint16_t)(uint8_t)g_out[pos + 6u] | ((uint16_t)(uint8_t)g_out[pos + 7u] << 8);
+            uint32_t foff = (uint32_t)(uint8_t)g_out[pos + 8u] | ((uint32_t)(uint8_t)g_out[pos + 9u] << 8) |
+                            ((uint32_t)(uint8_t)g_out[pos + 10u] << 16) | ((uint32_t)(uint8_t)g_out[pos + 11u] << 24);
+            uint16_t rlen = (uint16_t)(uint8_t)g_out[pos + 12u] | ((uint16_t)(uint8_t)g_out[pos + 13u] << 8);
+            uint16_t wlen = (uint16_t)(uint8_t)g_out[pos + 14u] | ((uint16_t)(uint8_t)g_out[pos + 15u] << 8);
+            assert(rid == 2u && foff == rec_off);
+            assert(xrec_z_decode((const uint8_t *)&g_out[pos + 20u], wlen, rlen,
+                                 (uint8_t)g_out[pos + 16u], (uint8_t)g_out[pos + 17u], &got_wav[rec_off]) == 0);
+            rec_off += rlen;
+            pos += 20u + wlen;
+        }
+        uint32_t reads_hit = g_reads - reads0;
+        assert(rec_off == sizeof(wav) && memcmp(wav, got_wav, sizeof(wav)) == 0);
+        assert(reads_hit < reads_miss);
+
+        /* EOF probe -> KIND_END */
+        (void)cmd("+XREC:GETZ,3,4140,512,1024,REC_Z001.wav");
+        assert(g_out_len == 20u && memcmp(g_out, "XREZ", 4u) == 0 && (uint8_t)g_out[16] == XREC_Z_KIND_END);
+
+        /* GETZ,STOP cleanly stops in-flight stream */
+        g_send_fail = 1;
+        clear_out();
+        {
+            const char *get4  = "+XREC:GETZ,4,0,4140,1024,REC_Z001.wav\r";
+            const char *stop4 = "+XREC:GETZ,STOP,4\r";
+            assert(xrec_on_rx(&g_x, (const uint8_t *)get4, (uint16_t)strlen(get4)) == (uint16_t)strlen(get4));
+            assert(g_x.gets_active == 1u && g_x.gets_staged == 1u && g_send_fail == 0);
+            assert(xrec_on_rx(&g_x, (const uint8_t *)stop4, (uint16_t)strlen(stop4)) == (uint16_t)strlen(stop4));
+        }
+        assert(strcmp(g_out, "+XREC:OK,GETZ,STOP,4\r\n") == 0);
+        assert(g_x.gets_active == 0u && g_x.gets_staged == 0u);
+        clear_out();
+        xrec_poll(&g_x);
+        assert(g_out_len == 0u);
+
+        /* DEL invalidates F3 cache so next GETZ gets ERR,NOENT */
+        assert(strcmp(cmd("+XREC:DEL,REC_Z001.wav"), "+XREC:OK,DEL\r\n") == 0);
+        assert(strcmp(cmd("+XREC:GETZ,5,0,4140,1024,REC_Z001.wav"), "+XREC:ERR,NOENT\r\n") == 0);
+        printf("xrec GETZ / XREZ / F3 cache tests: OK\n");
+    }
+
     /* final LS: recordings + sidecars, no temps */
     {
         const char *l = ls();

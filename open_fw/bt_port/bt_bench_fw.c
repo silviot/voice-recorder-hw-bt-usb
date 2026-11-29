@@ -15,6 +15,8 @@
 #include "bt_hp.h"
 #include "openfw_bench_meas.h"
 #include "bt_bench_probe.h"
+#include "bt_rom_bringup.h"
+#include "bt_rom_real.h"
 #include "timers.h"
 #include <string.h>
 
@@ -135,6 +137,17 @@ static void lkx(const char *k, uint32_t v)
     ls(k);
     ls("=0x");
     for (int i = 7; i >= 0; i--) {
+        lc(hx[(v >> (4 * i)) & 0xFu]);
+    }
+}
+
+static void lkxn(const char *k, uint32_t v, int digits)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    lc(' ');
+    ls(k);
+    lc('=');
+    for (int i = digits - 1; i >= 0; i--) {
         lc(hx[(v >> (4 * i)) & 0xFu]);
     }
 }
@@ -504,11 +517,46 @@ static void log_tcfg(void)
     lku("ui", s_cfg.ui);
     lku("smp", s_cfg.smp);
     lku("co", s_cfg.coalesce);
+    lku("lc24", s_cfg.lc24);
     lku("wr", s_cfg.spp_wr);
     lku("buf", s_cfg.spp_buf);
     lku("ring", s_cfg.tx_ring);
     lku("stat", s_cfg.stat_secs);
+    lku("phold", s_cfg.poke_hold);
     lemit();
+}
+
+static void log_rom(void)
+{
+    static bt_rom_real_edr_t edr[BT_ROM_REAL_LINKS] BENCH_HI;
+    bt_rom_real_edr(edr);
+    for (uint32_t i = 0u; i < BT_ROM_REAL_LINKS; i++) {
+        const bt_rom_real_edr_t *e = &edr[i];
+        if (e->lc_st == 0u && e->ld_st == 0u) {
+            continue;
+        }
+        lbegin("rom");
+        lku("i", i);
+        lku("lc", e->lc_st);
+        lku("ld", e->ld_st);
+        lku("ldid", e->ld_id);
+        lku("pttc", e->ptt_cur);
+        lku("pttn", e->ptt_new);
+        lku("ldptt", e->ld_ptt);
+        lkxn("m22", e->m22, 4);
+        lkxn("m24", e->m24, 4);
+        lkxn("m26", e->m26, 4);
+        lkxn("brmsk", e->br_msk, 4);
+        lku("brmax", e->br_max);
+        lkxn("edrmsk", e->edr_msk, 4);
+        lku("edrmax", e->edr_max);
+        lkxn("em0c", e->em_cs0c, 2);
+        lkxn("f6c", e->f6c, 2);
+        lkxn("f6f", e->f6f, 2);
+        lkxn("f70", e->f70, 2);
+        lkxn("f71", e->f71, 2);
+        lemit();
+    }
 }
 
 /* "BENCH link": the controller's view of every ACL link up (role, max slots, packet type, the peer's page-0
@@ -537,6 +585,7 @@ static void log_link(void)
         lku("mtu", dbg.mtu);
         lemit();
     }
+    log_rom();
 }
 
 /* New window: emit the lines for the one that ends now (unless !emit), then take the baselines. */
@@ -1480,6 +1529,7 @@ int bt_bench_boot(exfat_vol_t *vol, int sd_mounted)
     s_armed = 1u;
     s_in = 0u;
     s_why_time = 0u;
+    bt_rom_bringup_set_lc24(s_cfg.lc24);
     lbegin("start");
     lku("secs", s_cfg.secs);
     lku("pair", s_cfg.pair);
@@ -1532,7 +1582,9 @@ void bt_bench_begin(void)
         }
     }
     bt_xrec_bench_tput_t tc = { s_cfg.spp_wr, s_cfg.spp_buf, s_cfg.tx_ring, s_cfg.coalesce };
+    bt_rom_bringup_set_lc24(s_cfg.lc24);
     bt_xrec_set_bench_tput(&tc);           /* before the SPP config / connection (bt_xrec_start just began) */
+    bt_xrec_set_bench_poke_hold(s_cfg.poke_hold);
     bt_xrec_set_bench_clock_us(bench_us);
     memset(s_prof, 0, sizeof(s_prof));
     s_prof_n = 0u;
@@ -1617,6 +1669,8 @@ int bt_bench_end(exfat_vol_t *vol, int sd_mounted)
         smp_stop();                          /* normally already stopped by bt_bench_loop_exit() */
         bt_xrec_set_bench_clock_us(NULL);
         bt_xrec_set_bench_tput(NULL);        /* BT is off: the release TX constants for later sessions */
+        bt_xrec_set_bench_poke_hold(0u);
+        bt_rom_bringup_set_lc24(1);
     }
     uint32_t el = millis() - s_run.t0;
     if (s_rec_run && s_rec.st != BT_BENCH_REC_DONE) {

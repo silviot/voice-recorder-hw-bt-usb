@@ -194,16 +194,21 @@ static void test_parse_tput(void)
 {
     bt_bench_cfg_t c;
     uint32_t at = 0u;
-    CHECK(parse("", &c, NULL) == BT_BENCH_OK && c.ui == 1u && c.smp == 1u && c.coalesce == 1u && c.spp_wr == 990u &&
-          c.spp_buf == 3960u && c.tx_ring == 8192u && c.stat_secs == 30u, "tput defaults = release constants");
-    CHECK(parse("secs=240 ui=0 smp=0 coalesce=0 spp_wr=660 spp_buf=2048 tx_ring=2048 stat_secs=60", &c, &at) ==
-          BT_BENCH_OK, "all tput keys (at %u)", at);
-    CHECK(c.ui == 0u && c.smp == 0u && c.coalesce == 0u && c.spp_wr == 660u && c.spp_buf == 2048u &&
-          c.tx_ring == 2048u && c.stat_secs == 60u, "all tput keys cfg (the pre-2026-11-26 TX path)");
-    CHECK(parse("spp_wr=64 spp_buf=100", &c, NULL) == BT_BENCH_OK && c.spp_wr == 64u && c.spp_buf == 100u, "minima");
-    CHECK(parse("spp_buf=9900 tx_ring=4096 stat_secs=300", &c, NULL) == BT_BENCH_OK && c.spp_buf == 9900u &&
-          c.tx_ring == 4096u && c.stat_secs == 300u, "maxima");
-    static const char *const bad_v[] = { "ui=2", "smp=-1", "coalesce=x", "spp_wr=63", "spp_wr=991", "spp_buf=99",
+    CHECK(parse("", &c, NULL) == BT_BENCH_OK && c.ui == 1u && c.smp == 1u && c.coalesce == 1u && c.lc24 == 1u &&
+          c.spp_wr == 990u && c.spp_buf == 3960u && c.tx_ring == 8192u && c.stat_secs == 30u && c.poke_hold == 400u,
+          "tput defaults = release constants");
+    CHECK(parse("secs=240 ui=0 smp=0 coalesce=0 lc24=0 poke_hold=2500 spp_wr=660 spp_buf=2048 tx_ring=2048 stat_secs=60",
+                &c, &at) == BT_BENCH_OK, "all tput keys (at %u)", at);
+    CHECK(c.ui == 0u && c.smp == 0u && c.coalesce == 0u && c.lc24 == 0u && c.poke_hold == 2500u &&
+          c.spp_wr == 660u && c.spp_buf == 2048u && c.tx_ring == 2048u && c.stat_secs == 60u,
+          "all tput keys cfg (the pre-2026-11-26 TX path)");
+    CHECK(parse("spp_wr=64 spp_buf=100 poke_hold=400", &c, NULL) == BT_BENCH_OK && c.spp_wr == 64u &&
+          c.spp_buf == 100u && c.poke_hold == 400u, "minima");
+    CHECK(parse("spp_buf=9900 tx_ring=4096 stat_secs=300 poke_hold=15000 lc24=1", &c, NULL) == BT_BENCH_OK &&
+          c.spp_buf == 9900u && c.tx_ring == 4096u && c.stat_secs == 300u && c.poke_hold == 15000u && c.lc24 == 1u,
+          "maxima");
+    static const char *const bad_v[] = { "ui=2", "smp=-1", "coalesce=x", "lc24=2", "poke_hold=399", "poke_hold=15001",
+                                         "spp_wr=63", "spp_wr=991", "spp_buf=99",
                                          "spp_buf=9901", "tx_ring=1024", "tx_ring=3000", "stat_secs=9",
                                          "stat_secs=301" };
     for (size_t i = 0; i < sizeof(bad_v) / sizeof(bad_v[0]); i++) {
@@ -214,6 +219,10 @@ static void test_parse_tput(void)
     CHECK(parse("ui=0 ui=0", &c, NULL) == BT_BENCH_E_DUP, "dup tput key");
     CHECK(parse("mode=hp coalesce=1", &c, NULL) == BT_BENCH_E_CONFLICT, "tput key with mode=hp");
     CHECK(parse("mode=hp stat_secs=60", &c, NULL) == BT_BENCH_E_CONFLICT, "stat_secs with mode=hp");
+    CHECK(parse("mode=hp lc24=0", &c, NULL) == BT_BENCH_E_CONFLICT, "lc24 with mode=hp");
+    CHECK(parse("mode=hp poke_hold=1000", &c, NULL) == BT_BENCH_E_CONFLICT, "poke_hold with mode=hp");
+    CHECK(parse("mode=rec lc24=0", &c, NULL) == BT_BENCH_E_CONFLICT, "lc24 with mode=rec");
+    CHECK(parse("mode=rec poke_hold=1000", &c, NULL) == BT_BENCH_E_CONFLICT, "poke_hold with mode=rec");
     /* status period follows stat_secs */
     CHECK(parse("secs=200 stat_secs=50", &c, NULL) == BT_BENCH_OK, "stat_secs=50");
     bt_bench_run_t r;

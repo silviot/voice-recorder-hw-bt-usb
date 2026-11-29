@@ -20,6 +20,7 @@
 #include "openfw_usb_msc.h"
 #include "openfw_wav.h"
 #include "openfw_xrec.h"
+#include "openfw_xrec_z.h"
 
 static void put_le16(uint8_t *p, uint16_t v)
 {
@@ -3813,6 +3814,99 @@ static void test_auto_poweroff_policy(void)
     assert(openfw_auto_poweroff_due(0u, 9000000u, 0u, 0, 0u) == 0);
 }
 
+static void test_xrec_z(void)
+{
+    printf("Testing XREZ v1 lossless compression & framing...\n");
+    uint8_t raw[XREC_Z_MAX_BLOCK];
+    uint8_t wire[XREC_Z_MAX_BLOCK];
+    uint8_t dec[XREC_Z_MAX_BLOCK];
+    uint8_t kh = 0u, param = 99u;
+
+    /* 1. Mono & stereo constant blocks -> KIND_CONST (2 bytes) */
+    for (uint32_t i = 0u; i < XREC_Z_MAX_BLOCK; i += 2u) {
+        put_le16(&raw[i], 0xF321u);
+    }
+    uint16_t wl = xrec_z_encode(raw, XREC_Z_MAX_BLOCK, 1u, wire, &kh, &param);
+    assert(wl == 2u && kh == XREC_Z_KIND_CONST && param == 0u);
+    assert(xrec_z_decode(wire, wl, XREC_Z_MAX_BLOCK, kh, param, dec) == 0);
+    assert(memcmp(raw, dec, XREC_Z_MAX_BLOCK) == 0);
+
+    memset(raw, 0, sizeof(raw));
+    wl = xrec_z_encode(raw, XREC_Z_MAX_BLOCK, 2u, wire, &kh, &param);
+    assert(wl == 2u && kh == XREC_Z_KIND_CONST && param == 0u);
+    assert(xrec_z_decode(wire, wl, XREC_Z_MAX_BLOCK, kh, param, dec) == 0);
+    assert(memcmp(raw, dec, XREC_Z_MAX_BLOCK) == 0);
+
+    /* 2. Smooth mono PCM (512 samples) + stereo PCM (256 frames) -> KIND_RICE strict shrink & exact bit recovery */
+    for (uint32_t i = 0u; i < 512u; i++) {
+        int32_t v = 12000 * (int32_t)((i % 64u) < 32u ? (int32_t)(i % 32u) - 16 : 16 - (int32_t)(i % 32u)) / 16;
+        put_le16(&raw[i * 2u], (uint16_t)(int16_t)v);
+    }
+    wl = xrec_z_encode(raw, 1024u, 1u, wire, &kh, &param);
+    assert(wl < 512u && XREC_Z_HDR_KIND(kh) == XREC_Z_KIND_RICE && XREC_Z_HDR_CH(kh) == 1u && param == 0u);
+    assert(xrec_z_decode(wire, wl, 1024u, kh, param, dec) == 0);
+    assert(memcmp(raw, dec, 1024u) == 0);
+
+    for (uint32_t i = 0u; i < 256u; i++) {
+        int16_t l = (int16_t)(500 + (int32_t)i * 7);
+        int16_t r = (int16_t)(-300 - (int32_t)i * 5);
+        put_le16(&raw[i * 4u], (uint16_t)l);
+        put_le16(&raw[i * 4u + 2u], (uint16_t)r);
+    }
+    wl = xrec_z_encode(raw, 1024u, 2u, wire, &kh, &param);
+    assert(wl < 512u && XREC_Z_HDR_KIND(kh) == XREC_Z_KIND_RICE && XREC_Z_HDR_CH(kh) == 2u);
+    assert(xrec_z_decode(wire, wl, 1024u, kh, param, dec) == 0);
+    assert(memcmp(raw, dec, 1024u) == 0);
+
+    /* 3. Extreme rail-to-rail spikes triggering ZigZag16 wrap + q>=15 escapes + k=15 raw partition */
+    for (uint32_t i = 0u; i < 512u; i++) {
+        int16_t v = (i == 200u) ? (int16_t)-32768 : (i == 201u) ? (int16_t)32767 : (int16_t)(i & 15u);
+        put_le16(&raw[i * 2u], (uint16_t)v);
+    }
+    wl = xrec_z_encode(raw, 1024u, 1u, wire, &kh, &param);
+    assert(wl < 1024u);
+    assert(xrec_z_decode(wire, wl, 1024u, kh, param, dec) == 0);
+    assert(memcmp(raw, dec, 1024u) == 0);
+
+    /* 4. Incompressible random PCM + raw non-PCM never expand (fall back to KIND_RAW) */
+    uint32_t rng = 0x12345678u;
+    for (uint32_t i = 0u; i < 1024u; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        raw[i] = (uint8_t)(rng >> 24);
+    }
+    wl = xrec_z_encode(raw, 1024u, 1u, wire, &kh, &param);
+    assert(wl == 1024u && kh == XREC_Z_KIND_RAW && param == 0u);
+    assert(xrec_z_decode(wire, wl, 1024u, kh, param, dec) == 0 && memcmp(raw, dec, 1024u) == 0);
+
+    wl = xrec_z_encode(raw, 15u, 1u, wire, &kh, &param); /* odd byte length */
+    assert(wl == 15u && kh == XREC_Z_KIND_RAW);
+    wl = xrec_z_encode(raw, 512u, 0u, wire, &kh, &param); /* pcm_channels = 0 */
+    assert(wl == 512u && kh == XREC_Z_KIND_RAW);
+
+    /* 5. Decode rejects bad param, reserved kind_hdr bits, truncation, trailing bytes, non-zero pad bits */
+    for (uint32_t i = 0u; i < 512u; i++) {
+        put_le16(&raw[i * 2u], (uint16_t)(int16_t)(i * 3u));
+    }
+    wl = xrec_z_encode(raw, 1024u, 1u, wire, &kh, &param);
+    assert(XREC_Z_HDR_KIND(kh) == XREC_Z_KIND_RICE);
+    assert(xrec_z_decode(wire, wl, 1024u, kh, 1u, dec) == -1);
+    assert(xrec_z_decode(wire, wl, 1024u, (uint8_t)(kh | 0x80u), 0u, dec) == -1);
+    assert(xrec_z_decode(wire, wl, 1024u, (uint8_t)(kh | 0x10u), 0u, dec) == -1);
+    assert(xrec_z_decode(wire, (uint16_t)(wl - 1u), 1024u, kh, 0u, dec) == -1);
+    assert(xrec_z_decode(wire, (uint16_t)(wl + 1u), 1024u, kh, 0u, dec) == -1);
+    assert(xrec_z_decode(NULL, 0u, 0u, XREC_Z_KIND_END, 0u, NULL) == 0);
+
+    /* 6. XREZ frame pack verifies wire_crc16 across [6..20+wire_len) */
+    uint8_t frame[XREC_Z_HEADER_BYTES + XREC_Z_MAX_BLOCK];
+    memcpy(&frame[XREC_Z_HEADER_BYTES], wire, wl);
+    uint16_t flen = xrec_z_pack_frame(frame, 42u, 0x12345678u, 1024u, wl, kh, 0u,
+                                      openfw_crc16_ccitt_false(raw, 1024u));
+    assert(flen == XREC_Z_HEADER_BYTES + wl);
+    assert(memcmp(frame, "XREZ", 4u) == 0);
+    uint16_t wcrc = (uint16_t)frame[4] | ((uint16_t)frame[5] << 8);
+    assert(wcrc == openfw_crc16_ccitt_false(&frame[6], 14u + wl));
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -3824,6 +3918,7 @@ int main(int argc, char **argv)
     test_crypto();
     test_wav();
     test_wav_stream_and_ima_adpcm();
+    test_xrec_z();
     test_cwx_engine();
     test_exfat();
     test_exfat_write();

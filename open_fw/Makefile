@@ -149,7 +149,7 @@ CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              $(EEZ_SRCS) \
              src/sdio.c src/audio_dma.c src/audio_dac.c src/audio_dsp.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
-             src/xrec_proto.c src/recorder.c src/player.c \
+             src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
              src/exp_runner.c src/crypto.c src/wav.c src/cwx.c src/exfat.c \
              src/persist.c src/apmem.c src/hsprobe_log.c src/hsprobe.c src/main.c
 SRCS      := $(CORE_SRCS)
@@ -232,7 +232,7 @@ $(BUILD_DIR)/liblvgl_host.a: $(LVGL_HOST_OBJS)
 $(BUILD_DIR)/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_power_policy.h include/openfw_exp.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: src/%.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_hsprobe.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
@@ -258,25 +258,25 @@ $(BUILD_DIR)/xip.bin: $(BUILD_DIR)/open_fw.elf
 $(BUILD_DIR)/open_fw_firm.bin: $(BUILD_DIR)/ram_boot.bin $(BUILD_DIR)/xip.bin tools/pack_firm.py
 	python3 tools/pack_firm.py --ram-boot $(BUILD_DIR)/ram_boot.bin --xip $(BUILD_DIR)/xip.bin --out-firm $@
 
-test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c include/openfw_power_policy.h include/openfw_cpu1_ipc.h tests/test_cpu1_ipc.c tests/test_xrec_rec.c src/bench_meas.c src/crypto.c src/wav.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c | $(BUILD_DIR)
+test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c include/openfw_power_policy.h include/openfw_cpu1_ipc.h tests/test_cpu1_ipc.c tests/test_xrec_rec.c src/bench_meas.c src/crypto.c src/wav.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_CPU1_IPC_HOST_ATOMIC=1 -pthread tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc
 	$(BUILD_DIR)/test_cpu1_ipc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc_volatile
 	$(BUILD_DIR)/test_cpu1_ipc_volatile
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_core.c src/crypto.c src/wav.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c -o $(BUILD_DIR)/test_core
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_core.c src/crypto.c src/wav.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c -o $(BUILD_DIR)/test_core
 	$(BUILD_DIR)/test_core
 	dd if=/dev/zero of=$(BUILD_DIR)/test_exfat.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_exfat.img
 	$(BUILD_DIR)/test_core --exfat-img $(BUILD_DIR)/test_exfat.img
 	/usr/sbin/fsck.exfat -n $(BUILD_DIR)/test_exfat.img
 	@# +XREC PUT REC,<stem>.cwx (transcript sidecar into /record) on its own fresh image
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_xrec_rec.c src/xrec_proto.c src/crypto.c src/exfat.c -o $(BUILD_DIR)/test_xrec_rec
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_xrec_rec.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c -o $(BUILD_DIR)/test_xrec_rec
 	dd if=/dev/zero of=$(BUILD_DIR)/test_xrec_rec.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_xrec_rec.img
 	$(BUILD_DIR)/test_xrec_rec $(BUILD_DIR)/test_xrec_rec.img
 	/usr/sbin/fsck.exfat -n $(BUILD_DIR)/test_xrec_rec.img
 	@# the same with the bench-only +XREC:DBG and GETS byte count (OPENFW_BT_BENCH_IMAGE, src/bench_meas.c)
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_BT_BENCH_IMAGE=1 tests/test_xrec_rec.c src/xrec_proto.c src/crypto.c src/exfat.c \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_BT_BENCH_IMAGE=1 tests/test_xrec_rec.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c \
 		src/bench_meas.c -o $(BUILD_DIR)/test_xrec_rec_bench
 	dd if=/dev/zero of=$(BUILD_DIR)/test_xrec_rec.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_xrec_rec.img
@@ -440,7 +440,7 @@ $(WASM_BUILD_DIR)/src/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/s
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
 
-$(WASM_BUILD_DIR)/%.o: %.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_hsprobe.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
+$(WASM_BUILD_DIR)/%.o: %.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
 

@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include "openfw_fs.h"
+#include "openfw_xrec_z.h"
 
 #define XREC_RX_LINE_MAX  192u
 #define XREC_MAX_CHUNK    640u
@@ -179,11 +180,19 @@ typedef struct {
     uint8_t        rx_overflow;
     char           rx_line[XREC_RX_LINE_MAX];
 
-    /* Streaming +XREC:GETS state */
+    /* Streaming +XREC:GETS / +XREC:GETZ state */
     uint8_t        gets_active;
     uint8_t        gets_staged;
     uint8_t        gets_staged_eof;
-    uint16_t       gets_staged_len;
+    uint8_t        gets_z_mode;
+    uint8_t        gets_pcm_ch;        /* 0 = raw, 1 = mono 16-bit LE PCM, 2 = stereo 16-bit LE PCM */
+    uint8_t        gets_wav_probed;
+    uint8_t        gets_is_live;
+    uint16_t       gets_staged_len;    /* raw uncompressed bytes staged */
+    uint16_t       gets_staged_wire_len;
+    uint16_t       gets_req_id;
+    uint32_t       gets_pcm_start;
+    uint32_t       gets_pcm_end;
     exfat_entry_t  gets_file;
     uint32_t       gets_offset;
     uint32_t       gets_rem;
@@ -194,6 +203,17 @@ typedef struct {
     exfat_dir_pos_t gets_find_pos;
     char           gets_name[EXFAT_MAX_NAME];
     uint32_t       walk_t0;            /* pace_now_us() at the start of the lookup pass */
+
+    /* F3: single-entry non-active /record lookup + WAV PCM range cache (invalidated on mutations/disconnect) */
+    struct {
+        uint8_t       valid;
+        uint8_t       wav_pcm_ok;
+        uint8_t       wav_ch;
+        char          name[EXFAT_MAX_NAME];
+        exfat_entry_t entry;
+        uint32_t      pcm_start;
+        uint32_t      pcm_end;
+    } file_cache;
 
     /* Resumable +XREC:LS state */
     uint8_t        ls_active;
@@ -212,10 +232,11 @@ typedef struct {
     uint16_t       put_len;
     uint16_t       put_got;
     uint16_t       put_crc;
-    /* PUT binary ingestion and GETS staged frame are mutually exclusive */
+    /* PUT binary ingestion and GETS/GETZ staged frame are mutually exclusive */
     union {
         uint8_t    put_buf[XREC_MAX_CHUNK];
         uint8_t    gets_frame[12u + XREC_MAX_CHUNK];
+        uint8_t    getz_frame[XREC_Z_HEADER_BYTES + XREC_Z_MAX_BLOCK];
     } xfer;
 
     uint8_t        put_stream_mode;
