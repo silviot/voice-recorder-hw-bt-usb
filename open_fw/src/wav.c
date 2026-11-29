@@ -164,7 +164,7 @@ int wav_parse_stream(const uint8_t *hdr, uint32_t hdr_len, wav_stream_info_t *ou
             if (channels != 1u && channels != 2u) {
                 return -1;
             }
-            if (sample_rate == 0u) {
+            if (sample_rate < 8000u || sample_rate > 192000u) {
                 return -1;
             }
 

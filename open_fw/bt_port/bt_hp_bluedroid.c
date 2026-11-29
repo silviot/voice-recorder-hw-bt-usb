@@ -2899,7 +2899,12 @@ int bt_hp_stream_ready(void)
 
 void bt_hp_suspend(void)
 {
-    if (g != NULL && s_state == BT_HP_ST_READY && g->link == BT_HP_LINK_STARTED) {
+    if (g == NULL) {
+        return;
+    }
+    g->rc_active = 0u;
+    bt_hp_scan_cancel();
+    if (s_state == BT_HP_ST_READY && g->link == BT_HP_LINK_STARTED) {
         g->mc_want = MC_SUSPEND;
         mc_pump();
     }

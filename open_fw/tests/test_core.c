@@ -439,6 +439,65 @@ static void test_cwx_engine(void)
         assert(v.active_slot == 1 && strcmp(v.lines[1].text, line0_saved) == 0);
     }
 
+    /* >12 s silence gap in a long (>320-word, >20 s) file: single reanchor only (no 33 Hz storm) */
+    {
+        static uint8_t gap_img[12288];
+        memset(gap_img, 0, sizeof(gap_img));
+        uint32_t s_off = CWX_HEADER_SIZE;
+        uint32_t k_off = s_off + CWX_SPEAKER_SIZE;
+        uint32_t n_pre = 330u;
+        uint32_t n_sec = 50u;
+        uint32_t w_off = k_off + n_sec * CWX_SEEK_SIZE;
+        uint32_t wp    = w_off;
+        static uint32_t rels[335];
+        static uint32_t wends[335];
+        for (uint32_t i = 0u; i < n_pre; i++) {
+            rels[i]  = wp - w_off;
+            wends[i] = (i + 1u) * 50u; /* ends at 16500 ms */
+            append_cwx_word(gap_img, &wp, i * 50u, wends[i], 0u, (i == 0u) ? CWX_FLAG_TURN_START : 0u, "w");
+        }
+        uint32_t gap_word = n_pre;
+        rels[gap_word]  = wp - w_off;
+        wends[gap_word] = 45400u;
+        append_cwx_word(gap_img, &wp, 45000u, 45400u, 0u, CWX_FLAG_TURN_START, "Beta");
+        uint32_t nw = gap_word + 1u;
+
+        memcpy(&gap_img[0], "CWX1", 4u);
+        put_le16(&gap_img[4], 1u);
+        put_le16(&gap_img[6], 1u);
+        put_le32(&gap_img[8], 46000u);
+        put_le32(&gap_img[12], nw);
+        put_le32(&gap_img[16], s_off);
+        put_le32(&gap_img[20], k_off);
+        put_le32(&gap_img[24], n_sec);
+        put_le32(&gap_img[28], w_off);
+        put_le16(&gap_img[s_off], 0xFFFFu);
+        memcpy(&gap_img[s_off + 4u], "S1", 2u);
+        uint32_t scan = 0u;
+        for (uint32_t sec = 0u; sec < n_sec; sec++) {
+            while (scan < nw && wends[scan] < sec * 1000u) scan++;
+            put_le32(&gap_img[k_off + sec * 8u + 0u], (scan < nw) ? rels[scan] : (wp - w_off));
+            put_le32(&gap_img[k_off + sec * 8u + 4u], scan);
+        }
+
+        mem_cwx_src_t gsrc = { gap_img, wp };
+        cwx_stream_t gcwx;
+        assert(cwx_open(&gcwx, mem_cwx_read, &gsrc, wp) == 0);
+        cwx_tr_pager_t gpager;
+        cwx_tr_pager_init(&gpager, &gcwx, CWX_TR_MAX_LINE_W);
+        cwx_tr_view_t gv;
+        assert(cwx_tr_pager_update(&gpager, 35000u, 0, &gv) == 1);
+        assert(gpager.lines[0].first_word_idx == gap_word);
+        assert(gpager.anchor_prev_end_ms == 16500u);
+        int32_t id_after_first = gpager.next_line_id;
+        for (uint32_t t = 35100u; t < 45000u; t += 200u) {
+            assert(cwx_tr_pager_update(&gpager, t, 0, &gv) == 1);
+            assert(gpager.next_line_id == id_after_first);
+        }
+        assert(cwx_tr_pager_update(&gpager, 16000u, 0, &gv) == 1);
+        assert(strcmp(gv.lines[gv.active_slot].text, "Beta") != 0);
+    }
+
     /* Long UTF-8 words (>= CWX_MAX_WORD_TEXT bytes) must cut cleanly on UTF-8 boundaries */
     {
         static uint8_t utf8_img[512];
@@ -881,6 +940,44 @@ static void init_tiny_exfat(uint8_t *disk, uint32_t sectors)
     put_le32(bmp_ent + 20u, 3u);
     put_le64(bmp_ent + 24u, 8u);
     disk[21u * 512u] = 0x03u;
+}
+
+static void test_exfat_eod_sector_boundary(void)
+{
+    enum { SECS = 64u };
+    uint8_t disk[SECS * 512u];
+    init_tiny_exfat(disk, SECS);
+    /* Inject non-zero deleted-looking garbage into an unused sector that later becomes dir cluster 4 */
+    memset(&disk[22u * 512u], 0x05u, 512u);
+
+    fault_disk_t fd = { disk, SECS, -1, 0 };
+    blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    /* Root starts with 1 slot used (bitmap at slot 0); create 4 files * 3 slots = 13 -> slots 13..15 (3 left),
+     * create 5th 4-slot file ("LONGFILE12345678.txt" = 20 chars -> 4 slots) crossing 0x00 EOD at slot 13. */
+    exfat_writer_t w;
+    for (int i = 0; i < 4; i++) {
+        char n[16];
+        snprintf(n, sizeof(n), "F%d.bin", i);
+        assert(exfat_create_file(&vol, "/", n, &w) == 0);
+        assert(exfat_write(&w, "x", 1u) == 0);
+        assert(exfat_close_file(&w) == 0);
+    }
+    assert(exfat_create_file(&vol, "/", "LONGFILE12345678.txt", &w) == 0);
+    assert(exfat_write(&w, "ok", 2u) == 0);
+    assert(exfat_close_file(&w) == 0);
+
+    exfat_vol_t vol2;
+    assert(exfat_mount(&vol2, &dev) == 0);
+    exfat_entry_t ent;
+    assert(exfat_find_path(&vol2, "/LONGFILE12345678.txt", &ent) == 0 && ent.size == 2u);
+    /* Slots 13..15 of sector 20 must be padded with 0x05, never left 0x00 before the next cluster */
+    assert(disk[20u * 512u + 13u * 32u] == 0x05u);
+    assert(disk[20u * 512u + 14u * 32u] == 0x05u);
+    assert(disk[20u * 512u + 15u * 32u] == 0x05u);
+    printf("  [PASS] exFAT EOD sector-boundary allocation & 0x05 padding\n");
 }
 
 static void test_exfat_remount_cache_invalidation(void)
@@ -2588,8 +2685,19 @@ static void run_exfat_img_test(const char *path)
     assert(ui_persist_load(&vol3, &cfg_load, last_name, &last_resume, &has_last) == -1);
     assert(memcmp(&cfg_load, &cfg_def, sizeof(cfg_def)) == 0);
 
-    /* Restore a valid settings.bin before fsck.exfat */
+    /* Restore a valid settings.bin and test long filename + dir companion record (last_loc.bin) */
     assert(ui_persist_save(&vol3, &cfg_save, "REC_0001.wav", 42u, 1) == 0);
+    const char *long_wav = "0123456789_0123456789_0123456789_0123456789_0123456789_long.wav";
+    const char *book_dir = "/audiobooks/Jekyll_Hyde";
+    assert(ui_persist_save_loc(&vol3, long_wav, book_dir, 915u, 1) == 0);
+    char loc_file[64], loc_dir[48];
+    uint32_t loc_resume = 0u;
+    int loc_has = 0;
+    assert(ui_persist_load_loc(&vol3, loc_file, (uint32_t)sizeof(loc_file),
+                               loc_dir, (uint32_t)sizeof(loc_dir), &loc_resume, &loc_has) == 0);
+    assert(loc_has == 1 && loc_resume == 915u);
+    assert(strcmp(loc_file, long_wav) == 0 && strcmp(loc_dir, book_dir) == 0);
+    assert(sizeof(openfw_persist_loc_t) == 128u);
 
     /* Crash-safe checkpoint test: stream 16 KiB, checkpoint WITHOUT closing, remount & verify */
     exfat_writer_t cw;
@@ -3652,12 +3760,12 @@ static void test_completed_sync_idle(void)
     assert(!openfw_bt_bg_legacy_idle_due_ex(0, 0u, 0u, 0u, 0x00000FFFu, 0xFFFFC1E0u, 20000u));
     assert(openfw_bt_bg_legacy_idle_due_ex(0, 0u, 0u, 0u, 0x00001000u, 0xFFFFC1E0u, 20000u));
 
-    /* Post-disconnect poke re-arm: yes while incomplete or pending, never after SYNC,0 complete */
+    /* Post-disconnect poke re-arm: capped at 2 re-arms, never on bare cfg_sync_pending or after SYNC,0 */
     assert(openfw_bt_bg_should_poke_after_disc(0, 1u, 0u, 0u, 0u, 0u) == 1);
     assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 1u, 0u, 0u, 0u) == 1);
-    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 1u, 2u, 0u) == 1);
-    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 0u, 0u, 1u) == 1);
-    assert(openfw_bt_bg_should_poke_after_disc(1, 1u, 1u, 1u, 2u, 1u) == 0);
+    assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 1u, 2u, 1u) == 1);
+    assert(openfw_bt_bg_should_poke_after_disc(0, 1u, 1u, 1u, 2u, 2u) == 0);
+    assert(openfw_bt_bg_should_poke_after_disc(1, 1u, 1u, 1u, 2u, 0u) == 0);
     assert(openfw_bt_bg_should_poke_after_disc(0, 0u, 0u, 0u, 0u, 0u) == 0);
 
     /* 3-shot poke schedule (+0.2 s, +15 s, +38 s) and one-shot timer deadlines across millis() wrap */
@@ -3719,6 +3827,7 @@ int main(int argc, char **argv)
     test_cwx_engine();
     test_exfat();
     test_exfat_write();
+    test_exfat_eod_sector_boundary();
     test_exfat_remount_cache_invalidation();
     test_exfat_checkpoint_fault_injection();
     test_exfat_replace_fault_injection();

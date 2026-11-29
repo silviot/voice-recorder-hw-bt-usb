@@ -223,6 +223,9 @@ typedef struct {
                                         * closed and its temp deleted once the recording stopped (F6) */
     uint8_t        put_has_last;
     uint8_t        put_last_mode;
+    uint8_t        put_tainted;        /* unrecovered ERR,CRC / ERR,OFF during the active PUT upload */
+    uint8_t        put_hdr_len;
+    uint8_t        put_hdr[64];
     char           put_stream_name[32];
     exfat_writer_t put_writer;
     uint32_t       put_written;

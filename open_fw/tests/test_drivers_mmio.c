@@ -1093,6 +1093,22 @@ static void test_rtc_driver(void)
     rtc_get(&got);
     assert(got.year == 2000u && got.month == 1u && got.day == 1u && got.weekday == 5u);
 
+    /* rtc_set & rtc_to_dos_timestamp reject/clamp invalid calendar days (Feb 29 non-leap, Feb 30, Apr 31) */
+    rtc_datetime_t bad_feb = { 2026u, 2u, 30u, 0u, 10u, 0u, 0u };
+    rtc_set(&bad_feb);
+    rtc_get(&got);
+    assert(got.year == 2026u && got.month == 2u && got.day == 28u);
+    assert(rtc_to_dos_timestamp(&bad_feb) == 0x5C210000u);
+
+    rtc_datetime_t bad_leap = { 2026u, 2u, 29u, 0u, 10u, 0u, 0u };
+    assert(rtc_to_dos_timestamp(&bad_leap) == 0x5C210000u);
+
+    rtc_datetime_t bad_apr = { 2026u, 4u, 31u, 0u, 10u, 0u, 0u };
+    rtc_set(&bad_apr);
+    rtc_get(&got);
+    assert(got.year == 2026u && got.month == 4u && got.day == 30u);
+    assert(rtc_to_dos_timestamp(&bad_apr) == 0x5C210000u);
+
     rtc_set_alarm0_seconds(10u);
     assert(g_soc.rtc_alarm0_val == 9u && g_soc.rtc_alarm0_ctrl == 1u);
     printf("[OK] rtc MMIO\n");

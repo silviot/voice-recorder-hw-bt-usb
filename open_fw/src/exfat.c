@@ -1404,6 +1404,91 @@ static int grow_dir_size_in_parent(const exfat_vol_t *vol, const exfat_parent_lo
     return dev_write_c(vol, lba0, 1u, sec0);
 }
 
+static int dir_grow_cluster(exfat_vol_t *vol, uint32_t dir_cluster, uint8_t *dir_no_fat_chain,
+                            uint8_t *nfc_io, uint32_t cls, uint32_t cls_idx, uint32_t max_cls,
+                            const exfat_parent_loc_t *parent_loc, uint32_t *out_nxt)
+{
+    uint32_t nxt = 0u;
+    uint8_t nfc = *nfc_io;
+    if (nfc && cls_idx >= max_cls) {
+        nxt = 0u; /* Reached allocated end of contiguous NoFatChain directory */
+    } else if (next_cluster(vol, cls, nfc, &nxt) != 0) {
+        return -1;
+    }
+    if (nxt != 0u) {
+        *out_nxt = nxt;
+        return 0;
+    }
+    if (nfc && (!parent_loc || parent_loc->cls < 2u)) {
+        return -1; /* Cannot clear NoFatChain without a parent entry */
+    }
+    /* Allocate & zero new cluster BEFORE linking it into the directory chain */
+    if (alloc_cluster(vol, 0u, &nxt) != 0) {
+        return -1;
+    }
+    if (zero_cluster(vol, nxt) != 0) {
+        (void)fat_set_entry(vol, nxt, 0u);
+        (void)free_cluster_bit(vol, nxt);
+        return -1;
+    }
+    int fat_ok = 1;
+    if (nfc) {
+        /* Materialize FAT chain for existing contiguous NoFatChain directory clusters */
+        for (uint32_t i = 0u; i + 1u < max_cls; i++) {
+            if (fat_set_entry(vol, dir_cluster + i, dir_cluster + i + 1u) != 0) {
+                fat_ok = 0;
+                break;
+            }
+        }
+    }
+    if (fat_ok && fat_set_entry(vol, cls, nxt) != 0) {
+        fat_ok = 0;
+    }
+    if (!fat_ok || grow_dir_size_in_parent(vol, parent_loc, nfc ? 1 : 0) != 0) {
+        /* Roll back newly allocated cluster and FAT modifications */
+        if (nfc) {
+            for (uint32_t i = 0u; i < max_cls; i++) {
+                (void)fat_set_entry(vol, dir_cluster + i, 0u);
+            }
+        } else {
+            (void)fat_set_entry(vol, cls, 0xFFFFFFFFu);
+        }
+        (void)fat_set_entry(vol, nxt, 0u);
+        (void)free_cluster_bit(vol, nxt);
+        return -1;
+    }
+    if (nfc) {
+        *nfc_io = 0u;
+        if (dir_no_fat_chain) {
+            *dir_no_fat_chain = 0u;
+        }
+    }
+    *out_nxt = nxt;
+    return 0;
+}
+
+static int dir_zero_full_sector(exfat_vol_t *vol, uint32_t lba)
+{
+    uint8_t *zsec = vol->io_buf;
+    for (uint32_t i = 0u; i < 512u; i++) {
+        zsec[i] = 0u;
+    }
+    return dev_write(vol, lba, 1u, zsec);
+}
+
+static int dir_clear_next_slot_eod(exfat_vol_t *vol, uint32_t lba)
+{
+    uint8_t *sec = vol->io_buf;
+    if (vol->dev->read_sectors(vol->dev->ctx, lba, 1u, sec) != 0) {
+        return -1;
+    }
+    if (sec[0] == 0x00u) {
+        return 0;
+    }
+    sec[0] = 0x00u;
+    return dev_write(vol, lba, 1u, sec);
+}
+
 static int dir_alloc_slots(exfat_vol_t *vol, uint32_t dir_cluster, uint8_t *dir_no_fat_chain,
                            uint64_t dir_size, const exfat_parent_loc_t *parent_loc,
                            uint8_t total_ents, uint32_t *out_lba, uint8_t *out_slot)
@@ -1420,11 +1505,9 @@ static int dir_alloc_slots(exfat_vol_t *vol, uint32_t dir_cluster, uint8_t *dir_
         }
     }
 
-    uint32_t cls      = dir_cluster;
-    uint32_t cls_idx  = 0u;
-    uint32_t pad_lba  = 0u;
-    uint8_t  pad_slot = 0u;
-    uint8_t *buf      = vol->io_buf;
+    uint32_t cls     = dir_cluster;
+    uint32_t cls_idx = 0u;
+    uint8_t *buf     = vol->io_buf;
 
     while (cls >= 2u && (cls - 2u) < vol->cluster_count) {
         uint32_t base_lba = cluster_to_lba(vol, cls);
@@ -1438,36 +1521,73 @@ static int dir_alloc_slots(exfat_vol_t *vol, uint32_t dir_cluster, uint8_t *dir_
             }
             for (uint32_t cs = 0u; cs < chunk; cs++) {
                 uint32_t lba       = base_lba + s_base + cs;
+                uint32_t sec_idx   = s_base + cs;
                 uint8_t *sec       = &buf[cs * 512u];
                 uint32_t free_run  = 0u;
                 uint32_t run_start = 0u;
                 for (uint32_t idx = 0u; idx < 16u; idx++) {
                     uint8_t etype = sec[idx * 32u];
                     if (etype == 0x00u) {
+                        /* Treat first 0x00 as strict EOD; never scan beyond it. */
                         if ((16u - idx) >= total_ents) {
-                            /* Allocation succeeded: flush deferred 0x05 tail padding if any */
-                            if (pad_lba != 0u) {
-                                uint8_t *psec = vol->io_buf;
-                                if (vol->dev->read_sectors(vol->dev->ctx, pad_lba, 1u, psec) != 0) {
+                            uint32_t end_idx = idx + (uint32_t)total_ents;
+                            if (end_idx < 16u) {
+                                uint32_t off = end_idx * 32u;
+                                if (sec[off] != 0x00u) {
+                                    sec[off] = 0x00u;
+                                    if (dev_write(vol, lba, 1u, sec) != 0) {
+                                        return -1;
+                                    }
+                                }
+                            } else if ((sec_idx + 1u) < vol->sectors_per_cluster) {
+                                if (dir_clear_next_slot_eod(vol, lba + 1u) != 0) {
                                     return -1;
                                 }
-                                for (uint32_t k = pad_slot; k < 16u; k++) {
-                                    psec[k * 32u] = 0x05u;
-                                }
-                                if (dev_write(vol, pad_lba, 1u, psec) != 0) {
+                            } else {
+                                uint32_t next_cls = 0u;
+                                uint8_t next_nfc = nfc;
+                                if (nfc && (cls_idx + 1u) >= max_cls) {
+                                    next_cls = 0u;
+                                } else if (next_cluster(vol, cls, next_nfc, &next_cls) != 0) {
                                     return -1;
+                                }
+                                if (next_cls >= 2u && (next_cls - 2u) < vol->cluster_count) {
+                                    if (dir_clear_next_slot_eod(vol, cluster_to_lba(vol, next_cls)) != 0) {
+                                        return -1;
+                                    }
                                 }
                             }
                             *out_lba  = lba;
                             *out_slot = (uint8_t)idx;
                             return 0;
                         }
-                        /* Defer 0x05 tail padding until a subsequent slot/cluster succeeds */
-                        if (pad_lba == 0u) {
-                            pad_lba  = lba;
-                            pad_slot = (uint8_t)idx;
+                        uint32_t next_lba = 0u;
+                        if ((sec_idx + 1u) < vol->sectors_per_cluster) {
+                            next_lba = lba + 1u;
+                        } else {
+                            uint32_t nxt = 0u;
+                            if (dir_grow_cluster(vol, dir_cluster, dir_no_fat_chain, &nfc,
+                                                 cls, cls_idx + 1u, max_cls, parent_loc, &nxt) != 0) {
+                                return -1;
+                            }
+                            next_lba = cluster_to_lba(vol, nxt);
                         }
-                        break;
+                        if (dir_zero_full_sector(vol, next_lba) != 0) {
+                            return -1;
+                        }
+                        uint8_t *pad_sec = vol->io_buf;
+                        if (vol->dev->read_sectors(vol->dev->ctx, lba, 1u, pad_sec) != 0) {
+                            return -1;
+                        }
+                        for (uint32_t k = idx; k < 16u; k++) {
+                            pad_sec[k * 32u] = 0x05u;
+                        }
+                        if (dev_write(vol, lba, 1u, pad_sec) != 0) {
+                            return -1;
+                        }
+                        *out_lba  = next_lba;
+                        *out_slot = 0u;
+                        return 0;
                     }
                     if ((etype & 0x80u) == 0u) {
                         if (free_run == 0u) {
@@ -1489,56 +1609,9 @@ static int dir_alloc_slots(exfat_vol_t *vol, uint32_t dir_cluster, uint8_t *dir_
 
         cls_idx++;
         uint32_t nxt = 0u;
-        if (nfc && cls_idx >= max_cls) {
-            nxt = 0u; /* Reached allocated end of contiguous NoFatChain directory */
-        } else if (next_cluster(vol, cls, nfc, &nxt) != 0) {
+        if (dir_grow_cluster(vol, dir_cluster, dir_no_fat_chain, &nfc,
+                             cls, cls_idx, max_cls, parent_loc, &nxt) != 0) {
             return -1;
-        }
-        if (nxt == 0u) {
-            if (nfc && (!parent_loc || parent_loc->cls < 2u)) {
-                return -1; /* Cannot clear NoFatChain without a parent entry */
-            }
-            /* Allocate & zero new cluster BEFORE linking it into the directory chain */
-            if (alloc_cluster(vol, 0u, &nxt) != 0) {
-                return -1;
-            }
-            if (zero_cluster(vol, nxt) != 0) {
-                (void)fat_set_entry(vol, nxt, 0u);
-                (void)free_cluster_bit(vol, nxt);
-                return -1;
-            }
-            int fat_ok = 1;
-            if (nfc) {
-                /* Materialize FAT chain for existing contiguous NoFatChain directory clusters */
-                for (uint32_t i = 0u; i + 1u < max_cls; i++) {
-                    if (fat_set_entry(vol, dir_cluster + i, dir_cluster + i + 1u) != 0) {
-                        fat_ok = 0;
-                        break;
-                    }
-                }
-            }
-            if (fat_ok && fat_set_entry(vol, cls, nxt) != 0) {
-                fat_ok = 0;
-            }
-            if (!fat_ok || grow_dir_size_in_parent(vol, parent_loc, nfc ? 1 : 0) != 0) {
-                /* Roll back newly allocated cluster and FAT modifications */
-                if (nfc) {
-                    for (uint32_t i = 0u; i < max_cls; i++) {
-                        (void)fat_set_entry(vol, dir_cluster + i, 0u);
-                    }
-                } else {
-                    (void)fat_set_entry(vol, cls, 0xFFFFFFFFu);
-                }
-                (void)fat_set_entry(vol, nxt, 0u);
-                (void)free_cluster_bit(vol, nxt);
-                return -1;
-            }
-            if (nfc) {
-                nfc = 0u;
-                if (dir_no_fat_chain) {
-                    *dir_no_fat_chain = 0u;
-                }
-            }
         }
         if (cls_idx >= vol->cluster_count) {
             return -1; /* Corrupted FAT cycle */

@@ -393,9 +393,29 @@ typedef struct {
     uint16_t      crc16;
 } openfw_persist_t;
 
+#define OPENFW_PERSIST_LOC_MAGIC   0x314C464Fu /* "OFL1" little-endian */
+#define OPENFW_PERSIST_LOC_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  has_last;
+    uint8_t  reserved0;
+    uint32_t last_resume_sec;
+    char     last_filename[64];
+    char     last_dir[48];
+    uint8_t  reserved1[2];
+    uint16_t crc16;
+} openfw_persist_loc_t;
+
 int ui_persist_load(exfat_vol_t *vol, ui_settings_t *cfg,
                     char *last_file, uint32_t *last_resume, int *has_last);
 int ui_persist_save(exfat_vol_t *vol, const ui_settings_t *cfg,
                     const char *last_file, uint32_t last_resume, int has_last);
+int ui_persist_load_loc(exfat_vol_t *vol, char *last_file, uint32_t file_cap,
+                        char *last_dir, uint32_t dir_cap,
+                        uint32_t *last_resume, int *has_last);
+int ui_persist_save_loc(exfat_vol_t *vol, const char *last_file,
+                        const char *last_dir, uint32_t last_resume, int has_last);
 
 #endif /* OPENFW_UI_H */

@@ -102,22 +102,23 @@ static inline int openfw_bt_bg_rearm_poke_on_disc(uint8_t poke_on_disc, uint8_t 
     return (poke_on_disc != 0u && sync_seen == 0u) ? 1 : 0;
 }
 
-/* Re-arm outbound pokes after any unexpected disconnect while work remains (open link across REC stop,
- * interrupted mid-file transfer, explicit +XREC:SYNC pending items, or post-stop sync_pending). */
+/* Re-arm outbound pokes after an unexpected disconnect while work remains (open link across REC stop,
+ * interrupted mid-file transfer, or explicit +XREC:SYNC pending items). Cap disconnect re-arms (< 2)
+ * and ignore bare cfg_sync_pending so an unreachable/busy phone cannot trigger an endless poke storm. */
 static inline int openfw_bt_bg_should_poke_after_disc(int complete,
                                                       uint8_t poke_on_disc,
                                                       uint8_t xfer_incomplete,
                                                       uint8_t sync_seen,
                                                       uint16_t sync_pending,
-                                                      uint8_t cfg_sync_pending)
+                                                      uint8_t disc_rearms)
 {
-    if (complete) {
+    if (complete || disc_rearms >= 2u) {
         return 0;
     }
     if (openfw_bt_bg_rearm_poke_on_disc(poke_on_disc, sync_seen)) {
         return 1;
     }
-    if (xfer_incomplete != 0u || cfg_sync_pending != 0u) {
+    if (xfer_incomplete != 0u) {
         return 1;
     }
     return (sync_seen != 0u && sync_pending > 0u) ? 1 : 0;

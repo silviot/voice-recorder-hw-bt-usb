@@ -1269,6 +1269,62 @@ int main(int argc, char **argv)
     xrec_set_bound_key(&g_x, g_key);
     authenticate();
 
+    /* 12. PUT validation: unrecovered ERR,CRC taints stream -> ERR,FMT; malformed CWX1 -> ERR,FMT; recovery OK */
+    {
+        uint8_t val_wav[100];
+        fill(val_wav, sizeof(val_wav), 0x3Cu);
+        make_wav("REC_VAL.wav", val_wav, sizeof(val_wav));
+
+        uint8_t cwx_ok[64];
+        memset(cwx_ok, 0, sizeof(cwx_ok));
+        memcpy(cwx_ok, "CWX1", 4u);
+        cwx_ok[4] = 1u;
+        cwx_ok[16] = 64u;
+        cwx_ok[20] = 64u;
+        cwx_ok[28] = 64u;
+
+        /* Start valid 64B header, inject bad-CRC second chunk, try PUTEND without recovery -> ERR,FMT */
+        expect_put_ok(0u, "REC,REC_VAL.cwx", cwx_ok, 64u);
+        {
+            uint8_t tail[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+            char bad_hdr[128];
+            uint16_t bad_crc = (uint16_t)(openfw_crc16_ccitt_false(tail, sizeof(tail)) ^ 0x0001u);
+            snprintf(bad_hdr, sizeof(bad_hdr), "+XREC:PUT,64,%u,%u,REC,REC_VAL.cwx:",
+                     (unsigned)sizeof(tail), (unsigned)bad_crc);
+            clear_out();
+            rx_str(bad_hdr);
+            rx(tail, sizeof(tail));
+            assert(strcmp(g_out, "+XREC:ERR,CRC\r\n") == 0);
+        }
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,FMT\r\n") == 0);
+        assert(!exists("/record/.xrec_rec.tmp") && !exists("/record/REC_VAL.cwx"));
+
+        /* Bad-CRC second chunk followed by valid retry at same offset recovers and commits */
+        expect_put_ok(0u, "REC,REC_VAL.cwx", cwx_ok, 64u);
+        {
+            uint8_t tail[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+            char bad_hdr[128];
+            uint16_t bad_crc = (uint16_t)(openfw_crc16_ccitt_false(tail, sizeof(tail)) ^ 0x00FFu);
+            snprintf(bad_hdr, sizeof(bad_hdr), "+XREC:PUT,64,%u,%u,REC,REC_VAL.cwx:",
+                     (unsigned)sizeof(tail), (unsigned)bad_crc);
+            clear_out();
+            rx_str(bad_hdr);
+            rx(tail, sizeof(tail));
+            assert(strcmp(g_out, "+XREC:ERR,CRC\r\n") == 0);
+            expect_put_ok(64u, "REC,REC_VAL.cwx", tail, sizeof(tail));
+        }
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:OK,PUTEND,72\r\n") == 0);
+        assert(exists("/record/REC_VAL.cwx"));
+
+        /* Malformed CWX1 (words_off > total) rejected with ERR,FMT */
+        cwx_ok[28] = 200u;
+        expect_put_ok(0u, "REC,REC_VAL.cwx", cwx_ok, 64u);
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,FMT\r\n") == 0);
+        assert(!exists("/record/.xrec_rec.tmp"));
+        assert(exfat_delete_file(&g_vol, "/record", "REC_VAL.wav") == 0);
+        assert(exfat_delete_file(&g_vol, "/record", "REC_VAL.cwx") == 0);
+    }
+
     /* final LS: recordings + sidecars, no temps */
     {
         const char *l = ls();

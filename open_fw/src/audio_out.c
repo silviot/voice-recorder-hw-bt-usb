@@ -107,6 +107,10 @@ static int bt_usable(void)
 int aout_start(uint32_t src_rate, uint8_t vol)
 {
     aout_route_t r = AOUT_ROUTE_DAC;
+    if (src_rate < 8000u || src_rate > 192000u) {
+        g_ao.route = AOUT_ROUTE_NONE;
+        return -1;
+    }
     if (g_ao.mode == AOUT_MODE_HEADPHONES) {
         if (!bt_usable()) {
             g_ao.st.start_no_bt++;

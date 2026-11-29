@@ -1270,11 +1270,41 @@ static void abort_staged_put(xrec_ctx_t *ctx)
     drop_staged_file(ctx, ctx->put_stream_mode);
     ctx->put_stream_mode    = XREC_PUT_NONE;
     ctx->put_has_last       = 0u;
+    ctx->put_tainted        = 0u;
+    ctx->put_hdr_len        = 0u;
     ctx->put_written        = 0u;
     ctx->put_stream_name[0] = '\0';
     if (ctx->xfer_upload) {
         ctx->xfer_valid = 0u;
     }
+}
+
+static int put_validate_commit(const xrec_ctx_t *ctx, uint8_t mode, uint32_t total)
+{
+    if (ctx->put_tainted) {
+        return -1;
+    }
+    if (mode == XREC_PUT_REC && ctx->put_hdr_len >= 4u &&
+        ctx->put_hdr[0] == 'C' && ctx->put_hdr[1] == 'W' &&
+        ctx->put_hdr[2] == 'X' && ctx->put_hdr[3] == '1') {
+        if (total < 64u || ctx->put_hdr_len < 32u) {
+            return -1;
+        }
+        const uint8_t *h = ctx->put_hdr;
+        uint16_t version      = (uint16_t)h[4] | ((uint16_t)h[5] << 8);
+        uint32_t speakers_off = (uint32_t)h[16] | ((uint32_t)h[17] << 8) |
+                                ((uint32_t)h[18] << 16) | ((uint32_t)h[19] << 24);
+        uint32_t seek_off     = (uint32_t)h[20] | ((uint32_t)h[21] << 8) |
+                                ((uint32_t)h[22] << 16) | ((uint32_t)h[23] << 24);
+        uint32_t words_off    = (uint32_t)h[28] | ((uint32_t)h[29] << 8) |
+                                ((uint32_t)h[30] << 16) | ((uint32_t)h[31] << 24);
+        if (version != 1u || speakers_off < 64u || speakers_off > total ||
+            seek_off < speakers_off || seek_off > total ||
+            words_off < seek_off || words_off > total) {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 static void handle_put_complete(xrec_ctx_t *ctx)
@@ -1286,6 +1316,11 @@ static void handle_put_complete(xrec_ctx_t *ctx)
 
     uint16_t crc = openfw_crc16_ccitt_false(ctx->xfer.put_buf, ctx->put_len);
     if (crc != ctx->put_crc) {
+        if (ctx->put_stream_mode != XREC_PUT_NONE &&
+            ctx->put_target == ctx->put_stream_mode &&
+            (!put_is_named(ctx->put_target) || str_eq(ctx->put_name, ctx->put_stream_name))) {
+            ctx->put_tainted = 1u;
+        }
         send_err(ctx, "CRC");
         return;
     }
@@ -1353,16 +1388,9 @@ static void handle_put_complete(xrec_ctx_t *ctx)
         copy_cstr(ctx->put_stream_name, (uint32_t)sizeof(ctx->put_stream_name), fname);
         ctx->put_written   = 0u;
         ctx->put_has_last  = 0u;
+        ctx->put_tainted   = 0u;
+        ctx->put_hdr_len   = 0u;
         ctx->put_cwx_state = 1u;
-        if (ctx->put_target == XREC_PUT_REC && ctx->put_len >= 16u &&
-            ctx->xfer.put_buf[0] == 'C' && ctx->xfer.put_buf[1] == 'W' &&
-            ctx->xfer.put_buf[2] == 'X' && ctx->xfer.put_buf[3] == '1') {
-            uint32_t wc = (uint32_t)ctx->xfer.put_buf[12] |
-                          ((uint32_t)ctx->xfer.put_buf[13] << 8) |
-                          ((uint32_t)ctx->xfer.put_buf[14] << 16) |
-                          ((uint32_t)ctx->xfer.put_buf[15] << 24);
-            ctx->put_cwx_state = (wc > 0u) ? 1u : 2u;
-        }
         xfer_begin(ctx, 1u, fname, 0u, 0u, 0u);
     } else if (ctx->put_stream_mode != ctx->put_target ||
                ctx->put_offset != ctx->put_written ||
@@ -1387,6 +1415,25 @@ static void handle_put_complete(xrec_ctx_t *ctx)
         return;
     }
 
+    if (ctx->put_target == XREC_PUT_REC && ctx->put_offset < 64u) {
+        uint32_t room = 64u - ctx->put_offset;
+        uint32_t take = (ctx->put_len < room) ? ctx->put_len : room;
+        mem_copy(&ctx->put_hdr[ctx->put_offset], ctx->xfer.put_buf, take);
+        if (ctx->put_offset + take > ctx->put_hdr_len) {
+            ctx->put_hdr_len = (uint8_t)(ctx->put_offset + take);
+        }
+        if (ctx->put_hdr_len >= 16u &&
+            ctx->put_hdr[0] == 'C' && ctx->put_hdr[1] == 'W' &&
+            ctx->put_hdr[2] == 'X' && ctx->put_hdr[3] == '1') {
+            uint32_t wc = (uint32_t)ctx->put_hdr[12] |
+                          ((uint32_t)ctx->put_hdr[13] << 8) |
+                          ((uint32_t)ctx->put_hdr[14] << 16) |
+                          ((uint32_t)ctx->put_hdr[15] << 24);
+            ctx->put_cwx_state = (wc > 0u) ? 1u : 2u;
+        }
+    }
+
+    ctx->put_tainted    = 0u;
     ctx->put_written   += ctx->put_len;
     ctx->put_last_off   = ctx->put_offset;
     ctx->put_last_len   = ctx->put_len;
@@ -1445,6 +1492,8 @@ static void handle_putend(xrec_ctx_t *ctx)
     ctx->put_stream_name[0] = '\0';
     if (rc == 0 && mode == XREC_PUT_REC && !rec_wav_exists(ctx, final_name)) {
         /* the recording was deleted during the upload: never leave an orphan sidecar */
+        ctx->put_tainted = 0u;
+        ctx->put_hdr_len = 0u;
         (void)exfat_delete_file(ctx->vol, dir, tmp);
         if (ctx->xfer_upload) {
             ctx->xfer_valid = 0u;
@@ -1452,6 +1501,18 @@ static void handle_putend(xrec_ctx_t *ctx)
         send_err(ctx, "NOENT");
         return;
     }
+    if (rc == 0 && put_validate_commit(ctx, mode, total) != 0) {
+        ctx->put_tainted = 0u;
+        ctx->put_hdr_len = 0u;
+        (void)exfat_delete_file(ctx->vol, dir, tmp);
+        if (ctx->xfer_upload) {
+            ctx->xfer_valid = 0u;
+        }
+        send_err(ctx, "FMT");
+        return;
+    }
+    ctx->put_tainted = 0u;
+    ctx->put_hdr_len = 0u;
     if (rc != 0 || exfat_replace_file(ctx->vol, dir, tmp, final_name) != 0) {
         (void)exfat_delete_file(ctx->vol, dir, tmp);
         if (ctx->xfer_upload) {
@@ -2071,6 +2132,8 @@ void xrec_on_disconnect(xrec_ctx_t *ctx)
     ctx->put_stream_mode    = XREC_PUT_NONE;
     ctx->put_has_last       = 0u;
     ctx->put_last_mode      = XREC_PUT_NONE;
+    ctx->put_tainted        = 0u;
+    ctx->put_hdr_len        = 0u;
     ctx->put_stream_name[0] = '\0';
     ctx->put_written        = 0u;
     ctx->xfer_valid         = 0u;

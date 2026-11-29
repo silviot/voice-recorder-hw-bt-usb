@@ -267,6 +267,7 @@ static int open_next_wav_file(exfat_vol_t *vol)
         if (exfat_write(&g_writer, hdr, 44u) != 0) {
             rec_log_err("hdr", cand_idx);
             (void)exfat_close_file(&g_writer);
+            (void)exfat_delete_file(vol, "/record", name);
             return -1;
         }
         for (int i = 0; i < 16; i++) {
@@ -378,6 +379,11 @@ static void rec_vor_emit_cb(void *user, const int16_t *pcm, size_t num_frames)
     uint32_t nbytes = (uint32_t)(num_frames * (size_t)g_active_channels * sizeof(int16_t));
 
     /* Split seamlessly before 32-bit RIFF/WAV limit */
+    char prev_name[16];
+    for (int i = 0; i < 16; i++) {
+        prev_name[i] = g_filename[i];
+    }
+    int just_split = 0;
     if (nbytes <= REC_SPLIT_BYTES && g_pcm_bytes > REC_SPLIT_BYTES - nbytes) {
         uint32_t bps       = 32000u * (uint32_t)(g_active_channels ? g_active_channels : 1u);
         uint32_t split_sec = g_pcm_bytes / bps;
@@ -388,6 +394,7 @@ static void rec_vor_emit_cb(void *user, const int16_t *pcm, size_t num_frames)
         }
         g_prev_split_sec += split_sec;
         g_split_count++;
+        just_split = 1;
     }
 
 #if OPENFW_BENCH_MEAS
@@ -396,8 +403,19 @@ static void rec_vor_emit_cb(void *user, const int16_t *pcm, size_t num_frames)
     if (rec_write_retry(pcm, nbytes) != 0) {
         rec_log_err("write", g_pcm_bytes);
         g_rec_error = 1;
-        /* Best-effort commit of whatever was already flushed */
-        (void)finalize_current_wav_file();
+        if (just_split && g_pcm_bytes == 0u && g_split_count > 0u) {
+            /* Discard empty 44-byte split stub and restore prior completed segment name */
+            (void)exfat_close_file(&g_writer);
+            if (g_rec_vol && g_filename[0] != '\0') {
+                (void)exfat_delete_file(g_rec_vol, "/record", g_filename);
+            }
+            for (int i = 0; i < 16; i++) {
+                g_filename[i] = prev_name[i];
+            }
+        } else {
+            /* Best-effort commit of whatever was already flushed */
+            (void)finalize_current_wav_file();
+        }
         g_rec_saving = 0;
 #if OPENFW_BENCH_MEAS
         bench_meas_write(&g_bench_meas, 0u, (uint32_t)us_timer_now() - bm_t0, 0u);

@@ -1787,7 +1787,7 @@ static void free_session(void)
     memset(s.nm, 0, sizeof(s.nm));
     bt_xrec_plat_unlock();
     if (b != NULL) {
-        xrec_deferred_flush(&b->xrec);          /* a staged upload kept for a recording: the context goes now */
+        xrec_deferred_poll(&b->xrec);          /* F6: flush orphan only when idle, never while recording */
         wipe_free(b);
     }
 }

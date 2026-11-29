@@ -69,6 +69,19 @@ static uint8_t rtc_weekday(uint32_t year, uint32_t month, uint32_t day)
                      yw + yw / 4u - yw / 100u + yw / 400u) % 7u;
 }
 
+static uint32_t rtc_days_in_month(uint32_t year, uint32_t month)
+{
+    static const uint8_t month_days[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (month < 1u || month > 12u) {
+        return 31u;
+    }
+    uint32_t days = month_days[month - 1u];
+    if (month == 2u && ((year % 4u == 0u && year % 100u != 0u) || (year % 400u == 0u))) {
+        days = 29u;
+    }
+    return days;
+}
+
 void rtc_set(const rtc_datetime_t *dt)
 {
     if (!dt) {
@@ -82,7 +95,13 @@ void rtc_set(const rtc_datetime_t *dt)
     }
     uint32_t y_off   = y_full - 2000u;
     uint32_t m_val   = (dt->month >= 1u && dt->month <= 12u) ? dt->month : 1u;
-    uint32_t d_val   = (dt->day >= 1u && dt->day <= 31u) ? dt->day : 1u;
+    uint32_t max_d   = rtc_days_in_month(y_full, m_val);
+    uint32_t d_val   = dt->day;
+    if (d_val < 1u) {
+        d_val = 1u;
+    } else if (d_val > max_d) {
+        d_val = max_d;
+    }
     uint32_t is_leap = ((y_full % 4u == 0u && y_full % 100u != 0u) ||
                         (y_full % 400u == 0u)) ? 1u : 0u;
 
@@ -107,8 +126,8 @@ void rtc_set(const rtc_datetime_t *dt)
 uint32_t rtc_to_dos_timestamp(const rtc_datetime_t *dt)
 {
     if (!dt || dt->year < 1980u || dt->month < 1u || dt->month > 12u ||
-        dt->day < 1u || dt->day > 31u || dt->hour > 23u ||
-        dt->minute > 59u || dt->second > 59u) {
+        dt->day < 1u || dt->day > rtc_days_in_month(dt->year, dt->month) ||
+        dt->hour > 23u || dt->minute > 59u || dt->second > 59u) {
         return 0x5C210000u; /* Valid fallback: 2026-01-01 00:00:00 */
     }
     uint32_t yr = (uint32_t)(dt->year - 1980u);
@@ -134,14 +153,10 @@ rtc_datetime_t rtc_from_dos_timestamp(uint32_t stamp)
         .minute = (stamp >> 5) & 63u,
         .second = (stamp & 31u) * 2u
     };
-    static const uint8_t month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
     if (dt.month < 1 || dt.month > 12 || dt.hour > 23 || dt.minute > 59 || dt.second > 59) {
         return (rtc_datetime_t){0};
     }
-    unsigned days = month_days[dt.month - 1];
-    if (dt.month == 2 && dt.year % 4 == 0 && (dt.year % 100 != 0 || dt.year % 400 == 0)) {
-        days++;
-    }
+    unsigned days = rtc_days_in_month(dt.year, dt.month);
     if (dt.day < 1 || dt.day > days) {
         return (rtc_datetime_t){0};
     }

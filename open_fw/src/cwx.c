@@ -517,6 +517,9 @@ static int tr_wrap_next_line(cwx_tr_pager_t *p, cwx_tr_line_t *ln)
 static void tr_push_line(cwx_tr_pager_t *p, const cwx_tr_line_t *ln)
 {
     if (p->count == CWX_TR_BUF_LINES) {
+        if (p->lines[0].word_count > 0u) {
+            p->anchor_prev_end_ms = p->lines[0].end_ms;
+        }
         for (uint32_t i = 1u; i < CWX_TR_BUF_LINES; i++) {
             p->lines[i - 1u] = p->lines[i];
         }
@@ -524,6 +527,56 @@ static void tr_push_line(cwx_tr_pager_t *p, const cwx_tr_line_t *ln)
     } else {
         p->lines[p->count++] = *ln;
     }
+}
+
+static uint32_t tr_find_prev_word_end(cwx_stream_t *s, uint32_t first_word_idx, uint32_t max_ms)
+{
+    if (!s || first_word_idx == 0u || s->seek_count == 0u) {
+        return 0u;
+    }
+    uint32_t saved_off = s->cur_byte_off;
+    uint32_t saved_idx = s->cur_word_idx;
+
+    uint32_t hi_sec = max_ms / 1000u;
+    if (hi_sec >= s->seek_count) {
+        hi_sec = s->seek_count - 1u;
+    }
+    uint32_t lo = 0u;
+    uint32_t hi = hi_sec;
+    uint32_t best_rel = 0u;
+    uint32_t best_idx = 0u;
+    while (lo <= hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        uint8_t ent[CWX_SEEK_SIZE];
+        if (stream_read_exact(s, s->seek_off + mid * CWX_SEEK_SIZE, ent, sizeof(ent)) != 0) {
+            s->cur_byte_off = saved_off;
+            s->cur_word_idx = saved_idx;
+            return 0u;
+        }
+        uint32_t widx = get_le32(&ent[4]);
+        if (widx < first_word_idx) {
+            best_rel = get_le32(&ent[0]);
+            best_idx = widx;
+            lo = mid + 1u;
+        } else if (mid == 0u) {
+            break;
+        } else {
+            hi = mid - 1u;
+        }
+    }
+
+    uint32_t prev_end = 0u;
+    if (best_idx < first_word_idx && best_rel <= (s->file_size - s->words_off)) {
+        s->cur_byte_off = s->words_off + best_rel;
+        s->cur_word_idx = best_idx;
+        cwx_word_t w;
+        while (s->cur_word_idx < first_word_idx && cwx_next_word(s, &w) > 0) {
+            prev_end = w.end_ms;
+        }
+    }
+    s->cur_byte_off = saved_off;
+    s->cur_word_idx = saved_idx;
+    return prev_end;
 }
 
 static int tr_find_active(const cwx_tr_pager_t *p, uint32_t pos_ms, int *out_line, int *out_word)
@@ -595,6 +648,12 @@ static int tr_reanchor(cwx_tr_pager_t *p, uint32_t pos_ms)
         }
     }
 
+    if (p->count > 0u && p->lines[0].first_word_idx > 0u) {
+        p->anchor_prev_end_ms = tr_find_prev_word_end(p->cwx, p->lines[0].first_word_idx, seek_ms);
+    } else {
+        p->anchor_prev_end_ms = 0u;
+    }
+
     p->initialized = 1u;
     return 0;
 }
@@ -625,9 +684,12 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
 
     int need_reanchor = !p->initialized || (p->count == 0u);
     if (!need_reanchor) {
-        if (pos_ms < p->lines[0].start_ms && p->lines[0].first_word_idx > 0u) {
+        if (pos_ms < p->lines[0].start_ms && p->lines[0].first_word_idx > 0u &&
+            pos_ms <= p->anchor_prev_end_ms) {
             need_reanchor = 1;
-        } else if (!p->at_eof && pos_ms > p->lines[p->count - 1u].end_ms + 8000u) {
+        } else if (!p->at_eof &&
+                   pos_ms > p->lines[p->count - 1u].end_ms &&
+                   (pos_ms - p->lines[p->count - 1u].end_ms) > 8000u) {
             need_reanchor = 1;
         }
     }
@@ -698,7 +760,8 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
         out->spoken_len = (uint8_t)(ws->char_off + ws->char_len);
         /* Keep word pill lit during active word and brief inter-word gaps (<= 320 ms),
          * or while paused so user sees exact resume position; hide during longer silences. */
-        int speaking = (pos_ms >= ws->start_ms && pos_ms <= ws->end_ms + 320u) ? 1 : 0;
+        int speaking = (pos_ms >= ws->start_ms &&
+                        (pos_ms <= ws->end_ms || (pos_ms - ws->end_ms) <= 320u)) ? 1 : 0;
         if (speaking || paused) {
             out->word_start = ws->char_off;
             out->word_len   = ws->char_len;

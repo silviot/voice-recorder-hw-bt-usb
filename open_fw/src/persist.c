@@ -12,6 +12,7 @@
 #include "openfw_crypto.h"
 
 _Static_assert(sizeof(openfw_persist_t) == 64u, "openfw_persist_t must be 64 bytes");
+_Static_assert(sizeof(openfw_persist_loc_t) == 128u, "openfw_persist_loc_t must be 128 bytes");
 
 static void persist_zero(void *dst, uint32_t len)
 {
@@ -99,6 +100,35 @@ int ui_persist_load(exfat_vol_t *vol, ui_settings_t *cfg,
     return 0;
 }
 
+static int persist_write_atomic(exfat_vol_t *vol, const char *tmp_name, const char *bin_name,
+                                const void *data, uint32_t size)
+{
+    if (exfat_mkdir(vol, "cassini") != 0) {
+        return -1;
+    }
+
+    (void)exfat_delete_file(vol, "/cassini", tmp_name);
+
+    exfat_writer_t w;
+    if (exfat_create_file(vol, "/cassini", tmp_name, &w) != 0) {
+        return -1;
+    }
+    if (exfat_write(&w, data, size) != 0) {
+        (void)exfat_close_file(&w);
+        (void)exfat_delete_file(vol, "/cassini", tmp_name);
+        return -1;
+    }
+    if (exfat_close_file(&w) != 0) {
+        (void)exfat_delete_file(vol, "/cassini", tmp_name);
+        return -1;
+    }
+    if (exfat_replace_file(vol, "/cassini", tmp_name, bin_name) != 0) {
+        (void)exfat_delete_file(vol, "/cassini", tmp_name);
+        return -1;
+    }
+    return 0;
+}
+
 int ui_persist_save(exfat_vol_t *vol, const ui_settings_t *cfg,
                     const char *last_file, uint32_t last_resume, int has_last)
 {
@@ -126,28 +156,81 @@ int ui_persist_save(exfat_vol_t *vol, const ui_settings_t *cfg,
     rec.crc16 = openfw_crc16_ccitt_false((const uint8_t *)&rec,
                                          (uint32_t)(sizeof(rec) - sizeof(rec.crc16)));
 
-    if (exfat_mkdir(vol, "cassini") != 0) {
+    return persist_write_atomic(vol, "settings.tmp", "settings.bin", &rec, (uint32_t)sizeof(rec));
+}
+
+int ui_persist_load_loc(exfat_vol_t *vol, char *last_file, uint32_t file_cap,
+                        char *last_dir, uint32_t dir_cap,
+                        uint32_t *last_resume, int *has_last)
+{
+    if (!vol) {
         return -1;
     }
 
-    (void)exfat_delete_file(vol, "/cassini", "settings.tmp");
+    exfat_entry_t ent;
+    if (exfat_find_path(vol, "/cassini/last_loc.bin", &ent) != 0 ||
+        ent.is_dir || ent.size != sizeof(openfw_persist_loc_t)) {
+        return -1;
+    }
 
-    exfat_writer_t w;
-    if (exfat_create_file(vol, "/cassini", "settings.tmp", &w) != 0) {
+    openfw_persist_loc_t rec;
+    uint32_t nread = 0u;
+    if (exfat_read_file(vol, &ent, 0u, &rec, (uint32_t)sizeof(rec), &nread) != 0 ||
+        nread != (uint32_t)sizeof(rec)) {
         return -1;
     }
-    if (exfat_write(&w, &rec, (uint32_t)sizeof(rec)) != 0) {
-        (void)exfat_close_file(&w);
-        (void)exfat_delete_file(vol, "/cassini", "settings.tmp");
+
+    if (rec.magic != OPENFW_PERSIST_LOC_MAGIC || rec.version != OPENFW_PERSIST_LOC_VERSION) {
         return -1;
     }
-    if (exfat_close_file(&w) != 0) {
-        (void)exfat_delete_file(vol, "/cassini", "settings.tmp");
+
+    uint16_t want_crc = openfw_crc16_ccitt_false((const uint8_t *)&rec,
+                                                 (uint32_t)(sizeof(rec) - sizeof(rec.crc16)));
+    if (rec.crc16 != want_crc) {
         return -1;
     }
-    if (exfat_replace_file(vol, "/cassini", "settings.tmp", "settings.bin") != 0) {
-        (void)exfat_delete_file(vol, "/cassini", "settings.tmp");
-        return -1;
+
+    rec.last_filename[sizeof(rec.last_filename) - 1u] = '\0';
+    rec.last_dir[sizeof(rec.last_dir) - 1u] = '\0';
+    int valid_last = (rec.has_last != 0u && rec.last_filename[0] != '\0') ? 1 : 0;
+
+    if (last_file && file_cap > 0u) {
+        persist_copy_str(last_file, file_cap, valid_last ? rec.last_filename : "");
+    }
+    if (last_dir && dir_cap > 0u) {
+        persist_copy_str(last_dir, dir_cap, valid_last ? rec.last_dir : "");
+    }
+    if (last_resume) {
+        *last_resume = valid_last ? rec.last_resume_sec : 0u;
+    }
+    if (has_last) {
+        *has_last = valid_last;
     }
     return 0;
+}
+
+int ui_persist_save_loc(exfat_vol_t *vol, const char *last_file,
+                        const char *last_dir, uint32_t last_resume, int has_last)
+{
+    if (!vol) {
+        return -1;
+    }
+
+    openfw_persist_loc_t rec;
+    persist_zero(&rec, (uint32_t)sizeof(rec));
+    rec.magic   = OPENFW_PERSIST_LOC_MAGIC;
+    rec.version = OPENFW_PERSIST_LOC_VERSION;
+
+    if (has_last && last_file && last_file[0] != '\0') {
+        rec.has_last        = 1u;
+        rec.last_resume_sec = last_resume;
+        persist_copy_str(rec.last_filename, (uint32_t)sizeof(rec.last_filename), last_file);
+        if (last_dir && last_dir[0] != '\0') {
+            persist_copy_str(rec.last_dir, (uint32_t)sizeof(rec.last_dir), last_dir);
+        }
+    }
+
+    rec.crc16 = openfw_crc16_ccitt_false((const uint8_t *)&rec,
+                                         (uint32_t)(sizeof(rec) - sizeof(rec.crc16)));
+    return persist_write_atomic(vol, "last_loc.tmp", "last_loc.bin", &rec, (uint32_t)sizeof(rec));
 }
