@@ -207,6 +207,7 @@ typedef struct {
     /* F3: single-entry non-active /record lookup + WAV PCM range cache (invalidated on mutations/disconnect) */
     struct {
         uint8_t       valid;
+        uint8_t       wav_probed;
         uint8_t       wav_pcm_ok;
         uint8_t       wav_ch;
         char          name[EXFAT_MAX_NAME];

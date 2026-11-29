@@ -795,6 +795,53 @@ static void test_rec_hardening(void)
         assert(exfat_delete_file(&g_vol, "/record", "REC_0042.cwx") == 0);
     }
 
+    /* Regression: canceled deferred GETZ while recording does not cache wav_probed=1 before probing */
+    {
+        static uint8_t zwav[1068];
+        memset(zwav, 0, sizeof(zwav));
+        memcpy(&zwav[0], "RIFF", 4u);
+        uint32_t rsz = sizeof(zwav) - 8u, fsz = 16u, sr = 16000u, br = 32000u, dsz = sizeof(zwav) - 44u;
+        memcpy(&zwav[4], &rsz, 4u);
+        memcpy(&zwav[8], "WAVEfmt ", 8u);
+        memcpy(&zwav[16], &fsz, 4u);
+        zwav[20] = 1u; zwav[22] = 1u;
+        memcpy(&zwav[24], &sr, 4u);
+        memcpy(&zwav[28], &br, 4u);
+        zwav[32] = 2u; zwav[34] = 16u;
+        memcpy(&zwav[36], "data", 4u);
+        memcpy(&zwav[40], &dsz, 4u);
+        make_wav("REC_ZREC.wav", zwav, (uint32_t)sizeof(zwav));
+
+        authenticate();
+        g_rec_ch = 1u;
+        clear_out();
+        {
+            const char *get10 = "+XREC:GETZ,10,0,1068,1024,REC_ZREC.wav\r";
+            assert(xrec_on_rx(&g_x, (const uint8_t *)get10, (uint16_t)strlen(get10)) == (uint16_t)strlen(get10));
+        }
+        /* Lookup yields/completes across xrec_poll() and returns before WAV header probe runs */
+        while (g_x.gets_lookup) {
+            clear_out();
+            xrec_poll(&g_x);
+        }
+        assert(g_x.gets_active && !g_x.gets_wav_probed && g_x.file_cache.valid && !g_x.file_cache.wav_probed);
+        clear_out();
+        {
+            const char *stop10 = "+XREC:GETZ,STOP,10\r";
+            assert(xrec_on_rx(&g_x, (const uint8_t *)stop10, (uint16_t)strlen(stop10)) == (uint16_t)strlen(stop10));
+        }
+        assert(strcmp(g_out, "+XREC:OK,GETZ,STOP,10\r\n") == 0 && !g_x.gets_active);
+
+        g_rec_ch = 0u;
+        (void)cmd("+XREC:GETZ,11,0,1068,1024,REC_ZREC.wav");
+        assert(g_x.file_cache.valid && g_x.file_cache.wav_probed && g_x.file_cache.wav_pcm_ok);
+        /* Frame 0 is RAW header (0..44); frame 1 starts at 44 and uses CONST for zero PCM */
+        uint16_t f0_wlen = (uint16_t)(uint8_t)g_out[14] | ((uint16_t)(uint8_t)g_out[15] << 8);
+        uint32_t f1_pos = 20u + f0_wlen;
+        assert(f1_pos + 20u <= g_out_len && (uint8_t)g_out[f1_pos + 16u] == XREC_Z_KIND_CONST);
+        assert(exfat_delete_file(&g_vol, "/record", "REC_ZREC.wav") == 0);
+    }
+
     for (uint32_t i = 0u; i < BIG_DIR_FILES; i++) {
         char n[32];
         snprintf(n, sizeof(n), "LS_%04u.wav", (unsigned)i);
@@ -1429,6 +1476,23 @@ int main(int argc, char **argv)
         clear_out();
         xrec_poll(&g_x);
         assert(g_out_len == 0u);
+
+        /* Regression: wildcard GETZ,STOP,0 never interrupts an active legacy GETS stream */
+        g_send_fail = 1;
+        clear_out();
+        {
+            const char *gets4 = "+XREC:GETS,0,4140,640,REC_Z001.wav\r";
+            const char *stop0 = "+XREC:GETZ,STOP,0\r";
+            assert(xrec_on_rx(&g_x, (const uint8_t *)gets4, (uint16_t)strlen(gets4)) == (uint16_t)strlen(gets4));
+            assert(g_x.gets_active == 1u && g_x.gets_z_mode == 0u && g_x.gets_staged == 1u);
+            assert(xrec_on_rx(&g_x, (const uint8_t *)stop0, (uint16_t)strlen(stop0)) == (uint16_t)strlen(stop0));
+        }
+        assert(strncmp(g_out, "+XREC:OK,GETZ,STOP,0\r\n", 22u) == 0);
+        assert(g_x.gets_active == 1u && g_x.gets_z_mode == 0u && g_x.gets_staged == 1u);
+        clear_out();
+        xrec_poll(&g_x);
+        assert(g_out_len >= 12u && memcmp(g_out, "XREC", 4u) == 0);
+        assert(!g_x.gets_active);
 
         /* DEL invalidates F3 cache so next GETZ gets ERR,NOENT */
         assert(strcmp(cmd("+XREC:DEL,REC_Z001.wav"), "+XREC:OK,DEL\r\n") == 0);

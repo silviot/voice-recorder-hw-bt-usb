@@ -193,6 +193,7 @@ static void xrec_cache_invalidate(xrec_ctx_t *ctx)
 {
     if (ctx) {
         ctx->file_cache.valid      = 0u;
+        ctx->file_cache.wav_probed = 0u;
         ctx->file_cache.wav_pcm_ok = 0u;
         ctx->file_cache.wav_ch     = 0u;
         ctx->file_cache.name[0]    = '\0';
@@ -1249,7 +1250,7 @@ static void handle_getz(xrec_ctx_t *ctx, const char *args)
             send_err(ctx, "ARGS");
             return;
         }
-        if (req_id == 0u || (ctx->gets_z_mode && (uint32_t)ctx->gets_req_id == req_id)) {
+        if (ctx->gets_z_mode && (req_id == 0u || (uint32_t)ctx->gets_req_id == req_id)) {
             ctx->gets_lookup = 0u;
             ctx->gets_active = 0u;
             ctx->gets_staged = 0u;
@@ -1334,6 +1335,7 @@ static void handle_getz(xrec_ctx_t *ctx, const char *args)
         ctx->file_cache.valid      = 1u;
         copy_cstr(ctx->file_cache.name, (uint32_t)sizeof(ctx->file_cache.name), found.name);
         ctx->file_cache.entry      = found;
+        ctx->file_cache.wav_probed = 0u;
         ctx->file_cache.wav_pcm_ok = 0u;
         ctx->file_cache.wav_ch     = 0u;
         ctx->file_cache.pcm_start  = 0u;
@@ -1348,7 +1350,7 @@ static void handle_getz(xrec_ctx_t *ctx, const char *args)
     ctx->gets_offset    = off;
     ctx->gets_rem       = tot;
     ctx->gets_chunk_max = (uint16_t)max_blk;
-    if (from_cache) {
+    if (from_cache && ctx->file_cache.wav_probed) {
         ctx->gets_pcm_ch     = ctx->file_cache.wav_pcm_ok ? ctx->file_cache.wav_ch : 0u;
         ctx->gets_pcm_start  = ctx->file_cache.pcm_start;
         ctx->gets_pcm_end    = ctx->file_cache.pcm_end;
@@ -2539,6 +2541,7 @@ void xrec_poll(xrec_ctx_t *ctx)
             ctx->file_cache.valid      = 1u;
             copy_cstr(ctx->file_cache.name, (uint32_t)sizeof(ctx->file_cache.name), ctx->gets_file.name);
             ctx->file_cache.entry      = ctx->gets_file;
+            ctx->file_cache.wav_probed = 0u;
             ctx->file_cache.wav_pcm_ok = 0u;
             ctx->file_cache.wav_ch     = 0u;
             ctx->file_cache.pcm_start  = 0u;
@@ -2590,6 +2593,7 @@ void xrec_poll(xrec_ctx_t *ctx)
                 ctx->file_cache.valid      = 1u;
                 copy_cstr(ctx->file_cache.name, (uint32_t)sizeof(ctx->file_cache.name), ctx->gets_file.name);
                 ctx->file_cache.entry      = ctx->gets_file;
+                ctx->file_cache.wav_probed = 1u;
                 ctx->file_cache.wav_pcm_ok = (ctx->gets_pcm_ch != 0u) ? 1u : 0u;
                 ctx->file_cache.wav_ch     = ctx->gets_pcm_ch;
                 ctx->file_cache.pcm_start  = ctx->gets_pcm_start;
