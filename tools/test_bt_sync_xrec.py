@@ -6,6 +6,8 @@ Offline tests for tools/bt_sync.py +XREC transfers against a scripted fake devic
     firmware), fatal SDIO, CRC retry, NOENT, local name checks
   - get_burst / download_file: EOF inside a burst (short frame, no N=0 frame), short first frame at EOF (timeout),
     MTU-clamped frames, file shorter than its LS size
+  - XREZ v1 codec + +XREC:GETZ: CONST/RAW/RICE (mono/stereo, orders 0..3, escapes), malformed inputs,
+    256 KiB / 16 KiB windows, sector alignment, shrunk EOF, GETZ,STOP + \r\n binary drain, fallback to GETS
 
 Run: python3 tools/test_bt_sync_xrec.py   (also run by `make test-host` in open_fw/)
 SPDX-License-Identifier: MIT
@@ -13,6 +15,7 @@ SPDX-License-Identifier: MIT
 
 from __future__ import annotations
 
+import math
 import re
 import struct
 import sys
@@ -28,14 +31,208 @@ TIMEOUT = object()   # queue marker: the next recv() times out
 DEVICE_CRC = bt_sync.crc16_ccitt_false   # the device side always checks with the real CRC
 
 
+def _z_zigzag16(ures: int) -> int:
+    ures &= 0xFFFF
+    return ((ures << 1) ^ (0xFFFF if (ures & 0x8000) else 0)) & 0xFFFF
+
+
+def _z_predict(order: int, s1: int, s2: int, s3: int) -> int:
+    if order == 1:
+        return s1
+    if order == 2:
+        return 2 * s1 - s2
+    if order == 3:
+        return 3 * s1 - 3 * s2 + s3
+    return 0
+
+
+class _ZBitWriter:
+    def __init__(self):
+        self.out = bytearray()
+        self.acc = 0
+        self.bits = 0
+
+    def write_bits(self, nbits: int, val: int) -> None:
+        if nbits == 0:
+            return
+        self.acc = (self.acc << nbits) | (val & ((1 << nbits) - 1))
+        self.bits += nbits
+        while self.bits >= 8:
+            self.bits -= 8
+            self.out.append((self.acc >> self.bits) & 0xFF)
+            self.acc &= (1 << self.bits) - 1
+
+    def flush(self) -> bytes:
+        if self.bits > 0:
+            self.out.append((self.acc << (8 - self.bits)) & 0xFF)
+            self.bits = 0
+            self.acc = 0
+        return bytes(self.out)
+
+
+def _z_part_cost_rice(zz: list[int], k: int) -> int:
+    bits = 4
+    for v in zz:
+        q = v >> k
+        bits += (q + 1 + k) if q < 15 else 32
+    return bits
+
+
+def _z_pick_best_k(zz: list[int]) -> tuple[int, int]:
+    mean = sum(zz) // len(zz)
+    est = (mean * 11) >> 4
+    k0 = min(14, max(0, (est.bit_length() - 1) if est > 1 else 0))
+    best_k = 15
+    best_bits = 4 + 16 * len(zz)
+    k_lo = max(0, k0 - 2)
+    k_hi = min(14, k0 + 2)
+    cands = ([0] if k_lo > 0 else []) + list(range(k_lo, k_hi + 1))
+    for k in cands:
+        c = _z_part_cost_rice(zz, k)
+        if c < best_bits:
+            best_bits = c
+            best_k = k
+    return best_k, best_bits
+
+
+def _z_load_s16(raw: bytes, frame_idx: int, ch_idx: int, n_ch: int) -> int:
+    off = (frame_idx * n_ch + ch_idx) * 2
+    return struct.unpack_from("<h", raw, off)[0]
+
+
+def xrec_z_encode(raw: bytes, pcm_channels: int) -> tuple[int, int, bytes]:
+    """Reference Python XREZ v1 encoder matching open_fw/src/xrec_z.c."""
+    raw_len = len(raw)
+    if pcm_channels not in (1, 2) or raw_len < 2 or (raw_len % (2 * pcm_channels)) != 0:
+        return bt_sync.XREZ_KIND_RAW, 0, raw
+
+    s16 = [struct.unpack_from("<h", raw, i)[0] for i in range(0, raw_len, 2)]
+    if raw_len > 2 and all(v == s16[0] for v in s16):
+        return bt_sync.XREZ_KIND_CONST, 0, raw[:2]
+
+    n_frames = raw_len // (2 * pcm_channels)
+    if n_frames < 4 or n_frames > bt_sync.XREZ_MAX_BLOCK // 2:
+        return bt_sync.XREZ_KIND_RAW, 0, raw
+
+    sum_zz = [0, 0, 0, 0]
+    for c in range(pcm_channels):
+        s1 = s2 = s3 = 0
+        for i in range(n_frames):
+            s = _z_load_s16(raw, i, c, pcm_channels)
+            for ord_ in range(4):
+                if i >= ord_:
+                    pred = _z_predict(ord_, s1, s2, s3)
+                    sum_zz[ord_] += _z_zigzag16(s - pred)
+            s3, s2, s1 = s2, s1, s
+
+    best_ord = 0
+    best_cost = 1 << 30
+    for ord_ in range(4):
+        if n_frames <= ord_:
+            break
+        res_n = (n_frames - ord_) * pcm_channels
+        avg = sum_zz[ord_] // res_n
+        est = ord_ * pcm_channels * 16 + res_n * (2 + max(0, (avg + 1).bit_length() - 1))
+        if est < best_cost:
+            best_cost = est
+            best_ord = ord_
+
+    bw = _ZBitWriter()
+    total_bits = pcm_channels * best_ord * 16
+    per_ch = []
+    for c in range(pcm_channels):
+        s1 = s2 = s3 = 0
+        warm = []
+        zz = []
+        for i in range(n_frames):
+            s = _z_load_s16(raw, i, c, pcm_channels)
+            if i < best_ord:
+                warm.append(s & 0xFFFF)
+            else:
+                pred = _z_predict(best_ord, s1, s2, s3)
+                zz.append(_z_zigzag16(s - pred))
+            s3, s2, s1 = s2, s1, s
+        parts = []
+        for off in range(0, len(zz), bt_sync.XREZ_PART_SAMPLES):
+            chunk = zz[off : off + bt_sync.XREZ_PART_SAMPLES]
+            k, bits = _z_pick_best_k(chunk)
+            total_bits += bits
+            parts.append((k, chunk))
+        per_ch.append((warm, parts))
+
+    if ((total_bits + 7) >> 3) >= raw_len:
+        return bt_sync.XREZ_KIND_RAW, 0, raw
+
+    for warm, parts in per_ch:
+        for w in warm:
+            bw.write_bits(16, w)
+        for k, chunk in parts:
+            bw.write_bits(4, k)
+            if k == 15:
+                for v in chunk:
+                    bw.write_bits(16, v)
+            else:
+                mask = (1 << k) - 1 if k > 0 else 0
+                for v in chunk:
+                    q = v >> k
+                    if q < 15:
+                        unary = ((1 << q) - 1) << 1 if q > 0 else 0
+                        bw.write_bits(q + 1, unary)
+                        bw.write_bits(k, v & mask)
+                    else:
+                        bw.write_bits(16, 0xFFFE)
+                        bw.write_bits(16, v)
+
+    wire = bw.flush()
+    kind_hdr = bt_sync.XREZ_KIND_RICE | ((pcm_channels - 1) << 3) | (best_ord << 5)
+    return kind_hdr, 0, wire
+
+
+def xrec_z_pack_frame(req_id: int, offset: int, wire: bytes, raw_len: int, kind_hdr: int, param: int, pcm_crc: int) -> bytes:
+    crc_region = struct.pack("<HIHHBBH", req_id, offset, raw_len, len(wire), kind_hdr, param, pcm_crc) + wire
+    wire_crc = DEVICE_CRC(crc_region)
+    return struct.pack("<4sH", b"XREZ", wire_crc) + crc_region
+
+
+def _parse_wav_pcm_bounds(data: bytes) -> tuple[int, int, int] | None:
+    """Match firmware parse_wav_pcm_bounds() in open_fw/src/xrec_proto.c."""
+    if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return None
+    pos = 12
+    limit = min(len(data), 512)
+    ch = 0
+    while pos + 8 <= limit:
+        cid = data[pos : pos + 4]
+        csz = struct.unpack_from("<I", data, pos + 4)[0]
+        body = pos + 8
+        if cid == b"fmt " and csz >= 16 and body + 16 <= limit:
+            fmt, n_ch, _, _, _, bps = struct.unpack_from("<HHIIHH", data, body)
+            if fmt != 1 or bps != 16 or n_ch not in (1, 2):
+                return None
+            ch = n_ch
+        elif cid == b"data":
+            if ch == 0 or csz == 0:
+                return None
+            pcm_end = min(len(data), body + csz)
+            if pcm_end <= body:
+                return None
+            return ch, body, pcm_end
+        step = 8 + csz + (csz & 1)
+        if step < 8 or pos + step > limit:
+            break
+        pos += step
+    return None
+
+
 class FakeDevice:
     """Reactive stand-in for the RFCOMM socket: sendall() feeds a small model of the open_fw +XREC PUT/GETS
     handlers, recv() pops queued replies (TIMEOUT or an empty queue raises socket.timeout)."""
 
-    def __init__(self, files=None, old_fw=False, putend_idempotent=True):
+    def __init__(self, files=None, old_fw=False, putend_idempotent=True, getz=True):
         self.files = dict(files or {})          # "/record/NAME" -> bytes (what the card holds)
         self.old_fw = old_fw                    # no REC target (ERR,ARG) and payload fed to the line parser
         self.putend_idempotent = putend_idempotent
+        self.getz = getz
         self.inbuf = bytearray()
         self.out = []                           # queued recv() items: bytes or TIMEOUT
         self.put_sends = []                     # (offset, len) of every PUT header received
@@ -47,12 +244,19 @@ class FakeDevice:
         self.fail_put_at = {}                   # offset -> error sent instead of OK (once)
         self.corrupt_put_at = set()             # offsets whose payload arrives corrupted once
         self.gets_frames = None                 # override: list of payload sizes the next GETS answers with
+        self.gets_reqs = []                     # (off, tot, chunk, name)
+        self.getz_reqs = []                     # (req_id, off, tot, max_blk, name)
+        self.getz_stops = []                    # req_ids sent to +XREC:GETZ,STOP
+        self.corrupt_getz_wire_at = set()       # offsets whose GETZ wire CRC is corrupted once (plus CRLF binary trail)
+        self.corrupt_getz_pcm_at = set()        # offsets whose GETZ PCM CRC is corrupted once
+        self.force_xrec_in_getz = False         # cross-mode fault: answer GETZ with XREC frame
         self.dbg_calls = 0                      # +XREC:DBG (bench images)
         self.recording = self.rec_done = False
         self.stereo = False                     # with recording: a stereo recording (GETS -> LATER, pace 30000)
         self.rtc_sets = 0
         self.pace_bps = 48000
         self.gets_bytes = 0
+        self.getz_wire_bytes = 0
         self.dels = 0
 
     # --- socket API ---
@@ -147,7 +351,7 @@ class FakeDevice:
 
     def _cmd(self, line):
         if line == "+XREC:PING":
-            caps = "" if self.old_fw else ",live=1,lst=1"
+            caps = "" if self.old_fw else (",live=1,lst=1,sync=1,getz=1" if self.getz else ",live=1,lst=1,sync=1")
             self._reply(f"+XREC:PONG,openfw_v5,v5,bound=1,auth=1,pair=0{caps}")
         elif line == "+XREC:PUTEND":
             if self.staged:
@@ -217,7 +421,23 @@ class FakeDevice:
             self._reply("+XREC:OK,RECSTOP")
         elif line.startswith("+XREC:GETS,"):
             off, tot, chunk, name = line[len("+XREC:GETS,") :].split(",", 3)
+            self.gets_reqs.append((int(off), int(tot), int(chunk), name))
             self._gets(int(off), int(tot), int(chunk), name)
+        elif line.startswith("+XREC:GETZ,STOP,"):
+            arg = line[len("+XREC:GETZ,STOP,") :]
+            if not arg.isdigit() or int(arg) > 0xFFFF:
+                self._reply("+XREC:ERR,ARGS")
+            else:
+                self.getz_stops.append(int(arg))
+                self._reply(f"+XREC:OK,GETZ,STOP,{int(arg)}")
+        elif line.startswith("+XREC:GETZ,"):
+            req_s, off_s, tot_s, blk_s, name = line[len("+XREC:GETZ,") :].split(",", 4)
+            req_id, off, tot, blk = int(req_s), int(off_s), int(tot_s), int(blk_s)
+            if req_id <= 0 or req_id > 0xFFFF or tot <= 0 or blk <= 0 or blk > bt_sync.XREZ_MAX_BLOCK:
+                self._reply("+XREC:ERR,ARGS")
+            else:
+                self.getz_reqs.append((req_id, off, tot, blk, name))
+                self._getz(req_id, off, tot, blk, name)
         elif line.startswith("+XREC:"):
             self._reply("+XREC:ERR,CMD")
 
@@ -252,6 +472,81 @@ class FakeDevice:
             rem -= len(got)
             if len(got) < want:
                 break
+
+    def _getz(self, req_id, off, tot, max_blk, name):
+        data = self.files.get("/record/" + name)
+        if data is None:
+            self._reply("+XREC:ERR,NOENT")
+            return
+        if self.recording and not self.old_fw and name.lower() == "rec_0001.wav":
+            self._reply("+XREC:ERR,BUSY")
+            return
+        if self.recording and self.stereo and not self.old_fw:
+            self._reply("+XREC:ERR,LATER,30000")
+            return
+        if self.force_xrec_in_getz:
+            self._frame(off, data[off : off + min(64, max(0, len(data) - off))])
+            return
+
+        wav_info = _parse_wav_pcm_bounds(data) if name.lower().endswith(".wav") else None
+        cur = off
+        rem = tot
+        while rem > 0:
+            want = min(rem, max_blk)
+            pcm_ch = 0
+            if wav_info is not None:
+                ch, pcm_start, pcm_end = wav_info
+                fb = 2 * ch
+                if cur < pcm_start:
+                    want = min(want, pcm_start - cur)
+                elif cur < pcm_end:
+                    rem_pcm = pcm_end - cur
+                    mis = (cur - pcm_start) % fb
+                    if mis == 0 and rem_pcm >= fb and want >= fb:
+                        pcm_ch = ch
+                        want = min(want, rem_pcm)
+                        if (cur & 511) != 0:
+                            to_sec = 512 - (cur & 511)
+                            if want > to_sec >= fb and (to_sec % fb) == 0:
+                                want = to_sec
+                        want = (want // fb) * fb
+                    else:
+                        if mis != 0:
+                            want = min(want, fb - mis)
+                        want = min(want, rem_pcm)
+
+            raw = data[cur : cur + want]
+            if not raw:
+                frame = xrec_z_pack_frame(req_id, cur, b"", 0, bt_sync.XREZ_KIND_END, 0, DEVICE_CRC(b""))
+                self.getz_wire_bytes += len(frame)
+                self.out.append(frame)
+                return
+
+            enc_ch = pcm_ch if (pcm_ch and (len(raw) % (2 * pcm_ch)) == 0) else 0
+            kind_hdr, param, wire_payload = xrec_z_encode(raw, enc_ch)
+            pcm_crc = DEVICE_CRC(raw)
+            frame = xrec_z_pack_frame(req_id, cur, wire_payload, len(raw), kind_hdr, param, pcm_crc)
+
+            if cur in self.corrupt_getz_wire_at:
+                self.corrupt_getz_wire_at.discard(cur)
+                bad = bytearray(frame)
+                bad[6] ^= 0x5A
+                # Trailing binary frames embed \r\n bytes to ensure stop_getz() drains binary data safely.
+                trailing = xrec_z_pack_frame(req_id, cur + len(raw), b"\r\n+FAKE\n\r\n", 10, bt_sync.XREZ_KIND_RAW, 0, DEVICE_CRC(b"\r\n+FAKE\n\r\n"))
+                self.out.append(bytes(bad) + trailing[:8])
+                self.out.append(trailing[8:])
+                return
+            if cur in self.corrupt_getz_pcm_at:
+                self.corrupt_getz_pcm_at.discard(cur)
+                bad_pcm = xrec_z_pack_frame(req_id, cur, wire_payload, len(raw), kind_hdr, param, pcm_crc ^ 0x0001)
+                trailing = xrec_z_pack_frame(req_id, cur + len(raw), b"\r\n", 2, bt_sync.XREZ_KIND_RAW, 0, DEVICE_CRC(b"\r\n"))
+                self.out.append(bad_pcm + trailing)
+                return
+
+            self.getz_wire_bytes += len(frame)
+            self.out.append(frame)
+            cur += len(raw)
+            rem -= len(raw)
 
 
 def client_for(dev: FakeDevice) -> bt_sync.XRecRFCOMMClient:
@@ -521,13 +816,226 @@ def test_sync_while_recording(td: Path) -> None:
           "RTC OK,RTC,LATER not applied, collision suffix")
 
 
+def build_pcm_wav(n_frames: int, channels: int = 1, rate: int = 16000) -> bytes:
+    """Build a valid 16-bit LE PCM WAV with silence (CONST), smooth audio (RICE), and transients."""
+    pcm = bytearray()
+    for i in range(n_frames):
+        for ch in range(channels):
+            if i < 600:
+                s = 0  # triggers CONST
+            elif (i // 512) % 3 == 0:
+                # Smooth triangle/sine mix (order 1..3 speech-like)
+                s = int(6000.0 * math.sin(0.11 * i + 0.4 * ch) + 1200.0 * math.sin(0.27 * i))
+            elif (i // 512) % 3 == 1:
+                # Cubic-like smooth contour + rare large transient (tests Rice escape q >= 15)
+                t = (i % 64) - 32
+                s = (t * t * t) // 8 + (ch * 150)
+                if i % 512 == 250:
+                    s = 30000 if (ch == 0) else -30000
+            else:
+                # High-entropy segment triggering k=15 partition / RAW block fallback
+                s = ((i * 22695477 + (ch + 1) * 12345) >> 16) & 0xFFFF
+                if s & 0x8000:
+                    s -= 0x10000
+            pcm.extend(struct.pack("<h", max(-32768, min(32767, s))))
+    data_sz = len(pcm)
+    byte_rate = rate * channels * 2
+    block_align = channels * 2
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_sz,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channels,
+        rate,
+        byte_rate,
+        block_align,
+        16,
+        b"data",
+        data_sz,
+    )
+    return hdr + bytes(pcm)
+
+
+def test_xrez_codec_roundtrip_and_malformed() -> None:
+    # CONST
+    const_raw = b"\x34\x12" * 512
+    kh, par, wire = xrec_z_encode(const_raw, 1)
+    assert kh == bt_sync.XREZ_KIND_CONST and len(wire) == 2
+    assert bt_sync.xrec_z_decode(wire, len(const_raw), kh, par) == const_raw
+
+    # RAW (odd length / uncompressible)
+    odd_raw = bytes((i * 73) & 0xFF for i in range(511))
+    kh, par, wire = xrec_z_encode(odd_raw, 0)
+    assert kh == bt_sync.XREZ_KIND_RAW and bt_sync.xrec_z_decode(wire, len(odd_raw), kh, par) == odd_raw
+
+    # RICE mono & stereo, plus large escape spike + k=15 partition within same block
+    for ch in (1, 2):
+        # Smooth sine + occasional huge spike forcing q >= 15 escape
+        blk = bytearray()
+        for i in range(256):
+            for c in range(ch):
+                v = 18000 if i == 40 else int(3500.0 * math.sin(0.08 * i + 0.5 * c))
+                blk.extend(struct.pack("<h", v))
+        raw = bytes(blk)
+        kh, par, wire = xrec_z_encode(raw, ch)
+        assert (kh & 0x07) == bt_sync.XREZ_KIND_RICE and len(wire) < len(raw)
+        assert bt_sync.xrec_z_decode(wire, len(raw), kh, par) == raw
+
+    # RICE containing an explicit k=15 partition inside a mostly smooth block
+    mixed = bytearray()
+    for i in range(256):
+        if i < 128:
+            v = int(500.0 * math.sin(0.1 * i))
+        else:
+            x = (i * 1103515245 + 12345) & 0xFFFF
+            v = x - 0x10000 if (x & 0x8000) else x
+        mixed.extend(struct.pack("<h", v))
+    kh, par, wire = xrec_z_encode(bytes(mixed), 1)
+    assert bt_sync.xrec_z_decode(wire, len(mixed), kh, par) == bytes(mixed)
+
+    # Explicit RICE order 0..3 decode parity
+    for order in range(4):
+        kh_ord = bt_sync.XREZ_KIND_RICE | (order << 5)
+        bw = _ZBitWriter()
+        for _ in range(order):
+            bw.write_bits(16, 0x0100)
+        bw.write_bits(4, 0)  # k=0 partition for remaining samples
+        for _ in range(10 - order):
+            bw.write_bits(1, 0)  # zz=0 -> zero residual
+        w_ord = bw.flush()
+        dec = bt_sync.xrec_z_decode(w_ord, 20, kh_ord, 0)
+        assert len(dec) == 20
+
+    # END
+    assert bt_sync.xrec_z_decode(b"", 0, bt_sync.XREZ_KIND_END, 0) == b""
+
+    # Malformed inputs
+    expect_raises(lambda: bt_sync.xrec_z_decode(wire, len(mixed), kh, 1), "Bad XREZ")
+    expect_raises(lambda: bt_sync.xrec_z_decode(wire, 1025, kh, 0), "Bad XREZ")
+    expect_raises(lambda: bt_sync.xrec_z_decode(b"", 1, bt_sync.XREZ_KIND_END, 0), "END")
+    expect_raises(lambda: bt_sync.xrec_z_decode(b"\x00\x00", 3, bt_sync.XREZ_KIND_CONST, 0), "CONST")
+    expect_raises(lambda: bt_sync.xrec_z_decode(wire[:-1], len(mixed), kh, 0), "Truncated")
+    expect_raises(lambda: bt_sync.xrec_z_decode(wire + b"\x00", len(mixed), kh, 0), "Trailing")
+    expect_raises(lambda: bt_sync.xrec_z_decode(wire, len(mixed), kh | 0x80, 0), "Malformed")
+    # Non-zero padding bits & bad Rice escape terminator (k=0 with 16 x 1-bit)
+    bw_bad_pad = _ZBitWriter()
+    bw_bad_pad.write_bits(4, 0)  # k=0
+    for _ in range(4):
+        bw_bad_pad.write_bits(1, 0)  # 4 frames zero residual = 8 bits total -> Wait: 8 bits has 0 pad! Use 5 frames = 9 bits!
+    bw_bad_pad.write_bits(1, 0)
+    bw_bad_pad.write_bits(7, 1)  # set non-zero LSB padding bit
+    expect_raises(lambda: bt_sync.xrec_z_decode(bytes(bw_bad_pad.out), 10, bt_sync.XREZ_KIND_RICE, 0), "Non-zero")
+
+    bw_bad_esc = _ZBitWriter()
+    bw_bad_esc.write_bits(4, 0)
+    bw_bad_esc.write_bits(16, 0xFFFF)  # 15 ones + 1 (invalid escape terminator)
+    expect_raises(lambda: bt_sync.xrec_z_decode(bw_bad_esc.flush(), 8, bt_sync.XREZ_KIND_RICE, 0), "escape terminator")
+    print("[PASS] bt_sync XREZ codec: CONST/RAW/RICE (mono/stereo, orders 0..3, escapes, k=15) & malformed rejections")
+
+
+def test_getz_download_resume_stop_and_fallback(td: Path) -> None:
+    mono_wav = build_pcm_wav(175000, channels=1)   # ~350 KiB (> 256 KiB single GETZ window)
+    stereo_wav = build_pcm_wav(88000, channels=2)  # ~352 KiB
+
+    # Verify WAV header split + 512 B sector alignment on FakeDevice GETZ stream
+    dev_align = FakeDevice({"/record/MONO.wav": mono_wav})
+    dev_align._getz(7, 0, 2048, 1024, "MONO.wav")
+    raw_lens = [struct.unpack_from("<H", f, 12)[0] for f in dev_align.out]
+    assert raw_lens == [44, 468, 1024, 512], raw_lens
+
+    # 1) Happy multi-window 256 KiB GETZ downloads (mono + stereo)
+    dev = FakeDevice({"/record/MONO.wav": mono_wav, "/record/STEREO.wav": stereo_wav})
+    c = client_for(dev)
+    pong = c.ping()
+    assert ",getz=1" in pong and c.getz_supported and c.is_openfw
+    d_ok = td / "ok"
+    d_ok.mkdir()
+    synced, skipped = c.sync_files(c.list_files(), d_ok)
+    assert synced == 2 and skipped == []
+    assert (d_ok / "MONO.wav").read_bytes() == mono_wav
+    assert (d_ok / "STEREO.wav").read_bytes() == stereo_wav
+    assert dev.getz_reqs[0][2] == bt_sync.DEFAULT_GETZ_WINDOW  # 262144
+    assert dev.getz_wire_bytes < int(0.75 * (len(mono_wav) + len(stereo_wav)))
+
+    # 2) Shrunk file on card (LS reports 120000, on-card WAV is shorter): stops cleanly on END in 1 request
+    shrunk_wav = build_pcm_wav(20600, channels=1)
+    assert len(shrunk_wav) == 41244
+    dev_s = FakeDevice({"/record/SHRUNK.wav": shrunk_wav})
+    c_s = client_for(dev_s)
+    c_s.ping()
+    dst_s = td / "SHRUNK.wav"
+    c_s.download_file("SHRUNK.wav", 120000, dst_s)
+    assert dst_s.read_bytes() == shrunk_wav and len(dev_s.getz_reqs) == 1
+
+    # 3) Mid-window wire CRC fault with trailing \r\n binary frames -> GETZ,STOP resync + exact resume
+    dev_w = FakeDevice({"/record/MONO.wav": mono_wav})
+    dev_w.corrupt_getz_wire_at = {1536}
+    c_w = client_for(dev_w)
+    c_w.ping()
+    dst_w = td / "WIRE_ERR.wav"
+    c_w.download_file("MONO.wav", len(mono_wav), dst_w)
+    assert dst_w.read_bytes() == mono_wav
+    assert len(dev_w.getz_stops) == 1
+    assert dev_w.getz_reqs[1][1] == 1536, dev_w.getz_reqs  # resumed at exact failed frame, zero duplicate frames
+
+    # 4) Mid-window PCM CRC fault -> GETZ,STOP recovery + exact output
+    dev_p = FakeDevice({"/record/MONO.wav": mono_wav})
+    dev_p.corrupt_getz_pcm_at = {1536}
+    c_p = client_for(dev_p)
+    c_p.ping()
+    dst_p = td / "PCM_ERR.wav"
+    c_p.download_file("MONO.wav", len(mono_wav), dst_p)
+    assert dst_p.read_bytes() == mono_wav and len(dev_p.getz_stops) == 1
+
+    # 5) Repeated GETZ failures (cross-mode XREC) -> falls back to 64 KiB GETS
+    dev_f = FakeDevice({"/record/MONO.wav": mono_wav[:90000]})
+    dev_f.force_xrec_in_getz = True
+    c_f = client_for(dev_f)
+    c_f.ping()
+    dst_f = td / "FALLBACK.wav"
+    c_f.download_file("MONO.wav", 90000, dst_f)
+    assert dst_f.read_bytes() == mono_wav[:90000]
+    assert len(dev_f.getz_reqs) == 2 and len(dev_f.getz_stops) == 2
+    assert dev_f.gets_reqs[0][1] == bt_sync.OPENFW_GETS_WINDOW
+
+    # 6) --no-getz (allow_getz=False): uses 64 KiB GETS even when device advertises getz=1
+    dev_ng = FakeDevice({"/record/MONO.wav": mono_wav[:90000]})
+    c_ng = bt_sync.XRecRFCOMMClient("02:CA:55:00:01:1D", transport="native", allow_getz=False)
+    c_ng.sock = dev_ng  # type: ignore[assignment]
+    c_ng.ping()
+    assert not c_ng.getz_supported and c_ng.is_openfw
+    dst_ng = td / "NO_GETZ.wav"
+    c_ng.download_file("MONO.wav", 90000, dst_ng)
+    assert dst_ng.read_bytes() == mono_wav[:90000]
+    assert dev_ng.getz_reqs == [] and dev_ng.gets_reqs[0][1] == bt_sync.OPENFW_GETS_WINDOW
+
+    # 7) Recording-paced sync_files uses 16 KiB GETZ window on non-active files
+    dev_rec = FakeDevice({"/record/OLD_0001.wav": mono_wav[:40000], "/record/REC_0001.wav": mono_wav[:10000]})
+    dev_rec.recording = True
+    c_rec = client_for(dev_rec)
+    c_rec.ping()
+    d_rec = td / "rec_getz"
+    d_rec.mkdir()
+    synced, skipped = c_rec.sync_files(c_rec.list_files(), d_rec)
+    assert synced == 1 and skipped == ["REC_0001.wav"]
+    assert (d_rec / "OLD_0001.wav").read_bytes() == mono_wav[:40000]
+    assert dev_rec.getz_reqs[0][2] == bt_sync.RECORDING_GETZ_WINDOW  # 16384
+    print("[PASS] bt_sync +XREC:GETZ: 256 KiB/16 KiB windows, sector align, shrunk END, GETZ,STOP + \\r\\n drain, GETS fallback, --no-getz")
+
+
 def main() -> int:
+    test_xrez_codec_roundtrip_and_malformed()
     with tempfile.TemporaryDirectory(prefix="test_bt_sync_xrec_") as t:
         td = Path(t)
         test_put_happy_and_late_replies(td)
         test_put_errors(td)
         test_get_burst_eof(td)
         test_sync_while_recording(td)
+        test_getz_download_resume_stop_and_fallback(td)
     test_bench_dbg_and_load()
     print("bt_sync +XREC transfer tests: OK")
     return 0

@@ -7,7 +7,7 @@ Also works with the legacy `fw_mod/bt_filesync.c` stock-firmware patch (`HW_XX`)
 Connection (`SLC_OPEN`) first (--transport auto/hfp). It uses the custom `+XREC:` commands to:
   - Ping the device (`+XREC:PING`)
   - List all recordings in `0:\record` with exact sizes (`+XREC:LS`)
-  - Download recordings as bit-exact binary chunks with CRC-16 verification (`+XREC:GET` / `+XREC:GETS`)
+  - Download recordings as bit-exact binary chunks with CRC-16 verification (`+XREC:GET` / `+XREC:GETS` / `+XREC:GETZ`)
   - Skip files that already exist locally with the same filename and byte size (stateless, rsync-style).
   - Upload a CWX1 transcript sidecar next to a recording (`+XREC:PUT,...,REC,<stem>.cwx:` + `+XREC:PUTEND`, open_fw).
 
@@ -35,6 +35,17 @@ DEFAULT_KEY_FILE = Path.home() / ".config" / "hw76-sync" / "keys.json"
 CHUNK_SIZE = 640  # 12 B header + 640 B = 652 B <= 660 B RFCOMM MTU (with bt-rfcomm-turbo; use 480 on stock MTU)
 PUT_CHUNK_SIZE = 600  # +XREC:PUT payload (<= 640); header + payload stays one ~650 B write, one chunk in flight
 DEFAULT_BURST_SIZE = 3840  # 6 x 640 B frames per +XREC:GETS burst (stock firmware's window; open_fw takes any size)
+OPENFW_GETS_WINDOW = 65536
+DEFAULT_GETZ_WINDOW = 262144
+RECORDING_GETZ_WINDOW = 16384
+
+XREZ_HEADER_BYTES = 20
+XREZ_MAX_BLOCK = 1024
+XREZ_PART_SAMPLES = 128
+XREZ_KIND_RAW = 0
+XREZ_KIND_CONST = 1
+XREZ_KIND_RICE = 2
+XREZ_KIND_END = 3
 
 
 def load_device_key(key_file: Path, mac: str) -> Optional[bytes]:
@@ -82,6 +93,124 @@ def crc16_ccitt_false(data: bytes, init: int = 0xFFFF) -> int:
     return crc
 
 
+class _ZBitReader:
+    """MSB-first bitstream reader matching open_fw/src/xrec_z.c."""
+
+    __slots__ = ("buf", "length", "pos", "acc", "bits")
+
+    def __init__(self, buf: bytes):
+        self.buf = buf
+        self.length = len(buf)
+        self.pos = 0
+        self.acc = 0
+        self.bits = 0
+
+    def read_bits(self, n: int) -> int:
+        if n == 0:
+            return 0
+        while self.bits < n:
+            if self.pos >= self.length:
+                raise RuntimeError("Truncated XREZ Rice bitstream")
+            self.acc = (self.acc << 8) | self.buf[self.pos]
+            self.pos += 1
+            self.bits += 8
+        self.bits -= n
+        val = (self.acc >> self.bits) & ((1 << n) - 1)
+        self.acc &= (1 << self.bits) - 1
+        return val
+
+    def finish(self) -> None:
+        if self.pos != self.length:
+            raise RuntimeError("Trailing bytes after XREZ Rice payload")
+        if self.bits > 0 and (self.acc & ((1 << self.bits) - 1)) != 0:
+            raise RuntimeError("Non-zero XREZ padding bits")
+
+
+def xrec_z_decode(wire: bytes, raw_len: int, kind_hdr: int, param: int) -> bytes:
+    """Decode one lossless XREZ v1 payload matching open_fw/src/xrec_z.c bit-for-bit."""
+    if param != 0 or raw_len < 0 or raw_len > XREZ_MAX_BLOCK:
+        raise RuntimeError(f"Bad XREZ parameters raw={raw_len} wire={len(wire)} param={param}")
+
+    kind = kind_hdr & 0x07
+    if kind == XREZ_KIND_END:
+        if kind_hdr != XREZ_KIND_END or raw_len != 0 or len(wire) != 0:
+            raise RuntimeError("Malformed XREZ END frame")
+        return b""
+    if kind == XREZ_KIND_RAW:
+        if kind_hdr != XREZ_KIND_RAW or raw_len == 0 or len(wire) != raw_len:
+            raise RuntimeError("Malformed XREZ RAW frame")
+        return bytes(wire)
+    if kind == XREZ_KIND_CONST:
+        if kind_hdr != XREZ_KIND_CONST or raw_len < 2 or (raw_len & 1) != 0 or len(wire) != 2:
+            raise RuntimeError("Malformed XREZ CONST frame")
+        return bytes(wire) * (raw_len // 2)
+    if kind != XREZ_KIND_RICE:
+        raise RuntimeError(f"Unsupported XREZ block kind {kind}")
+
+    if (kind_hdr & 0x90) != 0 or len(wire) == 0 or len(wire) >= raw_len or raw_len < 4:
+        raise RuntimeError(f"Malformed XREZ RICE header kind=0x{kind_hdr:02x} wire={len(wire)} raw={raw_len}")
+
+    n_ch = ((kind_hdr >> 3) & 1) + 1
+    order = (kind_hdr >> 5) & 3
+    frame_bytes = 2 * n_ch
+    if raw_len % frame_bytes != 0:
+        raise RuntimeError(f"Unaligned XREZ RICE raw_len={raw_len} ch={n_ch}")
+    n_frames = raw_len // frame_bytes
+    if n_frames <= order:
+        raise RuntimeError(f"Too few frames ({n_frames}) for XREZ order {order}")
+
+    out = bytearray(raw_len)
+    br = _ZBitReader(wire)
+    for c in range(n_ch):
+        s1 = 0
+        s2 = 0
+        s3 = 0
+        i = 0
+        while i < order:
+            w = br.read_bits(16)
+            s = w - 0x10000 if (w & 0x8000) else w
+            off = (i * n_ch + c) * 2
+            out[off] = w & 0xFF
+            out[off + 1] = (w >> 8) & 0xFF
+            s3, s2, s1 = s2, s1, s
+            i += 1
+        while i < n_frames:
+            k = br.read_bits(4)
+            p_len = min(XREZ_PART_SAMPLES, n_frames - i)
+            for _ in range(p_len):
+                if k == 15:
+                    zz = br.read_bits(16)
+                else:
+                    q = 0
+                    while q < 15 and br.read_bits(1) == 1:
+                        q += 1
+                    if q == 15:
+                        if br.read_bits(1) != 0:
+                            raise RuntimeError("Malformed XREZ Rice escape terminator")
+                        zz = br.read_bits(16)
+                    else:
+                        rem = br.read_bits(k) if k > 0 else 0
+                        zz = (q << k) | rem
+                ures = (zz >> 1) ^ (0xFFFF if (zz & 1) else 0)
+                if order == 1:
+                    pred = s1
+                elif order == 2:
+                    pred = 2 * s1 - s2
+                elif order == 3:
+                    pred = 3 * s1 - 3 * s2 + s3
+                else:
+                    pred = 0
+                u = (pred + ures) & 0xFFFF
+                s = u - 0x10000 if (u & 0x8000) else u
+                off = (i * n_ch + c) * 2
+                out[off] = u & 0xFF
+                out[off + 1] = (u >> 8) & 0xFF
+                s3, s2, s1 = s2, s1, s
+                i += 1
+    br.finish()
+    return bytes(out)
+
+
 def find_remote_file(files: List[Tuple[str, int]], name: str) -> Optional[Tuple[str, int]]:
     """Case-insensitive lookup in 0:\\record (exFAT), returning the device's (on_card_name, size)."""
     want = name.lower()
@@ -121,11 +250,22 @@ class DeviceRefused(RuntimeError):
 
 
 class XRecRFCOMMClient:
-    def __init__(self, mac: str, channel: int = 1, timeout: float = 8.0, transport: str = "auto"):
+    def __init__(
+        self,
+        mac: str,
+        channel: int = 1,
+        timeout: float = 8.0,
+        transport: str = "auto",
+        allow_getz: bool = True,
+    ):
         self.mac = mac
         self.channel = channel
         self.timeout = timeout
         self.transport = transport  # "auto" | "native" (OpenFW SPP, no HFP) | "hfp" (stock HW_76 + bt_filesync)
+        self.allow_getz = allow_getz
+        self.getz_supported = False
+        self.is_openfw = False
+        self._next_req_id = 1
         self.sock: Optional[socket.socket] = None
         self.rx_buf = bytearray()
 
@@ -230,7 +370,12 @@ class XRecRFCOMMClient:
 
     def ping(self) -> str:
         self._send_cmd("+XREC:PING")
-        return self._read_line()
+        line = self._read_line()
+        if line.startswith("+XREC:PONG"):
+            parts = line.split(",")
+            self.is_openfw = len(parts) > 1 and parts[1].startswith("openfw")
+            self.getz_supported = self.allow_getz and ("getz=1" in parts)
+        return line
 
     def pair(self, pin: str, key: bytes) -> None:
         if len(pin) != 6 or not pin.isdigit():
@@ -577,11 +722,17 @@ class XRecRFCOMMClient:
                 continue
             req = min(burst_size, load_size - off)
             try:
-                data = self.get_burst(load_file, off, req, chunk_size)
+                if self.getz_supported and burst_size > chunk_size:
+                    data, _ = self.get_burst_z(load_file, off, req)
+                else:
+                    data = self.get_burst(load_file, off, req, chunk_size)
             except (RuntimeError, TimeoutError, OSError) as exc:
                 errors += 1
-                log(f"{now - t0:8.1f} GETS error at {off}: {exc}")
-                self.rx_buf.clear()
+                log(f"{now - t0:8.1f} {'GETZ' if self.getz_supported else 'GETS'} error at {off}: {exc}")
+                if self.getz_supported:
+                    self.stop_getz()
+                else:
+                    self.rx_buf.clear()
                 time.sleep(0.2)
                 continue
             moved += len(data)
@@ -679,53 +830,258 @@ class XRecRFCOMMClient:
                 break  # EOF inside the burst
         return bytes(out)
 
+    def _alloc_req_id(self) -> int:
+        rid = self._next_req_id
+        self._next_req_id = 1 if rid >= 0xFFFF else rid + 1
+        return rid
+
+    def _effective_burst_size(
+        self,
+        burst_size: Optional[int],
+        *,
+        use_getz: bool,
+        recording_paced: bool,
+    ) -> int:
+        if burst_size is not None:
+            return burst_size
+        if use_getz:
+            return RECORDING_GETZ_WINDOW if recording_paced else DEFAULT_GETZ_WINDOW
+        if self.is_openfw:
+            return RECORDING_GETZ_WINDOW if recording_paced else OPENFW_GETS_WINDOW
+        return DEFAULT_BURST_SIZE
+
+    def stop_getz(self, req_id: int = 0) -> None:
+        """Cancel an active GETZ stream and resync past in-flight binary XREZ frames to +XREC:PONG."""
+        assert self.sock is not None
+        self.sock.sendall(f"\r+XREC:GETZ,STOP,{req_id}\r+XREC:PING\r".encode("ascii"))
+        sock_gettimeout = getattr(self.sock, "gettimeout", None)
+        old_timeout = sock_gettimeout() if callable(sock_gettimeout) else None
+        self.sock.settimeout(min(self.timeout, 2.0))
+        drained = 0
+        max_drain = 512 * 1024
+        try:
+            while drained < max_drain:
+                pong_idx = self.rx_buf.find(b"+XREC:PONG")
+                if pong_idx != -1:
+                    nl_idx = self.rx_buf.find(b"\n", pong_idx)
+                    if nl_idx != -1:
+                        del self.rx_buf[: nl_idx + 1]
+                        return
+                elif len(self.rx_buf) > 4096:
+                    drop = len(self.rx_buf) - 32
+                    del self.rx_buf[:drop]
+                before = len(self.rx_buf)
+                self._recv_into_buf()
+                drained += len(self.rx_buf) - before
+            self.rx_buf.clear()
+        except (TimeoutError, socket.timeout):
+            self.rx_buf.clear()
+        finally:
+            self.sock.settimeout(old_timeout if old_timeout is not None else self.timeout)
+
+    def _read_xrez_frame(self, req_id: int, expected_offset: int, filename: str) -> Tuple[bytes, int, bool]:
+        while True:
+            while self.rx_buf and self.rx_buf[0] in (0x0D, 0x0A):
+                del self.rx_buf[0]
+            if self.rx_buf.startswith(b"+"):
+                line = self._read_line()
+                if line == "+XREC:ERR,BUSY" or line.startswith("+XREC:ERR,LATER"):
+                    raise DeviceRefused(f"Device refused {filename}@{expected_offset}: {line}", line)
+                if line.startswith("+XREC:"):
+                    raise RuntimeError(f"Device error reading {filename}@{expected_offset}: {line}")
+                continue
+            if len(self.rx_buf) >= 4:
+                break
+            self._recv_into_buf()
+
+        head = bytes(self.rx_buf[:4])
+        if head == b"XREC":
+            raise RuntimeError("Unexpected uncompressed XREC frame during GETZ")
+        if head != b"XREZ":
+            raise RuntimeError(f"Bad XREZ chunk magic: {head!r}")
+
+        while len(self.rx_buf) < XREZ_HEADER_BYTES:
+            self._recv_into_buf()
+
+        magic, wire_crc, rx_req_id, rx_off, raw_len, wire_len, kind_hdr, param, pcm_crc = struct.unpack_from(
+            "<4sHHIHHBBH", self.rx_buf, 0
+        )
+        if magic != b"XREZ":
+            raise RuntimeError(f"Bad XREZ chunk magic: {magic!r}")
+        if raw_len > XREZ_MAX_BLOCK or wire_len > XREZ_MAX_BLOCK:
+            raise RuntimeError(f"Invalid XREZ frame lengths raw={raw_len} wire={wire_len}")
+
+        while len(self.rx_buf) < XREZ_HEADER_BYTES + wire_len:
+            self._recv_into_buf()
+
+        crc_region = bytes(self.rx_buf[6 : XREZ_HEADER_BYTES + wire_len])
+        wire_payload = crc_region[14:]
+        del self.rx_buf[: XREZ_HEADER_BYTES + wire_len]
+
+        calc_wire_crc = crc16_ccitt_false(crc_region)
+        if calc_wire_crc != wire_crc:
+            raise RuntimeError(
+                f"Wire CRC-16 mismatch at offset {expected_offset}: expected 0x{wire_crc:04X}, calc 0x{calc_wire_crc:04X}"
+            )
+        if rx_req_id != req_id:
+            raise RuntimeError(f"Request ID mismatch: expected {req_id}, got {rx_req_id}")
+        if rx_off != expected_offset:
+            raise RuntimeError(f"Offset mismatch: expected {expected_offset}, got {rx_off}")
+
+        pcm = xrec_z_decode(wire_payload, raw_len, kind_hdr, param)
+        calc_pcm_crc = crc16_ccitt_false(pcm)
+        if calc_pcm_crc != pcm_crc:
+            raise RuntimeError(
+                f"PCM CRC-16 mismatch at offset {expected_offset}: expected 0x{pcm_crc:04X}, calc 0x{calc_pcm_crc:04X}"
+            )
+        return pcm, XREZ_HEADER_BYTES + wire_len, (kind_hdr & 0x07) == XREZ_KIND_END
+
+    def get_burst_z(
+        self,
+        filename: str,
+        offset: int,
+        total_len: int,
+        max_block: int = XREZ_MAX_BLOCK,
+        req_id: Optional[int] = None,
+        on_frame=None,
+    ) -> Tuple[bytes, int]:
+        """One +XREC:GETZ lossless compressed burst. Returns (decoded_bytes, wire_bytes)."""
+        if req_id is None:
+            req_id = self._alloc_req_id()
+        self._send_cmd(f"+XREC:GETZ,{req_id},{offset},{total_len},{max_block},{filename}")
+        out = bytearray()
+        cur = offset
+        got_pcm = 0
+        wire_total = 0
+        while got_pcm < total_len:
+            pcm, frame_wire, is_end = self._read_xrez_frame(req_id, cur, filename)
+            wire_total += frame_wire
+            if on_frame is not None:
+                on_frame(pcm, frame_wire)
+            if is_end:
+                break
+            if on_frame is None:
+                out.extend(pcm)
+            got_pcm += len(pcm)
+            cur += len(pcm)
+        return bytes(out), wire_total
+
     def download_file(
         self,
         filename: str,
         total_size: int,
         dst_path: Path,
-        burst_size: int = DEFAULT_BURST_SIZE,
+        burst_size: Optional[int] = None,
         chunk_size: int = CHUNK_SIZE,
+        recording_paced: bool = False,
     ) -> str:
         tmp_path = dst_path.with_suffix(dst_path.suffix + ".part")
         h = hashlib.sha256()
         offset = 0
+        wire_bytes = 0
+        getz_used = False
+        use_getz = self.getz_supported and (burst_size is None or burst_size > 0)
+        consecutive_failures = 0
+        total_retries = 0
         t0 = time.monotonic()
+        last_print_t = t0
+
+        def print_progress(force: bool = False) -> None:
+            nonlocal last_print_t
+            now = time.monotonic()
+            if not force and (now - last_print_t) < 0.15:
+                return
+            last_print_t = now
+            elapsed = max(now - t0, 0.001)
+            rate_kbs = (offset / 1024.0) / elapsed
+            pct = (offset * 100.0 / total_size) if total_size else 100.0
+            z_note = ""
+            if getz_used and wire_bytes > 0 and offset > 0:
+                ratio = offset / wire_bytes
+                wire_kbs = (wire_bytes / 1024.0) / elapsed
+                z_note = f" [Z {ratio:.2f}x, {wire_kbs:4.1f} KB/s wire]"
+            print(
+                f"\r  {filename}: {offset:,}/{total_size:,} B ({pct:5.1f}%) @ {rate_kbs:5.1f} KB/s{z_note}",
+                end="",
+                flush=True,
+            )
 
         try:
             with open(tmp_path, "wb") as f:
                 while offset < total_size:
-                    use_burst = burst_size > chunk_size
-                    req = min(burst_size if use_burst else chunk_size, total_size - offset)
-                    chunk = None
-                    for attempt in range(3):
+                    before = offset
+                    if use_getz:
+                        eff_burst = self._effective_burst_size(
+                            burst_size, use_getz=True, recording_paced=recording_paced
+                        )
+                        req = min(max(eff_burst, 1), total_size - offset)
+                        rid = self._alloc_req_id()
+
+                        def _on_z_frame(pcm: bytes, frame_wire: int) -> None:
+                            nonlocal offset, wire_bytes, getz_used
+                            wire_bytes += frame_wire
+                            if pcm:
+                                f.write(pcm)
+                                h.update(pcm)
+                                offset += len(pcm)
+                                getz_used = True
+                                print_progress()
+
+                        try:
+                            self.get_burst_z(
+                                filename,
+                                offset,
+                                req,
+                                max_block=XREZ_MAX_BLOCK,
+                                req_id=rid,
+                                on_frame=_on_z_frame,
+                            )
+                            consecutive_failures = 0
+                            print_progress(force=True)
+                            if (offset - before) < req:
+                                break  # END frame received cleanly (EOF)
+                        except DeviceRefused:
+                            raise
+                        except Exception as exc:
+                            self.stop_getz(rid)
+                            consecutive_failures = 1 if offset > before else consecutive_failures + 1
+                            total_retries += 1
+                            if consecutive_failures >= 2:
+                                print(f"\n  Falling back to +XREC:GETS at offset {offset} after GETZ error: {exc}")
+                                use_getz = False
+                                consecutive_failures = 0
+                                continue
+                            if total_retries > 16:
+                                raise
+                            print(f"\n  GETZ retry at offset {offset}: {exc}")
+                    else:
+                        eff_burst = self._effective_burst_size(
+                            burst_size, use_getz=False, recording_paced=recording_paced
+                        )
+                        use_burst = eff_burst > chunk_size
+                        req = min(eff_burst if use_burst else chunk_size, total_size - offset)
                         try:
                             if use_burst:
                                 chunk = self.get_burst(filename, offset, req, chunk_size)
                             else:
                                 chunk = self.get_chunk(filename, offset, req)
-                            break
+                            consecutive_failures = 0
                         except DeviceRefused:
                             raise                    # BUSY / LATER: not a transfer error, no retry
                         except Exception as exc:
-                            if attempt == 2:
+                            consecutive_failures = 1 if offset > before else consecutive_failures + 1
+                            total_retries += 1
+                            if consecutive_failures >= 3 or total_retries > 16:
                                 raise
-                            print(f"\n  Retry {attempt + 1} at offset {offset}: {exc}")
+                            print(f"\n  Retry {consecutive_failures} at offset {offset}: {exc}")
                             self.rx_buf.clear()
-                    assert chunk is not None
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    h.update(chunk)
-                    offset += len(chunk)
-                    elapsed = max(time.monotonic() - t0, 0.001)
-                    rate_kbs = (offset / 1024.0) / elapsed
-                    pct = (offset * 100.0 / total_size) if total_size else 100.0
-                    print(
-                        f"\r  {filename}: {offset:,}/{total_size:,} B ({pct:5.1f}%) @ {rate_kbs:5.1f} KB/s",
-                        end="",
-                        flush=True,
-                    )
+                            continue
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        h.update(chunk)
+                        offset += len(chunk)
+                        print_progress(force=True)
                 f.flush()
                 os.fsync(f.fileno())
         except BaseException:
@@ -740,7 +1096,7 @@ class XRecRFCOMMClient:
         self,
         files: List[Tuple[str, int]],
         dest_root: Path,
-        burst_size: int = DEFAULT_BURST_SIZE,
+        burst_size: Optional[int] = None,
         chunk_size: int = CHUNK_SIZE,
     ) -> Tuple[int, List[str]]:
         """Downloads the listed files not yet in dest_root. While the device records (docs/XREC_PROTOCOL.md 5.5) the
@@ -754,7 +1110,9 @@ class XRecRFCOMMClient:
             st = {}
         if st.get("rec_idx", 0):
             rec_name = f"REC_{st['rec_idx']:04d}.wav".lower()
-        if st.get("pace_ms", 0) >= LATER_PACE_MS:
+        pace_ms = st.get("pace_ms", 0)
+        recording_paced = 0 < pace_ms < LATER_PACE_MS
+        if pace_ms >= LATER_PACE_MS:
             skip_all = True
             print("The recorder records in stereo: no downloads until it stops.")
         synced = 0
@@ -785,7 +1143,14 @@ class XRecRFCOMMClient:
                 skipped.append(name)
                 continue
             try:
-                digest = self.download_file(name, sz, dst, burst_size=burst_size, chunk_size=chunk_size)
+                digest = self.download_file(
+                    name,
+                    sz,
+                    dst,
+                    burst_size=burst_size,
+                    chunk_size=chunk_size,
+                    recording_paced=recording_paced,
+                )
             except DeviceRefused as exc:
                 print(f"\n  Skipping {name} for now ({exc.reply})")
                 self.rx_buf.clear()
@@ -878,8 +1243,14 @@ def main() -> None:
     parser.add_argument(
         "--burst-size",
         type=int,
-        default=DEFAULT_BURST_SIZE,
-        help=f"Multi-packet +XREC:GETS burst size in bytes (0 to use single-chunk +XREC:GET; default {DEFAULT_BURST_SIZE})",
+        default=None,
+        help="Burst window size in bytes (0 to use single-chunk +XREC:GET; default auto: 256 KiB on GETZ, "
+        f"64 KiB on open_fw GETS, {DEFAULT_BURST_SIZE} B on stock firmware)",
+    )
+    parser.add_argument(
+        "--no-getz",
+        action="store_true",
+        help="Disable lossless +XREC:GETZ (XREZ) compression even when the device advertises getz=1",
     )
     parser.add_argument(
         "--chunk-size",
@@ -900,7 +1271,7 @@ def main() -> None:
         print("Could not find Cassini_* or HW_* in BlueZ paired devices. Pass --mac XX:XX:XX:XX:XX:XX.")
         sys.exit(1)
 
-    client = XRecRFCOMMClient(mac, transport=args.transport)
+    client = XRecRFCOMMClient(mac, transport=args.transport, allow_getz=not args.no_getz)
     try:
         client.connect_and_handshake()
         pong = client.ping()
@@ -945,7 +1316,12 @@ def main() -> None:
                     print(f"{load_file} is not in 0:\\record (LS); no GETS load.")
                     sys.exit(1)
                 load_file, size = hit
-            client.bench_load(args.bench_load, load_file, size, burst_size=max(args.burst_size, args.chunk_size),
+            eff_bench_burst = client._effective_burst_size(
+                args.burst_size,
+                use_getz=client.getz_supported,
+                recording_paced=args.load_rec,
+            )
+            client.bench_load(args.bench_load, load_file, size, burst_size=max(eff_bench_burst, args.chunk_size),
                               chunk_size=args.chunk_size, kbps=args.load_kbps, dbg_every=args.dbg_every,
                               rec=args.load_rec, log=out, storm_every=args.load_storm, pace_bps=args.load_pace)
             return
