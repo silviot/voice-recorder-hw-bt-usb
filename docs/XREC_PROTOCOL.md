@@ -126,6 +126,14 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
   (downloads are resumable).
 * `+XREC:GET,<off>,<len <= 640>,<name>` -> one frame.
 
+### 5.3b +XREC:GETZ (lossless `XREZ` v1 compressed stream)
+* `+XREC:PONG` advertises `,getz=1` when compressed downloads are supported.
+* `+XREC:GETZ,<req_id 1..65535>,<offset>,<total>,<max_blk 1..1024>,<name>` -> streams 20-byte `XREZ` frames followed by `<wire_len>` payload bytes:
+  `u8 magic[4] = "XREZ"`, `u16le wire_crc` (CCITT-FALSE over bytes `6..20+wire_len`), `u16le req_id`, `u32le offset`, `u16le raw_len`, `u16le wire_len`, `u8 kind_hdr`, `u8 param`, `u16le pcm_crc` (CCITT-FALSE over uncompressed `raw_len` bytes).
+* `kind_hdr` low 3 bits encode block mode: `0 = RAW` (`raw_len == wire_len`), `1 = CONST` (2-byte little-endian constant sample repeated `raw_len / 2` times), `2 = RICE` (`bits[3] = channels - 1`, `bits[5..6] = DPCM order 0..3`, followed by warm-up samples and 128-sample Golomb-Rice partitions per channel), `3 = END` (`raw_len = 0, wire_len = 0` at EOF).
+* Only validated 16-bit LE PCM `data` chunks in `.wav` files are encoded (`CONST`/`RICE`); headers/other files use `RAW`. On cache misses for non-live `/record` files (`F3` `file_cache`), the first PCM block aligns the stream to a 512-byte sector boundary (`offset + len == 512`). Active recordings keep the recording-first cap and pass budget (5.5).
+* `+XREC:GETZ,STOP,<req_id 0..65535>` -> `+XREC:OK,GETZ,STOP,<req_id>`; cancels an active matching `GETZ` stream (or any active `GETZ` stream when `<req_id>` is `0`) without disturbing legacy `GET`/`GETS`.
+
 ### 5.4 DEL, RECSTART / RECSTOP, other
 * `+XREC:DEL,<name>` -> `+XREC:OK,DEL` | `ERR,NOSD` | `ERR,NAME` (unsafe path or dot-file such as `.autoplay`) |
   `ERR,BUSY` (the file being recorded, or the staging temp `.xrec_rec.tmp` of an active REC upload) | `ERR,LATER,<ms>`

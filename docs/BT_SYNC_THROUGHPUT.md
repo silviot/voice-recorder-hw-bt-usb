@@ -1,8 +1,8 @@
 # BT sync throughput: why phone mode tops out near 39 KB/s, and how to raise it
 
-Status: **measured on silicon 2026-11-26 (section 6); the winning TX path is the default of every BT=1 image** since
+Status: **measured on silicon 2026-11-26 (section 6); updated with `XREZ` v1 `+XREC:GETZ` + ROM EDR confirmation 2026-11-30 (section 8).** The winning TX path is the default of every BT=1 image since
 `feat/sync-throughput-defaults` (coalesced 990 B writes, BTC ring 3960, TX ring 8192, BT screen paced to 500 ms during
-a transfer): ~39 -> ~51-58 KB/s on the Pixel 8 (bench, section 6). The next lever is EDR (section 7). Analysis and bench instrumentation
+a transfer): ~39 -> ~51-58 KB/s raw GETS, and **`83-87 KB/s` effective** (`1.61x-1.63x` lossless speech compression at `52-54 KB/s` wire) with `+XREC:GETZ` on Pixel 8. Analysis and bench instrumentation
 from `exp/sync-throughput` (off `main` 0f407ce). Companion to `docs/BT_SYNC_SPEED_AND_RECORDING.md` (A1 = 64 KiB GETS
 windows, F2/F3/F5).
 
@@ -294,3 +294,13 @@ Research needed before any change:
 4. **If the ROM does not deliver EDR:** clear page-0 bits 25/39/40 (`BT_CTRL_OPCODE_TABLE.md` V-C) so masters stop
    planning for it; the remaining levers are then CPU per packet (SRAM for the hot Bluedroid TX path, section 5.3)
    and F5 (978 B GETS chunks, no merge needed).
+
+## 8. Lossless XREZ (`+XREC:GETZ`) & Silicon EDR Confirmation (2026-11-30)
+
+1. **ROM EDR status (`BENCH rom`, Pixel 8 <-> SL6801):** BootROM `040F` stores `m2` at `*(uint16_t *)(lc + 0x24)` (`hook_21bc_acl_con_cmp` now mirrors this). On silicon, `BENCH rom i=0` reported `pttc=1 pttn=1 ldptt=1 m22=EE1C m24=2204 edrmsk=110A edrmax=679 em0c=89` (`lc24=0` showed `m24=0000` with identical `pttc=1 / pttn=1 / edrmax=679`), confirming EDR (`2-DH5`, 679 B max baseband payload) is already negotiated without host-side `040F`.
+2. **Packet size A/B (`spp_wr=990` vs `669` on `8,800,044 B` real 16 kHz mono PCM speech):**
+   - `spp_wr=669, spp_buf=2676` (`lc24=1`): `115,694 ms` = **76 KB/s** effective (`5,467,325 B` wire, `47 KB/s` wire, `1.61x`, `0` retries).
+   - `spp_wr=990, spp_buf=3960` (`lc24=0`): `100,633 ms` = **87 KB/s** effective (`5,467,325 B` wire, `54 KB/s` wire, `1.61x`, `0` retries, peak 15 s window `57,454 B/s`).
+   - `spp_wr=990, spp_buf=3960` (`lc24=1`): `104,832 ms` = **83 KB/s** effective (`5,467,325 B` wire, `52 KB/s` wire, `1.61x`, `0` retries; Run A2 resume tail `87 KB/s`, `1.63x`).
+   - Larger `990 B` RFCOMM writes beat `669 B` single-`2-DH5` writes because fewer frames consume ~32% fewer RFCOMM credits and XIP Bluedroid task wakeups.
+3. **SRAM hot path & F3 cache:** `openfw_crc16_ccitt_false` (`48 B` in `.fast_ramtext`) and `xrec_z_encode` (`.bt_fast.text`, inline `__builtin_clz` `z_ilog2_u32`) plus lazy WAV bounds probing, F3 `/record` lookup caching, and sector-aligned reads deliver exact SHA-256 WAV parity (`mallocfail=0`, `BT mem min 17,288+ B` in `BENCH=0`).
