@@ -18,8 +18,13 @@
  *                    oldest stamp evicted when full)
  *
  * Every sector: magic u32 "APM1", seq u32, lsec u8, version u8, crc16 u16
- * (CRC-16/CCITT-FALSE over the 512 bytes with the crc field zeroed), 4 bytes
- * reserved, 496 bytes payload. An all-zero sector (fresh file) is "empty".
+ * (CRC-16/CCITT-FALSE over the 512 bytes skipping the crc16 bytes 10..11),
+ * 4 bytes reserved, 496 bytes payload. An all-zero sector (fresh file) is "empty".
+ *
+ * Logical 0 payload bytes:
+ *   0..63  : focus filename (NUL-terminated)
+ *   64..69 : book_summary {total_chapters u16, done_chapters u16, cur_chapter_1based u16}
+ *            (physical file bytes 80..85)
  *
  * SPDX-License-Identifier: MIT
  */
@@ -37,9 +42,11 @@
 #define APMEM_SLOTS_PER_SEC     31u
 #define APMEM_FILE_BYTES        (APMEM_LSECS * 2u * 512u) /* 16 KiB */
 #define APMEM_FOCUS_CAP         64u
+#define APMEM_POS_DONE          0xFFFFFFFFu
 
-/* Resume policy: a saved position inside the last APMEM_TAIL_SEC seconds of a
- * file counts as "finished" and the file restarts at 0:00. */
+/* Resume policy: a saved position inside the last min(APMEM_TAIL_SEC, dur/10)
+ * seconds of a file counts as "finished" (stored as APMEM_POS_DONE) and the
+ * file restarts at 0:00. */
 #define APMEM_TAIL_SEC          10u
 /* Write policy: during uninterrupted playback save at most every 60 s (every
  * 15 s once the battery drops below APMEM_LOWBAT_MV, as a brown-out may follow). */
@@ -58,16 +65,25 @@ int      apmem_sec_valid(const uint8_t sec[512], uint32_t lsec, uint32_t *seq);
 /* Index (0/1) of the newest valid copy in a 1024-byte A/B pair, or -1 if none. */
 int      apmem_pick_copy(const uint8_t pair[1024], uint32_t lsec, uint32_t *seq);
 int      apmem_slot_get(const uint8_t sec[512], uint32_t hash, uint32_t size_tag, uint32_t *pos);
-/* pos == 0 clears the slot. Returns 1 when the sector content changed. */
+/* pos == 0 clears the slot; APMEM_POS_DONE persists finished state. Returns 1 when changed. */
 int      apmem_slot_set(uint8_t sec[512], uint32_t hash, uint32_t size_tag,
                         uint32_t pos, uint32_t stamp);
 void     apmem_hdr_get_focus(const uint8_t sec[512], char *out, uint32_t cap);
 int      apmem_hdr_set_focus(uint8_t sec[512], const char *name); /* 1 when changed */
 
+typedef struct {
+    uint16_t total_chapters;
+    uint16_t done_chapters;
+    uint16_t cur_chapter_1based;
+} apmem_book_summary_t;
+
+void     apmem_hdr_get_book_summary(const uint8_t sec[512], apmem_book_summary_t *out);
+int      apmem_hdr_set_book_summary(uint8_t sec[512], const apmem_book_summary_t *sum); /* 1 when changed */
+
 /* ---- Behaviour policy (pure) ---- */
 /* Position to start a file at, given its saved position and duration. */
 uint32_t apmem_resume_pos(uint32_t saved_sec, uint32_t dur_sec);
-/* Position worth storing on exit (0 = finished/start, i.e. clear the slot). */
+/* Position worth storing on exit (APMEM_POS_DONE when finished/in tail, 0 if unknown dur & !ended). */
 uint32_t apmem_store_pos(uint32_t pos_sec, uint32_t dur_sec, int ended);
 
 typedef struct {
@@ -88,15 +104,24 @@ void apmem_sched_saved(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec);
 /* ---- Storage (exFAT) ---- */
 /* Size tag of dir/name (low 32 bits of the file size); -1 if missing. */
 int apmem_file_tag(exfat_vol_t *vol, const char *dir, const char *name, uint32_t *tag);
-/* 0 and *pos when a saved position exists, -1 otherwise (missing/invalid state). */
+/* 0 and *pos when a saved position exists, -1 when missing/invalid state, -2 on I/O error. */
 int apmem_load_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t size_tag,
                    uint32_t *pos);
 int apmem_load_focus(exfat_vol_t *vol, const char *dir, char *out, uint32_t cap);
+/* 0 on valid header, -1 when missing/invalid, -2 on I/O error. */
+int apmem_load_book_summary(exfat_vol_t *vol, const char *dir, apmem_book_summary_t *out);
+/* Batch load saved positions for count entries in dir, reading each needed slot
+ * sector (1..15) at most once. Unset slots write 0 to out_pos[i]. Returns 0 on
+ * success, -1 if state file is missing/unusable, -2 on I/O read error. */
+int apmem_load_book_batch(exfat_vol_t *vol, const char *dir,
+                          const char *const *names, const uint32_t *size_tags,
+                          uint32_t count, uint32_t *out_pos);
 /* Write one sector in place (creating the 16 KiB state file the first time a
  * non-trivial value must be stored). 0 on success or when nothing changed. */
 int apmem_save_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t size_tag,
                    uint32_t pos);
 int apmem_save_focus(exfat_vol_t *vol, const char *dir, const char *name);
+int apmem_save_book_summary(exfat_vol_t *vol, const char *dir, const apmem_book_summary_t *sum);
 void apmem_invalidate_cache(void);
 
 #endif /* OPENFW_APMEM_H */

@@ -157,6 +157,7 @@ static struct {
     uint32_t sdio_cmd_pending;   /* the command word waiting behind the armed data path (0: none) */
     uint32_t sdio_rcrc_cmd24;    /* next N CMD24: the card accepts it, the response has a CRC error (RCRC) */
     uint32_t sdio_rcrc_cmd18;    /* next N CMD18: the same */
+    uint32_t sdio_stall_data_err; /* next read/write sets RINTSTS bits instead of DTO */
     uint32_t sdio_dead;          /* the card answers nothing (every command: RTO) */
     uint32_t sdio_ctrl_resets;   /* controller resets (CTRL bit 0) */
     /* TX FIFO depth (FIFOTH 0x20070008: TX watermark 8 = half of 16 words): FIFO_FULL at 16 words until the card
@@ -290,7 +291,12 @@ static void sdio_exec_cmd(uint32_t val);
 /* DTO: the data path closes; a command held behind it (wait_prvdata_complete) is accepted now. */
 static void sdio_data_done(void)
 {
-    g_soc.sdio_rintsts |= SDIO_INT_DTO;
+    if (g_soc.sdio_stall_data_err != 0u) {
+        g_soc.sdio_rintsts |= g_soc.sdio_stall_data_err;
+        g_soc.sdio_stall_data_err = 0u;
+    } else {
+        g_soc.sdio_rintsts |= SDIO_INT_DTO;
+    }
     g_soc.sdio_data_open = 0;
     if (g_soc.sdio_cmd_pending) {
         uint32_t v = g_soc.sdio_cmd_pending;
@@ -433,8 +439,14 @@ static void sdio_exec_cmd(uint32_t val)
         g_soc.sdio_fifo_len   = 128u;
         g_soc.sdio_data_open  = 1;
         if (g_soc.sdio_blocks_rem == 0u) {
-            g_soc.sdio_rintsts |= SDIO_INT_DTO;
-            g_soc.sdio_data_open = 0;
+            if (g_soc.sdio_stall_data_err != 0u) {
+                g_soc.sdio_rintsts |= g_soc.sdio_stall_data_err;
+                g_soc.sdio_stall_data_err = 0u;
+                g_soc.sdio_data_open = 0;
+            } else {
+                g_soc.sdio_rintsts |= SDIO_INT_DTO;
+                g_soc.sdio_data_open = 0;
+            }
         }
         break;
     }
@@ -563,8 +575,8 @@ uint32_t openfw_mmio_rd32(uint32_t addr)
         return g_soc.sdio_cmd;
     }
     if (addr == SDIO_RINTSTS_ADDR) {
-        if (g_soc.sdio_cmd_pending) {
-            g_soc.us_time += 1u;             /* waiting for a CMD_DONE that cannot come */
+        if (g_soc.sdio_cmd_pending || (g_soc.sdio_rintsts & SDIO_INT_DTO) == 0u) {
+            g_soc.us_time += 1u;             /* advance virtual clock while polling status */
         }
         return g_soc.sdio_rintsts;
     }
@@ -1408,6 +1420,24 @@ static void test_keys_driver(void)
     assert(keys_pop_event(&ev) && ev.key == KEY_ENTER && !ev.pressed);
     assert(!keys_event_pending());
 
+    /* R4-13: Overflow while KEY_RIGHT is held -> keys_state() returns KEY_NONE,
+     * keys_take_resync() reports discontinuity with raw held KEY_RIGHT, no synthetic release. */
+    g_soc.saradc_ch1_data = 500u; /* KEY_RIGHT */
+    for (int i = 0; i < 8; i++) keys_scan_tick(t++);
+    assert(keys_pop_event(&ev) && ev.key == KEY_RIGHT && ev.pressed);
+    for (int i = 0; i < 20; i++) {
+        g_soc.saradc_ch1_data = (i & 1) ? 2850u : 500u;
+        for (int s = 0; s < 8; s++) keys_scan_tick(t++);
+    }
+    g_soc.saradc_ch1_data = 500u;
+    for (int s = 0; s < 8; s++) keys_scan_tick(t++);
+    key_id_t held_raw = KEY_NONE;
+    assert(keys_state(NULL) == KEY_NONE);
+    assert(keys_take_resync(&held_raw) == 1 && held_raw == KEY_RIGHT);
+    g_soc.saradc_ch1_data = 4095u;
+    for (int s = 0; s < 8; s++) keys_scan_tick(t++);
+    assert(!keys_event_pending());
+
     printf("[OK] keys SARADC + PB6/PB11 + 1kHz scanner/debounce/SPSC MMIO\n");
 }
 
@@ -2131,6 +2161,7 @@ static void test_sd_busy_bci_and_recovery(sd_card_t *card)
     g_soc.sdio_drop_cmd12 = 10u;
     assert(sd_read_blocks(card, 10000u, 32u, rd) != 0);
     assert(g_soc.sdio_state == 5u);
+    assert(card->initialized == 1);
     g_soc.sdio_drop_cmd12 = 0u;
     fill_pattern(wr, 512u, 8u);
     assert(sd_write_blocks(card, 11101u, 1u, wr) == 0);
@@ -2231,6 +2262,37 @@ static void test_sd_busy_bci_and_recovery(sd_card_t *card)
         assert(sd_init(card) == 0);
         assert(sd_write_blocks(card, 11800u, 8u, wr) == 0);
         assert(sd_read_blocks(card, 11800u, 8u, rd) == 0 && memcmp(rd, wr, 8u * 512u) == 0);
+    }
+
+    /* 13. F-22: SDIO_INT_DATA_ERRS without DTO aborts wait immediately instead of spinning 500 ms */
+    {
+        g_soc.sdio_stall_data_err = (1u << 7); /* DCRC without DTO */
+        uint64_t t0 = g_soc.us_time;
+        assert(sd_read_blocks(card, 11800u, 1u, rd) == 0); /* 1 retry succeeds immediately */
+        assert((g_soc.us_time - t0) < 50000u);
+    }
+
+    /* 12. Dead card on read: sd_read_blocks() clears card->initialized (unlike CMD12 drop where CMD13 answers),
+     *     subsequent reads fail in 0 us, and sd_init() recovers cleanly when g_soc.sdio_dead returns to 0. */
+    {
+        assert(card->initialized == 1);
+        g_soc.sdio_dead = 1u;
+        assert(sd_read_blocks(card, 11800u, 8u, rd) != 0);
+        assert(!card->initialized);
+        uint64_t t0 = g_soc.us_time;
+        assert(sd_read_blocks(card, 11800u, 1u, rd) != 0 && g_soc.us_time == t0);
+        g_soc.sdio_dead = 0u;
+        assert(sd_init(card) == 0);
+        assert(card->initialized == 1);
+        assert(sd_read_blocks(card, 11800u, 8u, rd) == 0 && memcmp(rd, wr, 8u * 512u) == 0);
+    }
+
+    /* 13. F-22: SDIO_INT_DATA_ERRS without DTO aborts wait immediately instead of spinning 500 ms */
+    {
+        g_soc.sdio_stall_data_err = (1u << 7); /* DCRC without DTO */
+        uint64_t t0 = g_soc.us_time;
+        assert(sd_read_blocks(card, 11800u, 1u, rd) == 0); /* 1 retry succeeds immediately */
+        assert((g_soc.us_time - t0) < 50000u);
     }
     assert(g_soc.sdio_illegal == 0u);
     g_soc.sdio_prg_polls = 0u;

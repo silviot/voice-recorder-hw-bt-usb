@@ -616,8 +616,8 @@ static int dos_stamp_valid(uint32_t stamp, uint16_t *yr, uint8_t *mo, uint8_t *d
 static int ls_dir_cb(const exfat_entry_t *entry, const exfat_dir_pos_t *next, void *user)
 {
     ls_ctx_t *lc = (ls_ctx_t *)user;
-    /* Hidden files (e.g. a .autoplay folder marker) are not recordings */
-    if (!entry->is_dir && entry->name[0] != '.') {
+    /* Hidden files (e.g. a .autoplay folder marker) and lossy non-BMP aliases are not listed */
+    if (!entry->is_dir && entry->name[0] != '.' && entry->name_lossy == 0u) {
         char line[160];
         int pos = 0;
         uint32_t sz = (entry->size > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)entry->size;
@@ -1031,6 +1031,20 @@ static int lookup_yield(void *user)
     return rec_walk_yield(ctx, ctx->walk_t0);
 }
 
+static int gets_lookup_cb(const exfat_entry_t *entry, const exfat_dir_pos_t *next, void *user)
+{
+    (void)next;
+    xrec_ctx_t *ctx = (xrec_ctx_t *)user;
+    if (entry->name_lossy != 0u) {
+        return 0;
+    }
+    if (str_eq_ci(entry->name, ctx->gets_name)) {
+        ctx->gets_file = *entry;
+        return 1;
+    }
+    return 0;
+}
+
 static int ls_yield(void *user)
 {
     ls_ctx_t *lc = (ls_ctx_t *)user;
@@ -1396,14 +1410,41 @@ static void handle_del(xrec_ctx_t *ctx, const char *filename)
     ctx->gets_active = 0u;
     ctx->gets_staged = 0u;
     ctx->gets_lookup = 0u;
+    char rec_path[8u + EXFAT_MAX_NAME];
+    copy_cstr(rec_path, (uint32_t)sizeof(rec_path), "/record/");
+    {
+        uint32_t rp = 8u;
+        uint32_t rj = 0u;
+        while (filename[rj] != '\0' && rp + 1u < (uint32_t)sizeof(rec_path)) {
+            rec_path[rp++] = filename[rj++];
+        }
+        rec_path[rp] = '\0';
+    }
+    exfat_entry_t pre_ent;
+    int existed_before = (exfat_find_path(ctx->vol, rec_path, &pre_ent) == 0 && !pre_ent.is_dir) ? 1 : 0;
+    char cwx_name[80];
+    int has_cwx_swap = swap_ext3(cwx_name, (uint32_t)sizeof(cwx_name), filename, ".wav", ".cwx");
     if (exfat_delete_file(ctx->vol, "/record", filename) != 0) {
+        exfat_entry_t post_ent;
+        if (existed_before && exfat_find_path(ctx->vol, rec_path, &post_ent) != 0) {
+            if (has_cwx_swap) {
+                (void)exfat_delete_file(ctx->vol, "/record", cwx_name);
+                if (ctx->put_stream_mode == XREC_PUT_REC && str_eq_ci(ctx->put_stream_name, cwx_name)) {
+                    abort_staged_put(ctx);
+                    ctx->put_rec_deleted = 1u;
+                }
+            }
+            if (ctx->ops.on_fs_change) {
+                ctx->ops.on_fs_change(ctx->user);
+            }
+            xrec_cache_invalidate(ctx);
+        }
         send_err(ctx, "DEL");
         return;
     }
     /* a deleted recording takes its transcript sidecar with it (as the on-device delete does): its number is reused
      * by the next recording, which must not inherit the old transcript */
-    char cwx_name[80];
-    if (swap_ext3(cwx_name, (uint32_t)sizeof(cwx_name), filename, ".wav", ".cwx")) {
+    if (has_cwx_swap) {
         (void)exfat_delete_file(ctx->vol, "/record", cwx_name);
         if (ctx->put_stream_mode == XREC_PUT_REC && str_eq_ci(ctx->put_stream_name, cwx_name)) {
             abort_staged_put(ctx);
@@ -2516,11 +2557,12 @@ void xrec_poll(xrec_ctx_t *ctx)
             return;
         }
         ctx->walk_t0 = pace_now_us(ctx);
-        int rc = exfat_find_in_dir_resume(ctx->vol, &ctx->gets_dir, ctx->gets_name, &ctx->gets_find_pos,
-                                          lookup_yield, ctx, &ctx->gets_file);
-        if (rc == 2) {
+        int lrc = exfat_list_dir_resume(ctx->vol, &ctx->gets_dir, &ctx->gets_find_pos,
+                                        gets_lookup_cb, lookup_yield, ctx);
+        if (lrc == 2) {
             return;                              /* budget / recorder: the lookup goes on at the next pass */
         }
+        int rc = (lrc == 1) ? 0 : -1;
         ctx->gets_lookup = 0u;
         if (rc != 0 || ctx->gets_file.is_dir) {
             send_err(ctx, "NOENT");

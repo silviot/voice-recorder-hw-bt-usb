@@ -68,7 +68,9 @@ typedef struct {
     uint32_t first_cluster;
     uint16_t file_attr;
     uint8_t  no_fat_chain;
-    uint8_t  is_dir;
+    uint8_t  is_dir : 1;
+    uint8_t  name_lossy : 1;
+    uint8_t  reserved_flags : 6;
     uint32_t created_timestamp;
     uint32_t modified_timestamp;
 } exfat_entry_t;
@@ -136,6 +138,17 @@ int  exfat_write(exfat_writer_t *w, const void *data, uint32_t len);
 int  exfat_patch_header(exfat_writer_t *w, const void *hdr, uint32_t len);
 int  exfat_checkpoint_file(exfat_writer_t *w, const void *hdr, uint32_t hdr_len);
 int  exfat_close_file(exfat_writer_t *w);
+/*
+ * Abort an active writer that failed to close before publishing to the directory.
+ * Returns:
+ *   0: writer was already inactive, or on-disk entry is still uncommitted
+ *      (FirstCluster == 0 && DataLength == 0 && ValidDataLength == 0) —
+ *      allocated clusters freed and w->active cleared to 0.
+ *   1: on-disk entry already has committed data/clusters — preserves clusters
+ *      and leaves w->active unchanged (caller MUST NOT delete the file).
+ *  -1: I/O or directory entry error (w->active preserved for retry).
+ */
+int  exfat_abort_writer(exfat_writer_t *w);
 int  exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filename);
 int  exfat_replace_file(exfat_vol_t *vol, const char *dir_path, const char *src_name, const char *dst_name);
 /*

@@ -67,7 +67,9 @@ static int file_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf)
     return fread(buf, 512u, count, fp) == count ? 0 : -1;
 }
 
-static int g_fail_writes;   /* fault injection: every sector write fails while set */
+static int g_fail_writes;         /* fault injection: every sector write fails while set */
+static int g_fail_write_after = -1; /* >= 0: succeed N writes, then fail g_fail_write_n writes */
+static int g_fail_write_n     = 1;
 
 static int file_write_sectors(void *ctx, uint32_t lba, uint32_t count, const void *buf)
 {
@@ -75,6 +77,13 @@ static int file_write_sectors(void *ctx, uint32_t lba, uint32_t count, const voi
     g_writes++;
     if (g_fail_writes) {
         return -1;
+    }
+    if (g_fail_write_after == 0 && g_fail_write_n > 0) {
+        g_fail_write_n--;
+        return -1;
+    }
+    if (g_fail_write_after > 0) {
+        g_fail_write_after--;
     }
     if (fseek(fp, (long)lba * 512L, SEEK_SET) != 0) {
         return -1;
@@ -1507,6 +1516,215 @@ int main(int argc, char **argv)
                strstr(l, "+XREC:F,64,REC_0002.cwx\r\n") != NULL && strstr(l, "+XREC:F,100,REC_0003.cwx\r\n") != NULL);
     }
     expect_file("/record/REC_0001.wav", c, 300u);
+
+    /* 12. /record-ns, /audiobooks, /music, /cassini strict +XREC /record-only isolation */
+    {
+        static const uint8_t ext_wav[64] = { 'R','I','F','F', 56,0,0,0, 'W','A','V','E', 0x5Au };
+        static const uint8_t ext_cwx[16] = { 'C','W','X','1', 1, 2, 3, 4 };
+        exfat_writer_t w;
+        assert(exfat_mkdir(&g_vol, "/record-ns") == 0);
+        assert(exfat_create_file(&g_vol, "/record-ns", "EXT_CLIP.wav", &w) == 0);
+        assert(exfat_write(&w, ext_wav, sizeof(ext_wav)) == 0);
+        assert(exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&g_vol, "/record-ns", "EXT_CLIP.cwx", &w) == 0);
+        assert(exfat_write(&w, ext_cwx, sizeof(ext_cwx)) == 0);
+        assert(exfat_close_file(&w) == 0);
+
+        assert(exfat_mkdir(&g_vol, "/audiobooks") == 0);
+        assert(exfat_create_file(&g_vol, "/audiobooks", "Stevenson", &w) == 0);
+        {
+            uint32_t lba = w.dir_lba;
+            uint8_t slot = w.dir_slot, ents = w.total_ents;
+            uint8_t zeros[512];
+            memset(zeros, 0, sizeof(zeros));
+            for (uint32_t wr = 0u; wr < g_vol.cluster_size; ) {
+                uint32_t ch = g_vol.cluster_size - wr;
+                if (ch > sizeof(zeros)) ch = sizeof(zeros);
+                assert(exfat_write(&w, zeros, ch) == 0);
+                wr += ch;
+            }
+            assert(exfat_close_file(&w) == 0);
+            uint8_t sec[512];
+            assert(g_vol.dev->read_sectors(g_vol.dev->ctx, lba, 1u, sec) == 0);
+            uint8_t *dst = &sec[(uint32_t)slot * 32u];
+            dst[4] = 0x10u; dst[5] = 0x00u;
+            uint16_t sum = 0u;
+            for (uint32_t i = 0u; i < (uint32_t)ents * 32u; i++) {
+                if (i == 2u || i == 3u) continue;
+                sum = (uint16_t)(((sum & 1u) ? 0x8000u : 0u) + (sum >> 1) + (uint16_t)dst[i]);
+            }
+            dst[2] = (uint8_t)(sum & 0xFFu);
+            dst[3] = (uint8_t)(sum >> 8);
+            assert(g_vol.dev->write_sectors(g_vol.dev->ctx, lba, 1u, sec) == 0);
+        }
+        assert(exfat_create_file(&g_vol, "/audiobooks/Stevenson", "CH01.wav", &w) == 0);
+        assert(exfat_write(&w, ext_wav, sizeof(ext_wav)) == 0);
+        assert(exfat_close_file(&w) == 0);
+
+        assert(exfat_mkdir(&g_vol, "/music") == 0);
+        assert(exfat_create_file(&g_vol, "/music", "SONG01.wav", &w) == 0);
+        assert(exfat_write(&w, ext_wav, sizeof(ext_wav)) == 0);
+        assert(exfat_close_file(&w) == 0);
+
+        assert(exfat_mkdir(&g_vol, "/cassini") == 0);
+        assert(exfat_create_file(&g_vol, "/cassini", "CAS_TRAP.wav", &w) == 0);
+        assert(exfat_write(&w, ext_wav, sizeof(ext_wav)) == 0);
+        assert(exfat_close_file(&w) == 0);
+
+        const char *l = ls();
+        assert(strstr(l, "EXT_CLIP") == NULL);
+        assert(strstr(l, "CH01.wav") == NULL);
+        assert(strstr(l, "SONG01.wav") == NULL);
+        assert(strstr(l, "CAS_TRAP.wav") == NULL);
+
+        const char *lt = cmd("+XREC:LS,T");
+        assert(strstr(lt, "+XREC:END\r\n") != NULL && strstr(lt, "EXT_CLIP") == NULL);
+
+        assert(strcmp(cmd("+XREC:GET,0,64,EXT_CLIP.wav"), "+XREC:ERR,NOENT\r\n") == 0);
+        assert(strcmp(cmd("+XREC:GETS,0,64,64,EXT_CLIP.wav"), "+XREC:ERR,NOENT\r\n") == 0);
+        assert(strcmp(cmd("+XREC:GETZ,9,0,64,64,EXT_CLIP.wav"), "+XREC:ERR,NOENT\r\n") == 0);
+        assert(strcmp(cmd("+XREC:DEL,EXT_CLIP.wav"), "+XREC:ERR,DEL\r\n") == 0);
+        assert(strcmp(put(0u, "REC,EXT_CLIP.cwx", ext_cwx, 8u), "+XREC:ERR,NOENT\r\n") == 0);
+
+        expect_file("/record-ns/EXT_CLIP.wav", ext_wav, sizeof(ext_wav));
+        expect_file("/record-ns/EXT_CLIP.cwx", ext_cwx, sizeof(ext_cwx));
+        printf("xrec /record-ns & library isolation tests: OK\n");
+    }
+
+    /* 12. F-07: surrogate lossy entry ("__.wav") in /record cannot be deleted or overwritten via __.wav alias */
+    {
+        static const uint8_t lw[32] = "WAVDATA";
+        static const uint8_t lc[16] = "CWXDATA";
+        exfat_entry_t rec_dir;
+        assert(exfat_find_path(&g_vol, "/record", &rec_dir) == 0 && rec_dir.is_dir);
+        exfat_writer_t w;
+        assert(exfat_create_file(&g_vol, "/record", "LOSSY_T.wav", &w) == 0);
+        assert(exfat_write(&w, lw, sizeof(lw)) == 0);
+        uint32_t lba = w.dir_lba;
+        uint8_t  slot = w.dir_slot, ents = w.total_ents;
+        assert(exfat_close_file(&w) == 0);
+        /* Replace filename slot's UTF-16LE chars with { 0xD83D, 0xDCD6, '.', 'w', 'a', 'v' } (renders "__.wav") */
+        uint8_t sec[512];
+        assert(g_vol.dev->read_sectors(g_vol.dev->ctx, lba, 1u, sec) == 0);
+        uint8_t *p = &sec[(uint32_t)slot * 32u];
+        uint8_t *se = p + 32u;
+        uint8_t *ne = p + 64u;
+        assert(slot <= 13u && ents == 3u);
+        assert(p[0] == 0x85u && se[0] == 0xC0u && ne[0] == 0xC1u);
+        se[3] = 6u; /* NameLength = 6 UTF-16 chars */
+        static const uint16_t u16[6] = { 0xD83Du, 0xDCD6u, '.', 'w', 'a', 'v' };
+        memset(ne + 2u, 0, 30u);
+        for (uint32_t i = 0u; i < 6u; i++) {
+            ne[2u + i * 2u] = (uint8_t)(u16[i] & 0xFFu);
+            ne[3u + i * 2u] = (uint8_t)(u16[i] >> 8);
+        }
+        uint16_t nh = 0u;
+        for (uint32_t i = 0u; i < 6u; i++) {
+            uint16_t ch = u16[i];
+            if (ch >= 'a' && ch <= 'z') ch = (uint16_t)(ch - ('a' - 'A'));
+            uint8_t lo = (uint8_t)(ch & 0xFFu);
+            uint8_t hi = (uint8_t)(ch >> 8);
+            nh = (uint16_t)(((nh & 1u) ? 0x8000u : 0u) + (nh >> 1) + (uint16_t)lo);
+            nh = (uint16_t)(((nh & 1u) ? 0x8000u : 0u) + (nh >> 1) + (uint16_t)hi);
+        }
+        se[4] = (uint8_t)(nh & 0xFFu);
+        se[5] = (uint8_t)(nh >> 8);
+        uint16_t sum = 0u;
+        for (uint32_t i = 0u; i < (uint32_t)ents * 32u; i++) {
+            if (i == 2u || i == 3u) continue;
+            sum = (uint16_t)(((sum & 1u) ? 0x8000u : 0u) + (sum >> 1) + (uint16_t)p[i]);
+        }
+        p[2] = (uint8_t)(sum & 0xFFu);
+        p[3] = (uint8_t)(sum >> 8);
+        assert(g_vol.dev->write_sectors(g_vol.dev->ctx, lba, 1u, sec) == 0);
+
+        assert(strstr(ls(), "__.wav") == NULL);
+        assert(strstr(cmd("+XREC:LS,T"), "__.wav") == NULL);
+        assert(strcmp(cmd("+XREC:DEL,__.wav"), "+XREC:ERR,DEL\r\n") == 0);
+        assert(strcmp(put(0u, "REC,__.cwx", lc, 8u), "+XREC:ERR,NOENT\r\n") == 0);
+        /* While recording, GETS __.wav must NOT match preceding lossy 📖.wav; once literal __.wav is created,
+         * GETS __.wav must fetch the literal file (never the preceding lossy 📖.wav). */
+        g_rec_ch = 1u;
+        clear_out();
+        rx_str("+XREC:GETS,0,32,32,__.wav\r");
+        while (g_x.gets_lookup || g_x.gets_active) { g_now_us += 2000000u; xrec_poll(&g_x); }
+        assert(strcmp(g_out, "+XREC:ERR,NOENT\r\n") == 0);
+        g_rec_ch = 0u;
+        exfat_writer_t wl;
+        assert(exfat_create_file(&g_vol, "/record", "__.wav", &wl) == 0);
+        static const char lit[] = "LITERAL_DATA";
+        assert(exfat_write(&wl, (const uint8_t *)lit, 12u) == 0);
+        assert(exfat_close_file(&wl) == 0);
+        {
+            const char *r = ls();
+            const char *first = strstr(r, "__.wav");
+            assert(first != NULL && strstr(first + 6, "__.wav") == NULL);
+            assert(strstr(r, "+XREC:F,12,__.wav\r\n") != NULL);
+            assert(strstr(r, "+XREC:F,32,__.wav") == NULL);
+        }
+        g_rec_ch = 1u;
+        clear_out();
+        rx_str("+XREC:GETS,0,12,12,__.wav\r");
+        while (g_x.gets_lookup || g_x.gets_active) { g_now_us += 2000000u; xrec_poll(&g_x); }
+        g_rec_ch = 0u;
+        uint32_t next_lit = 0u;
+        assert(frames_payload(&next_lit) == 12u);
+        assert(g_out_len >= 24u && memcmp(&g_out[12], lit, 12u) == 0);
+        assert(exfat_delete_file(&g_vol, "/record", "__.wav") == 0);
+        g_rec_ch = 1u;
+        clear_out();
+        rx_str("+XREC:GETS,0,32,32,__.wav\r");
+        while (g_x.gets_lookup || g_x.gets_active) { g_now_us += 2000000u; xrec_poll(&g_x); }
+        assert(strcmp(g_out, "+XREC:ERR,NOENT\r\n") == 0);
+        g_rec_ch = 0u;
+        printf("xrec F-07 lossy name DEL/PUT guard tests: OK\n");
+    }
+
+    /* 13. Iteration 9 Finding 4: partial exfat_delete_file() (dir_lba cleared, free_file_clusters fails)
+     * must still fire on_fs_change() and invalidate file_cache so stale entries are never served. */
+    {
+        assert(fseek(fp, 0L, SEEK_END) == 0);
+        long img_sz = ftell(fp);
+        assert(img_sz > 0);
+        uint8_t *img_snap = (uint8_t *)malloc((size_t)img_sz);
+        assert(img_snap != NULL);
+        assert(fseek(fp, 0L, SEEK_SET) == 0);
+        assert(fread(img_snap, 1u, (size_t)img_sz, fp) == (size_t)img_sz);
+
+        static const uint8_t pdel_wav[64] = { 'R','I','F','F', 56,0,0,0, 'W','A','V','E', 0x42u };
+        static const uint8_t pdel_cwx[16] = { 'C','W','X','1', 1, 2, 3, 4 };
+        make_wav("PART_DEL.wav", pdel_wav, sizeof(pdel_wav));
+        make_wav("PART_DEL.cwx", pdel_cwx, sizeof(pdel_cwx));
+        g_x.ops.on_fs_change = fake_on_fs_change;
+        clear_out();
+        rx_str("+XREC:GETZ,7,0,64,64,PART_DEL.wav\r");
+        while (g_x.gets_active || g_x.gets_lookup) { xrec_poll(&g_x); }
+        assert(g_x.file_cache.valid == 1u);
+
+        /* Non-existent DEL must NOT increment g_fs_changes */
+        uint32_t fsc0 = g_fs_changes;
+        assert(strcmp(cmd("+XREC:DEL,NO_SUCH_FILE.wav"), "+XREC:ERR,DEL\r\n") == 0);
+        assert(g_fs_changes == fsc0);
+
+        /* Allow write #1 (dir_lba clear) then fail write #2 (free_file_clusters bitmap flush);
+         * sidecar PART_DEL.cwx is still cleaned up so a future PART_DEL.wav cannot inherit it. */
+        g_fail_write_after = 1;
+        g_fail_write_n     = 1;
+        assert(strcmp(cmd("+XREC:DEL,PART_DEL.wav"), "+XREC:ERR,DEL\r\n") == 0);
+        g_fail_write_after = -1;
+        g_fail_write_n     = 1;
+        assert(g_fs_changes == fsc0 + 1u);
+        assert(g_x.file_cache.valid == 0u);
+        assert(!exists("/record/PART_DEL.cwx"));
+        assert(strcmp(cmd("+XREC:GETZ,8,0,64,64,PART_DEL.wav"), "+XREC:ERR,NOENT\r\n") == 0);
+
+        /* Restore clean image so fsck.exfat -n validates the persisted image cleanly */
+        assert(fseek(fp, 0L, SEEK_SET) == 0);
+        assert(fwrite(img_snap, 1u, (size_t)img_sz, fp) == (size_t)img_sz);
+        assert(fflush(fp) == 0);
+        free(img_snap);
+        printf("xrec partial DEL fs_change + cache invalidation test: OK\n");
+    }
 
     fclose(fp);
     printf("xrec PUT REC (transcript sidecar) tests: OK\n");

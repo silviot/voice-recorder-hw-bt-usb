@@ -21,6 +21,8 @@
 #include "esp_gap_bt_api.h"
 #include "esp_spp_api.h"
 #include "bt_xrec_bluedroid.h"
+#include "openfw_power_policy.h"
+#include "bt_lowbatt.h"
 
 void bt_xrec_test_reset(void);
 void bt_xrec_test_set_gets_budget(uint32_t frames);
@@ -243,7 +245,47 @@ static uint32_t dev_read_log(void *user, uint32_t off, uint8_t *dst, uint32_t ma
     memcpy(dst, &m_logbuf[off], n);
     return n;
 }
-static const xrec_ops_t k_dev_ops = { .read_log = dev_read_log };
+static int m_rec_ops_en;
+static uint32_t m_rec_vbat_mv = 4000u;
+static openfw_rec_lowbatt_t m_rec_lowbatt;
+static int m_rec_started;
+static int m_rec_stop_idle_ok;
+static int m_rec_stop_fail_after_stop;
+static int mock_dev_rec_start(void *user, const char *opt_name, char *out_name, uint32_t out_max)
+{
+    (void)user;
+    (void)opt_name;
+    if (!m_rec_ops_en || out_name == NULL || out_max == 0u) {
+        return -1;
+    }
+    out_name[0] = '\0';
+    if (openfw_rec_lowbatt_step(&m_rec_lowbatt, m_rec_vbat_mv)) {
+        return -1;
+    }
+    snprintf(out_name, out_max, "REC_0001.wav");
+    m_rec_started = 1;
+    return 0;
+}
+static int mock_dev_rec_stop(void *user)
+{
+    (void)user;
+    if (!m_rec_ops_en) {
+        return -1;
+    }
+    if (!m_rec_started) {
+        return m_rec_stop_idle_ok ? 0 : -1;
+    }
+    m_rec_started = 0;
+    if (m_rec_stop_fail_after_stop) {
+        return -1;
+    }
+    return 0;
+}
+static const xrec_ops_t k_dev_ops = {
+    .read_log = dev_read_log,
+    .rec_start = mock_dev_rec_start,
+    .rec_stop  = mock_dev_rec_stop,
+};
 const xrec_ops_t *bt_xrec_plat_device_ops(void) { return &k_dev_ops; }
 static const uint8_t m_key[32] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
                                    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };
@@ -301,7 +343,7 @@ void bt_xrec_plat_hard_path(uint32_t reason) { m_hard_reason = (int)reason; }
 /* F8 (fault while recording): the recorder state and the platform park */
 static int m_recording, m_park_calls, m_park_polls;
 static uint32_t m_park_reason;
-int bt_xrec_plat_rec_active(void) { return m_recording; }
+int bt_xrec_plat_rec_active(void) { return (m_recording || m_rec_started) ? 1 : 0; }
 void bt_xrec_plat_park(uint32_t reason)
 {
     m_park_calls++;
@@ -707,6 +749,12 @@ static void mocks_reset(void)
     m_job_pending = m_deinit_needed_at_down = 0;
     m_dl_latched = m_hard_reason = m_service = m_session_end = m_reboot_mode = m_saved_key = m_poll_fault = m_save_fail = 0;
     m_recording = m_park_calls = m_park_polls = 0;
+    m_rec_ops_en = 0;
+    m_rec_started = 0;
+    m_rec_stop_idle_ok = 0;
+    m_rec_stop_fail_after_stop = 0;
+    m_rec_vbat_mv = 4000u;
+    m_rec_lowbatt.latched = 0u;
     m_park_reason = 0u;
     m_peer_mtu = 660u;
     m_gap_cb = NULL;
@@ -2917,6 +2965,204 @@ static void t_enc_off_and_poke_acl(void)
     CHECK(m_enc_watch_on == 0, "enc watch cleared on stop");
 }
 
+static void t_xrec_lowbatt_cutoff(void)
+{
+    printf("[30] XREC recording < 3450 mV cutoff + 100 mV hysteresis (independent of bt_lowbatt VBUS)\n");
+    mocks_reset();
+    m_rec_ops_en = 1;
+    m_rec_started = 0;
+    m_rec_lowbatt.latched = 0u;
+    m_rec_vbat_mv = 3440u;
+
+    /* With VBUS=1, bt_lowbatt allows BT session to stay up, yet XREC recording MUST refuse < 3450 mV
+     * and stay refused across the 3450..3549 mV hysteresis band until >= 3550 mV. */
+    bt_lowbatt_t btlb = {0};
+    CHECK(bt_lowbatt_step(&btlb, m_rec_vbat_mv, 1) == 0 && !bt_lowbatt_refuse(&btlb, m_rec_vbat_mv, 1),
+          "bt_lowbatt cleared on VBUS=1");
+    add_bond(PEER);
+    bring_up();
+    pair_and_auth();
+    btc_drain(H1, m_btc_used, 1000u);
+    bt_xrec_poll();
+
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:ERR,RECSTART") && m_rec_started == 0,
+          "RECSTART refused at 3440 mV even with VBUS=1");
+
+    m_rec_vbat_mv = 3500u; /* inside hysteresis band (< 3550 mV) */
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:ERR,RECSTART") && m_rec_started == 0,
+          "RECSTART still refused at 3500 mV hysteresis band");
+
+    m_rec_vbat_mv = 3550u; /* hysteresis clear */
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:OK,RECSTART,REC_0001.wav") && m_rec_started == 1,
+          "RECSTART allowed after >= 3550 mV recovery");
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    CHECK(wire_has("+XREC:OK,RECSTOP") && m_rec_started == 0, "RECSTOP ok");
+
+    /* Without VBUS, 1 sample at 3449 mV does not latch bt_lowbatt (needs 3), yet RECSTART refuses at once */
+    m_rec_vbat_mv = 3449u;
+    CHECK(bt_lowbatt_step(&btlb, m_rec_vbat_mv, 0) == 0, "bt_lowbatt not latched on 1 sample");
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:ERR,RECSTART") && m_rec_started == 0,
+          "RECSTART refused immediately at 3449 mV without VBUS");
+    m_rec_vbat_mv = 3549u;
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:ERR,RECSTART") && m_rec_started == 0,
+          "RECSTART still refused at 3549 mV");
+    m_rec_vbat_mv = 3550u;
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:OK,RECSTART,REC_0001.wav") && m_rec_started == 1,
+          "RECSTART allowed at 3550 mV");
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    CHECK(wire_has("+XREC:OK,RECSTOP") && m_rec_started == 0, "RECSTOP ok");
+
+    spp_close(H1);
+    bt_xrec_poll();
+    stop_ok();
+    m_rec_ops_en = 0;
+}
+
+static void t_sync_rec_stop_ordering(void)
+{
+    printf("[31] +XREC:SYNC,0 + RECSTART + RECSTOP ordering (separate polls & coalesced single packet)\n");
+    mocks_reset();
+    m_rec_ops_en = 1;
+    m_rec_started = 0;
+    m_rec_lowbatt.latched = 0u;
+    m_rec_vbat_mv = 4000u;
+    add_bond(PEER);
+    bring_up();
+    pair_and_auth();
+    btc_drain(H1, m_btc_used, 1000u);
+    bt_xrec_poll();
+
+    bt_xrec_sync_info_t si;
+
+    /* 1. Separate polls: SYNC,0 -> RECSTART -> SYNC,1 -> RECSTOP clears sync_seen */
+    wire_clear();
+    rx(H1, "+XREC:SYNC,0\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,SYNC,0\r\n") && si.sync_seen == 1u && si.sync_pending == 0u && si.sync_seq == 1u,
+          "separate poll 1 SYNC,0: seen=%u pend=%u seq=%u", si.sync_seen, si.sync_pending, (unsigned)si.sync_seq);
+
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,RECSTART,REC_0001.wav\r\n") && m_rec_started == 1 && si.sync_seen == 0u &&
+          si.sync_seq == 1u,
+          "separate poll 2 RECSTART clears prior sync_seen (rec=%d seen=%u)", m_rec_started, si.sync_seen);
+
+    wire_clear();
+    rx(H1, "+XREC:SYNC,1,30\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,SYNC,1\r\n") && si.sync_seen == 1u && si.sync_pending == 1u && si.sync_seq == 2u,
+          "separate poll 3 SYNC,1 while recording (seen=%u pend=%u seq=%u)", si.sync_seen, si.sync_pending,
+          (unsigned)si.sync_seq);
+
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,RECSTOP\r\n") && m_rec_started == 0 && si.sync_seen == 0u &&
+          si.sync_pending == 0u && si.sync_seq == 2u,
+          "separate poll 4 RECSTOP clears sync_seen while preserving sync_seq (rec=%d seen=%u seq=%u)",
+          m_rec_started, si.sync_seen, (unsigned)si.sync_seq);
+
+    /* 2. Coalesced single RFCOMM packet: SYNC,0 followed by RECSTART + RECSTOP must leave sync_seen == 0 */
+    wire_clear();
+    rx(H1, "+XREC:SYNC,0\r\n+XREC:RECSTART\r\n+XREC:RECSTOP\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,SYNC,0\r\n") && wire_has("+XREC:OK,RECSTART,REC_0001.wav\r\n") &&
+          wire_has("+XREC:OK,RECSTOP\r\n") && m_rec_started == 0,
+          "coalesced SYNC,0+RECSTART+RECSTOP commands executed");
+    CHECK(si.sync_seen == 0u && si.sync_pending == 0u && si.sync_seq == 3u,
+          "coalesced SYNC,0 before RECSTART+RECSTOP clears sync_seen (seen=%u pend=%u seq=%u)",
+          si.sync_seen, si.sync_pending, (unsigned)si.sync_seq);
+
+    /* 3. Coalesced single RFCOMM packet: RECSTART + RECSTOP followed by SYNC,0 must leave sync_seen == 1 */
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n+XREC:RECSTOP\r\n+XREC:SYNC,0\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,RECSTART,REC_0001.wav\r\n") && wire_has("+XREC:OK,RECSTOP\r\n") &&
+          wire_has("+XREC:OK,SYNC,0\r\n") && m_rec_started == 0,
+          "coalesced RECSTART+RECSTOP+SYNC,0 commands executed");
+    CHECK(si.sync_seen == 1u && si.sync_pending == 0u && si.sync_seq == 4u,
+          "coalesced SYNC,0 after RECSTART+RECSTOP keeps sync_seen=1 (seen=%u pend=%u seq=%u)",
+          si.sync_seen, si.sync_pending, (unsigned)si.sync_seq);
+
+    /* 4. Spurious RECSTOP when not recording (ERR,NOTREC or idle rc==0) must NOT clear sync_seen */
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:ERR,NOTREC\r\n") && si.sync_seen == 1u,
+          "failed RECSTOP (NOTREC) preserves sync_seen (seen=%u)", si.sync_seen);
+
+    m_rec_stop_idle_ok = 1;
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,RECSTOP\r\n") && si.sync_seen == 1u,
+          "retried idle RECSTOP (rc==0) preserves sync_seen (seen=%u)", si.sync_seen);
+
+    /* 5. Remote RECSTART -> local stop (bt_xrec_clear_sync_done) -> SYNC,0 -> idle RECSTOP preserves sync_seen */
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(m_rec_started == 1, "remote RECSTART active");
+    m_rec_started = 0; /* local stop_and_reload_bg_rec stops recorder and calls bt_xrec_clear_sync_done() */
+    bt_xrec_clear_sync_done();
+    wire_clear();
+    rx(H1, "+XREC:SYNC,0\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(si.sync_seen == 1u && si.sync_pending == 0u, "SYNC,0 after local stop sets sync_seen=1");
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,RECSTOP\r\n") && si.sync_seen == 1u,
+          "idle RECSTOP after local stop + SYNC,0 preserves sync_seen (seen=%u)", si.sync_seen);
+    m_rec_stop_idle_ok = 0;
+
+    /* 6. Duplicate RECSTART while already recording must NOT wipe sync_seen/sync_pending received during session */
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    CHECK(wire_has("+XREC:OK,RECSTART,REC_0001.wav\r\n") && m_rec_started == 1, "start recording for duplicate RECSTART");
+    wire_clear();
+    rx(H1, "+XREC:SYNC,1,30\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(si.sync_seen == 1u && si.sync_pending == 1u && si.sync_eta_sec == 30u,
+          "SYNC,1,30 active during recording (seen=%u pend=%u eta=%u)", si.sync_seen, si.sync_pending, si.sync_eta_sec);
+    wire_clear();
+    rx(H1, "+XREC:RECSTART\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:OK,RECSTART,REC_0001.wav\r\n") && m_rec_started == 1 &&
+          si.sync_seen == 1u && si.sync_pending == 1u && si.sync_eta_sec == 30u,
+          "duplicate RECSTART preserves sync_seen/sync_pending (seen=%u pend=%u eta=%u)",
+          si.sync_seen, si.sync_pending, si.sync_eta_sec);
+
+    /* 7. Failed dev_rec_stop (rc == -1) while m_rec_started transitions 1 -> 0 still clears sync_seen */
+    m_rec_stop_fail_after_stop = 1;
+    wire_clear();
+    rx(H1, "+XREC:RECSTOP\r\n");
+    bt_xrec_get_sync_info(&si);
+    CHECK(wire_has("+XREC:ERR,NOTREC\r\n") && m_rec_started == 0 && si.sync_seen == 0u && si.sync_pending == 0u,
+          "failed RECSTOP with 1->0 transition clears sync_seen (rec=%d seen=%u pend=%u)",
+          m_rec_started, si.sync_seen, si.sync_pending);
+    m_rec_stop_fail_after_stop = 0;
+
+    spp_close(H1);
+    bt_xrec_poll();
+    stop_ok();
+    m_rec_ops_en = 0;
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -2966,6 +3212,8 @@ int main(int argc, char **argv)
     t_ui_sig();
     t_sync_poke_and_key_refresh();
     t_enc_off_and_poke_acl();
+    t_xrec_lowbatt_cutoff();
+    t_sync_rec_stop_ordering();
     bt_xrec_test_reset();
     printf("test_bt_xrec (%s build): %d checks, %d failures\n", TB_BENCH ? "bench" : "release", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

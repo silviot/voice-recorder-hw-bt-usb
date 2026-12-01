@@ -20,6 +20,7 @@
 #include "openfw.h"
 #include "audio_dsp.h"
 #include "openfw_wav.h"
+#include "openfw_mode_scratch.h"
 #include "openfw_bench_meas.h"   /* F0 counters: bench images only (OPENFW_BENCH_MEAS), compiled out otherwise */
 #if OPENFW_PROFILE_REC
 #include "sl6801_regs.h"
@@ -63,6 +64,7 @@ void recorder_test_set_split_bytes(uint32_t n)
 static int                 g_rec_active      = 0;
 static int                 g_rec_saving      = 0;
 static int                 g_rec_error       = 0;
+static uint32_t            g_rec_session_seq = 0u;
 static uint8_t             g_mic_gain        = 20u;
 static uint8_t             g_gain_locked     = 0u;
 static uint8_t             g_active_pga      = 20u;
@@ -74,18 +76,27 @@ static audio_dsp_profile_t g_dsp_profile     = AUDIO_DSP_DEFAULT_PROFILE;
 static int                 g_vor_enabled     = 0;
 
 static audio_dsp_t         g_dsp;
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+#define g_vor      (g_openfw_mode_scratch.rec.vor)
+#define g_proc_buf (g_openfw_mode_scratch.rec.proc_buf)
+#else
 static audio_vor_t         g_vor;
 static int16_t             g_proc_buf[4096] __attribute__((aligned(4)));
+#endif
 static exfat_vol_t        *g_rec_vol         = 0;
 static exfat_writer_t      g_writer;
 static uint32_t            g_pcm_bytes       = 0u;
 static uint32_t            g_last_ckpt_bytes = 0u;
+static uint32_t            g_dir_committed_bytes = 0u;
 static uint32_t            g_flushed_wav_bytes = 0u;
 static uint32_t            g_prev_split_sec  = 0u;
 static uint32_t            g_split_count     = 0u;
 static uint32_t            g_last_overruns   = 0u;
 static uint32_t            g_created_timestamp;
+static uint32_t            g_modified_timestamp;
 static char                g_filename[16];
+static uint32_t            g_prev_split_created_ts = 0u;
+static char                g_prev_split_name[16];
 
 #if OPENFW_PROFILE_REC
 /* SysTick runs at the CPU clock with a 1 ms reload. Reading the software
@@ -267,17 +278,26 @@ static int open_next_wav_file(exfat_vol_t *vol)
         if (exfat_write(&g_writer, hdr, 44u) != 0) {
             rec_log_err("hdr", cand_idx);
             (void)exfat_close_file(&g_writer);
-            (void)exfat_delete_file(vol, "/record", name);
+            if (g_writer.active != 0u) {
+                if (exfat_abort_writer(&g_writer) < 0) {
+                    (void)exfat_abort_writer(&g_writer);
+                }
+            }
+            if (!g_writer.active) {
+                (void)exfat_delete_file(vol, "/record", name);
+            }
             return -1;
         }
         for (int i = 0; i < 16; i++) {
             g_filename[i] = name[i];
         }
-        g_created_timestamp = vol->default_timestamp;
-        g_pcm_bytes         = 0u;
-        g_last_ckpt_bytes   = 0u;
-        g_flushed_wav_bytes = 0u;
-        g_rec_saving        = 1;
+        g_created_timestamp   = vol->default_timestamp;
+        g_modified_timestamp  = vol->default_timestamp;
+        g_pcm_bytes           = 0u;
+        g_last_ckpt_bytes     = 0u;
+        g_dir_committed_bytes = 0u;
+        g_flushed_wav_bytes   = 0u;
+        g_rec_saving          = 1;
         return 0;
     }
     return -1;
@@ -288,24 +308,37 @@ static int finalize_current_wav_file(void)
     if (!g_rec_saving) {
         return -1;
     }
+    uint32_t close_ts = g_modified_timestamp;
     if (g_writer.vol) {
         rtc_datetime_t now;
         rtc_get(&now);
-        exfat_set_timestamp(g_writer.vol, rtc_to_dos_timestamp(&now));
+        close_ts = rtc_to_dos_timestamp(&now);
+        exfat_set_timestamp(g_writer.vol, close_ts);
     }
 
     int rc_close = exfat_close_file(&g_writer);
-    uint32_t committed_pcm = (g_writer.bytes_written > 44u)
-                           ? (uint32_t)(g_writer.bytes_written - 44u)
-                           : 0u;
+    if (g_writer.active == 0u) {
+        g_modified_timestamp = close_ts;
+    }
+    uint32_t committed_wav = (g_writer.bytes_written <= (uint64_t)0xFFFFFFFFu)
+                           ? (uint32_t)g_writer.bytes_written
+                           : 0xFFFFFFFFu;
+    if (g_writer.active != 0u && committed_wav > g_dir_committed_bytes) {
+        /* Directory update failed: on-disk DataLength stays at g_dir_committed_bytes (or 0).
+         * Never report or patch a WAV data_bytes larger than on-disk DataLength. */
+        committed_wav = g_dir_committed_bytes;
+    }
+    uint32_t committed_pcm = (committed_wav > 44u) ? (committed_wav - 44u) : 0u;
     g_pcm_bytes = committed_pcm;
-    uint8_t hdr[44];
-    (void)wav_build_header(hdr, 16000u, (uint16_t)g_active_channels, 16u, committed_pcm);
-    int rc_patch = (g_writer.first_cluster >= 2u)
-                 ? exfat_patch_header(&g_writer, hdr, 44u)
-                 : -1;
-    g_flushed_wav_bytes = 0u;
-    g_rec_saving        = 0;
+    int rc_patch = -1;
+    if (g_writer.first_cluster >= 2u && (g_writer.active == 0u || committed_wav > 44u)) {
+        uint8_t hdr[44];
+        (void)wav_build_header(hdr, 16000u, (uint16_t)g_active_channels, 16u, committed_pcm);
+        rc_patch = exfat_patch_header(&g_writer, hdr, 44u);
+    }
+    g_dir_committed_bytes = 0u;
+    g_flushed_wav_bytes   = 0u;
+    g_rec_saving          = 0;
     return (rc_patch == 0 && rc_close == 0) ? 0 : -1;
 }
 
@@ -326,14 +359,23 @@ static void recorder_checkpoint_if_due(void)
     if (!due) {
         return;
     }
+    uint32_t ckpt_ts = g_modified_timestamp;
     if (g_writer.vol) {
         rtc_datetime_t now;
         rtc_get(&now);
-        exfat_set_timestamp(g_writer.vol, rtc_to_dos_timestamp(&now));
+        ckpt_ts = rtc_to_dos_timestamp(&now);
+        exfat_set_timestamp(g_writer.vol, ckpt_ts);
     }
+    if (exfat_checkpoint_file(&g_writer, 0, 0u) != 0) {
+        rec_log_err("ckpt", flushed_pcm);
+        g_rec_error = 1;
+        return;
+    }
+    g_dir_committed_bytes = (uint32_t)flushed;
+    g_modified_timestamp  = ckpt_ts;
     uint8_t hdr[44];
     (void)wav_build_header(hdr, 16000u, (uint16_t)g_active_channels, 16u, flushed_pcm);
-    if (exfat_checkpoint_file(&g_writer, hdr, 44u) != 0) {
+    if (exfat_patch_header(&g_writer, hdr, 44u) != 0) {
         rec_log_err("ckpt", flushed_pcm);
         g_rec_error = 1;
     } else {
@@ -370,6 +412,45 @@ static int rec_write_retry(const int16_t *pcm, uint32_t nbytes)
     return -1;
 }
 
+static void recorder_cleanup_uncommitted(int allow_closed_split_stub)
+{
+    if (g_pcm_bytes != 0u || g_filename[0] == '\0') {
+        return;
+    }
+    int delete_stub = 0;
+    if (g_writer.active != 0u) {
+        int abort_rc = exfat_abort_writer(&g_writer);
+        if (abort_rc < 0) {
+            abort_rc = exfat_abort_writer(&g_writer);
+        }
+        if (abort_rc == 0 && !g_writer.active) {
+            delete_stub = 1;
+        }
+    } else if (allow_closed_split_stub && g_split_count > 0u && g_prev_split_name[0] != '\0') {
+        delete_stub = 1;
+    }
+    if (!delete_stub) {
+        return;
+    }
+    int del_rc = -1;
+    if (g_rec_vol) {
+        del_rc = exfat_delete_file(g_rec_vol, "/record", g_filename);
+    }
+    if (g_split_count > 0u && g_prev_split_name[0] != '\0') {
+        for (int i = 0; i < 16; i++) {
+            g_filename[i] = g_prev_split_name[i];
+        }
+        g_created_timestamp     = g_prev_split_created_ts;
+        g_modified_timestamp    = g_prev_split_created_ts;
+        g_prev_split_name[0]    = '\0';
+        g_prev_split_created_ts = 0u;
+    } else if (g_split_count == 0u && del_rc == 0) {
+        g_filename[0]        = '\0';
+        g_created_timestamp  = 0u;
+        g_modified_timestamp = 0u;
+    }
+}
+
 static void rec_vor_emit_cb(void *user, const int16_t *pcm, size_t num_frames)
 {
     (void)user;
@@ -379,19 +460,24 @@ static void rec_vor_emit_cb(void *user, const int16_t *pcm, size_t num_frames)
     uint32_t nbytes = (uint32_t)(num_frames * (size_t)g_active_channels * sizeof(int16_t));
 
     /* Split seamlessly before 32-bit RIFF/WAV limit */
-    char prev_name[16];
-    for (int i = 0; i < 16; i++) {
-        prev_name[i] = g_filename[i];
-    }
     int just_split = 0;
     if (nbytes <= REC_SPLIT_BYTES && g_pcm_bytes > REC_SPLIT_BYTES - nbytes) {
         uint32_t bps       = 32000u * (uint32_t)(g_active_channels ? g_active_channels : 1u);
         uint32_t split_sec = g_pcm_bytes / bps;
+        char     cand_prev_name[16];
+        for (int i = 0; i < 16; i++) {
+            cand_prev_name[i] = g_filename[i];
+        }
+        uint32_t cand_prev_ts = g_created_timestamp;
         if (finalize_current_wav_file() != 0 || open_next_wav_file(g_rec_vol) != 0) {
             g_rec_error  = 1;
             g_rec_saving = 0;
             return;
         }
+        for (int i = 0; i < 16; i++) {
+            g_prev_split_name[i] = cand_prev_name[i];
+        }
+        g_prev_split_created_ts = cand_prev_ts;
         g_prev_split_sec += split_sec;
         g_split_count++;
         just_split = 1;
@@ -403,18 +489,14 @@ static void rec_vor_emit_cb(void *user, const int16_t *pcm, size_t num_frames)
     if (rec_write_retry(pcm, nbytes) != 0) {
         rec_log_err("write", g_pcm_bytes);
         g_rec_error = 1;
-        if (just_split && g_pcm_bytes == 0u && g_split_count > 0u) {
+        if (just_split && g_writer.bytes_written <= 44u && g_split_count > 0u) {
             /* Discard empty 44-byte split stub and restore prior completed segment name */
             (void)exfat_close_file(&g_writer);
-            if (g_rec_vol && g_filename[0] != '\0') {
-                (void)exfat_delete_file(g_rec_vol, "/record", g_filename);
-            }
-            for (int i = 0; i < 16; i++) {
-                g_filename[i] = prev_name[i];
-            }
+            recorder_cleanup_uncommitted(1);
         } else {
-            /* Best-effort commit of whatever was already flushed */
+            /* Best-effort commit of whatever was already flushed (clean up uncommitted stub on close fail) */
             (void)finalize_current_wav_file();
+            recorder_cleanup_uncommitted(0);
         }
         g_rec_saving = 0;
 #if OPENFW_BENCH_MEAS
@@ -516,12 +598,17 @@ int recorder_start(exfat_vol_t *vol, int sd_mounted)
     g_rec_error         = 0;
     g_rec_saving        = 0;
     g_rec_vol           = vol;
-    g_pcm_bytes         = 0u;
-    g_last_ckpt_bytes   = 0u;
-    g_flushed_wav_bytes = 0u;
-    g_prev_split_sec    = 0u;
-    g_split_count       = 0u;
-    g_filename[0]       = '\0';
+    g_pcm_bytes           = 0u;
+    g_last_ckpt_bytes     = 0u;
+    g_dir_committed_bytes = 0u;
+    g_flushed_wav_bytes   = 0u;
+    g_prev_split_sec      = 0u;
+    g_split_count         = 0u;
+    g_created_timestamp   = 0u;
+    g_modified_timestamp  = 0u;
+    g_filename[0]         = '\0';
+    g_prev_split_created_ts = 0u;
+    g_prev_split_name[0]    = '\0';
 
     if (!sd_mounted || !vol) {
         g_rec_error = 1;
@@ -538,6 +625,9 @@ int recorder_start(exfat_vol_t *vol, int sd_mounted)
     }
 
     g_active_channels = g_cfg_channels;
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    openfw_mode_scratch_zero(&g_openfw_mode_scratch.rec, (uint32_t)sizeof(g_openfw_mode_scratch.rec));
+#endif
     audio_dsp_init(&g_dsp, g_dsp_profile, 16000u, g_active_channels);
     audio_dsp_set_agc(&g_dsp, (g_dsp_profile != AUDIO_DSP_BYPASS) ? 1 : 0);
     audio_vor_init(&g_vor, 16000u, g_active_channels, g_vor_enabled);
@@ -546,9 +636,11 @@ int recorder_start(exfat_vol_t *vol, int sd_mounted)
         g_rec_error = 1;
         return -1;
     }
+    g_rec_session_seq++;
 
     if (audio_capture_start_ex(g_mic_gain, g_active_channels) != 0) {
         (void)finalize_current_wav_file();
+        recorder_cleanup_uncommitted(0);
         g_rec_error = 1;
         return -1;
     }
@@ -661,6 +753,9 @@ void recorder_poll(void)
 #endif
         if (g_rec_saving) {
             audio_vor_feed(&g_vor, g_proc_buf, num_frames, rec_vor_emit_cb, 0);
+            if (!g_rec_saving) {
+                break;
+            }
         }
 #if OPENFW_PROFILE_REC
         uint64_t now = us_timer_now();
@@ -723,6 +818,7 @@ int recorder_stop(void)
     bm_window_report(us_timer_now());
 #endif
     int fin_rc = finalize_current_wav_file();
+    recorder_cleanup_uncommitted(0);
     g_rec_active = 0;
 #if OPENFW_BENCH_MEAS
     bench_meas_rec_stop(&g_bench_meas, audio_get_frames(), audio_get_overruns());
@@ -734,6 +830,11 @@ int recorder_stop(void)
         return -1;
     }
     return 0;
+}
+
+int recorder_is_active(void)
+{
+    return (g_rec_active || g_rec_saving) ? 1 : 0;
 }
 
 int recorder_is_saving(void)
@@ -757,7 +858,7 @@ uint32_t recorder_get_seconds(void)
     if (g_pcm_bytes > 0u || g_prev_split_sec > 0u) {
         return g_prev_split_sec + (g_pcm_bytes / bps);
     }
-    if (g_vor.enabled) {
+    if (!g_rec_active || g_vor.enabled) {
         return 0u;
     }
     return (audio_get_frames() * 128u) / 1000u;
@@ -776,6 +877,16 @@ uint32_t recorder_get_flushed_wav_bytes(void)
 uint32_t recorder_get_created_timestamp(void)
 {
     return g_created_timestamp;
+}
+
+uint32_t recorder_get_modified_timestamp(void)
+{
+    return (g_modified_timestamp != 0u) ? g_modified_timestamp : g_created_timestamp;
+}
+
+uint32_t recorder_get_first_cluster(void)
+{
+    return g_writer.first_cluster;
 }
 
 const char *recorder_get_filename(void)
@@ -825,6 +936,11 @@ uint32_t recorder_get_rec_index(void)
 uint32_t recorder_get_split_count(void)
 {
     return g_split_count;
+}
+
+uint32_t recorder_get_session_seq(void)
+{
+    return g_rec_session_seq;
 }
 
 /* XREC DEL guard (review STEP10 A1): non-zero while /record/<name> (case-insensitive, as exFAT) is being written. */

@@ -1,0 +1,56 @@
+/*
+ * Mutually-Exclusive CPU0 Mode Scratch Union
+ *
+ * Player (g_file_buf + g_dec_pcm + g_mono_tx = 16,384 B), USB MSC
+ * (g_msc.sec_buf = 16,384 B), and Recorder (g_vor + g_proc_buf = 21,036 B)
+ * never run concurrently on CPU0 task context. Sharing one 21,036 B .bss
+ * pool on ARM firmware reclaims 32,764 B of main SRAM for R3-1 CPU1
+ * zero-XIP placement while preserving standalone host-test static arrays
+ * under OPENFW_HOST_MMIO / non-ARM builds.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef OPENFW_MODE_SCRATCH_H
+#define OPENFW_MODE_SCRATCH_H
+
+#include <stdint.h>
+#include "audio_dsp.h"
+#include "openfw_usb_msc.h"
+
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+
+typedef union {
+    struct {
+        uint8_t file_buf[4096] __attribute__((aligned(4)));
+        int16_t dec_pcm[4096]  __attribute__((aligned(4)));
+        int16_t mono_tx[2048]  __attribute__((aligned(4)));
+    } player;
+    struct {
+        uint8_t sec_buf[USB_MSC_BUF_BYTES] __attribute__((aligned(4)));
+    } msc;
+    struct {
+        audio_vor_t vor;
+        int16_t     proc_buf[4096] __attribute__((aligned(4)));
+    } rec;
+} openfw_mode_scratch_t __attribute__((aligned(8)));
+
+_Static_assert((sizeof(((openfw_mode_scratch_t *)0)->player) % 4u) == 0u,
+               "player scratch must be 4-byte multiple");
+_Static_assert((sizeof(((openfw_mode_scratch_t *)0)->msc) % 4u) == 0u,
+               "msc scratch must be 4-byte multiple");
+_Static_assert((sizeof(((openfw_mode_scratch_t *)0)->rec) % 4u) == 0u,
+               "rec scratch must be 4-byte multiple");
+
+extern openfw_mode_scratch_t g_openfw_mode_scratch;
+
+static inline void openfw_mode_scratch_zero(void *dst, uint32_t bytes)
+{
+    volatile uint8_t *p8 = (volatile uint8_t *)dst;
+    for (uint32_t i = 0u; i < bytes; i++) {
+        p8[i] = 0u;
+    }
+}
+
+#endif /* (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH) */
+
+#endif /* OPENFW_MODE_SCRATCH_H */

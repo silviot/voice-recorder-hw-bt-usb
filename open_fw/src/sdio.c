@@ -510,10 +510,10 @@ static int sdio_fifo_write_words(const uint8_t *src, uint32_t words, uint64_t t0
     return sdio_fifo_write_words_bci(src, words, t0, timeout_us, &bci);
 }
 
-static int sdio_wait_dto(uint64_t t0, uint32_t timeout_us, uint32_t *out_st)
+static int sdio_wait_dto(uint64_t t0, uint32_t timeout_us, uint32_t err_mask, uint32_t *out_st)
 {
     uint32_t st;
-    while (!((st = openfw_mmio_rd32(SDIO_RINTSTS_ADDR)) & SDIO_INT_DTO)) {
+    while (!((st = openfw_mmio_rd32(SDIO_RINTSTS_ADDR)) & (SDIO_INT_DTO | err_mask))) {
         if ((uint32_t)(us_timer_now() - t0) >= timeout_us) {
             *out_st = st;
             openfw_mmio_wr32(SDIO_RINTSTS_ADDR, 0xFFFFFFFFu);
@@ -522,18 +522,21 @@ static int sdio_wait_dto(uint64_t t0, uint32_t timeout_us, uint32_t *out_st)
     }
     openfw_mmio_wr32(SDIO_RINTSTS_ADDR, 0xFFFFFFFFu);
     *out_st = st;
-    return 0;
+    return (st & SDIO_INT_DTO) ? 0 : -1;
 }
 
 /* Bring the card back to tran/ready before a data command: abort an armed data path (CMD12 + controller reset; see
  * sdio_ctrl_reset) when an error left it armed or STATUS shows it busy; CMD13; data/rcv (an open read or write whose
  * CMD12 was lost) -> abort again; prg -> poll until programming ends. The budget is checked before every command, so
  * the overrun past budget_us is at most one command (<= 2 x SDIO_CMD_TIMEOUT_US). Clears card->need_status. */
-static int sdio_recover_state(sd_card_t *card, uint32_t budget_us)
+static int sdio_recover_state(sd_card_t *card, uint32_t budget_us, int *out_got_r1)
 {
     uint64_t t0 = us_timer_now();
     uint32_t stops = 0u;
     uint32_t last_r1 = 0xFFFFFFFFu;
+    if (out_got_r1) {
+        *out_got_r1 = 0;
+    }
     if (card->need_status >= SD_NS_ABORT ||
         (openfw_mmio_rd32(SDIO_STATUS_ADDR) & SDIO_STAT_DSM_BUSY) ||
         (openfw_mmio_rd32(SDIO_CMD_ADDR) & SDIO_CMD_START)) {
@@ -550,6 +553,9 @@ static int sdio_recover_state(sd_card_t *card, uint32_t budget_us)
             return -1;
         }
         if (sdio_send_cmd(SD_CMD13_STATUS, (uint32_t)card->rca << 16, 0) == 0) {
+            if (out_got_r1) {
+                *out_got_r1 = 1;
+            }
             uint32_t r1 = openfw_mmio_rd32(SDIO_RESP0_ADDR);
             uint32_t state = SD_R1_STATE(r1);
             last_r1 = r1;
@@ -576,9 +582,12 @@ static int sdio_recover_state(sd_card_t *card, uint32_t budget_us)
     }
 }
 
-static int sdio_ensure_ready(sd_card_t *card)
+static int sdio_ensure_ready_ex(sd_card_t *card, int *out_got_r1)
 {
-    return card->need_status ? sdio_recover_state(card, SDIO_DAT_TIMEOUT_US) : 0;
+    if (out_got_r1) {
+        *out_got_r1 = 0;
+    }
+    return card->need_status ? sdio_recover_state(card, SDIO_DAT_TIMEOUT_US, out_got_r1) : 0;
 }
 
 static void sdio_mark_unknown(sd_card_t *card)
@@ -610,7 +619,7 @@ static int sdio_read_one_sector(sd_card_t *card, uint32_t lba, uint8_t *dst)
     }
 
     uint32_t st = 0u;
-    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, &st);
+    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, SDIO_INT_DATA_ERRS, &st);
     if (dto_rc != 0 || (st & SDIO_INT_DATA_ERRS)) {
         sdio_reset_fifo();
         card->need_status = (dto_rc != 0) ? SD_NS_ABORT : SD_NS_CHECK;
@@ -636,15 +645,16 @@ typedef struct {
 static sdio_idmac_desc_t g_idmac_desc[2] __attribute__((aligned(16)));
 #endif
 
-static void sdio_reset_dma_and_fifo(void)
+static int sdio_reset_dma_and_fifo(void)
 {
     openfw_mmio_set32(SDIO_CTRL_ADDR, 0x6u); /* FIFO_RESET | DMA_RESET */
     uint64_t t0 = us_timer_now();
     while (openfw_mmio_rd32(SDIO_CTRL_ADDR) & 0x6u) {
         if ((uint32_t)(us_timer_now() - t0) >= SDIO_CMD_TIMEOUT_US) {
-            break;
+            return -1;
         }
     }
+    return 0;
 }
 
 void sd_read_async_abort(sd_card_t *card)
@@ -652,17 +662,19 @@ void sd_read_async_abort(sd_card_t *card)
     if (!card || !card->async_active) {
         return;
     }
-    card->async_active = 0u;
-    card->need_status  = 1u;
+    int rst_err = 0;
     openfw_mmio_wr32(SDIO_IDMAC_BMOD_ADDR, 0u);
     openfw_mmio_clr32(SDIO_CTRL_ADDR, SDIO_CTRL_USE_IDMAC);
     (void)sdio_send_cmd(SD_CMD12_STOP, 0u, 1);
-    sdio_reset_dma_and_fifo();
+    if (sdio_reset_dma_and_fifo() != 0) {
+        rst_err = 1;
+    }
     openfw_mmio_wr32(SDIO_IDMAC_BMOD_ADDR, SDIO_IDMAC_BMOD_SWR);
     {
         uint64_t t0 = us_timer_now();
         while (openfw_mmio_rd32(SDIO_IDMAC_BMOD_ADDR) & SDIO_IDMAC_BMOD_SWR) {
             if ((uint32_t)(us_timer_now() - t0) >= SDIO_CMD_TIMEOUT_US) {
+                rst_err = 1;
                 break;
             }
         }
@@ -671,6 +683,13 @@ void sd_read_async_abort(sd_card_t *card)
     openfw_mmio_wr32(SDIO_RINTSTS_ADDR, 0xFFFFFFFFu);
     openfw_mmio_wr32(SDIO_IDSTS_ADDR,   0xFFFFFFFFu);
     OPENFW_DSB();
+    if (rst_err) {
+        card->initialized = 0u;
+        card->need_status = SD_NS_ABORT;
+    } else {
+        card->need_status = 1u;
+    }
+    card->async_active = 0u;
 }
 
 int sd_read_async_start(sd_card_t *card, uint32_t lba, uint32_t count, void *buf)
@@ -688,7 +707,7 @@ int sd_read_async_start(sd_card_t *card, uint32_t lba, uint32_t count, void *buf
     if (count < 2u || count > 16u || (((uintptr_t)buf & 3u) != 0u)) {
         return -2; /* Caller falls back to synchronous PIO */
     }
-    if (sdio_ensure_ready(card) != 0) {
+    if (sdio_ensure_ready_ex(card, 0) != 0) {
         return -1;
     }
     if (card->sector_count > 0u &&
@@ -698,6 +717,24 @@ int sd_read_async_start(sd_card_t *card, uint32_t lba, uint32_t count, void *buf
     if (card->sector_count > 3u &&
         ((uint64_t)lba + (uint64_t)count) > (uint64_t)(card->sector_count - 3u)) {
         return -2; /* Near end-of-disk: use single-block CMD17 */
+    }
+
+    if (sdio_reset_dma_and_fifo() != 0) {
+        openfw_mmio_clr32(SDIO_CTRL_ADDR, SDIO_CTRL_USE_IDMAC);
+        card->initialized = 0u;
+        return -1;
+    }
+    openfw_mmio_set32(SDIO_CTRL_ADDR, SDIO_CTRL_USE_IDMAC);
+    openfw_mmio_wr32(SDIO_IDMAC_BMOD_ADDR, SDIO_IDMAC_BMOD_SWR);
+    {
+        uint64_t t0 = us_timer_now();
+        while (openfw_mmio_rd32(SDIO_IDMAC_BMOD_ADDR) & SDIO_IDMAC_BMOD_SWR) {
+            if ((uint32_t)(us_timer_now() - t0) >= SDIO_CMD_TIMEOUT_US) {
+                openfw_mmio_clr32(SDIO_CTRL_ADDR, SDIO_CTRL_USE_IDMAC);
+                card->initialized = 0u;
+                return -1;
+            }
+        }
     }
 
     uint32_t total_bytes = count * 512u;
@@ -721,18 +758,6 @@ int sd_read_async_start(sd_card_t *card, uint32_t lba, uint32_t count, void *buf
     }
     OPENFW_DSB();
 
-    sdio_reset_dma_and_fifo();
-    openfw_mmio_set32(SDIO_CTRL_ADDR, SDIO_CTRL_USE_IDMAC);
-    openfw_mmio_wr32(SDIO_IDMAC_BMOD_ADDR, SDIO_IDMAC_BMOD_SWR);
-    {
-        uint64_t t0 = us_timer_now();
-        while (openfw_mmio_rd32(SDIO_IDMAC_BMOD_ADDR) & SDIO_IDMAC_BMOD_SWR) {
-            if ((uint32_t)(us_timer_now() - t0) >= SDIO_CMD_TIMEOUT_US) {
-                openfw_mmio_clr32(SDIO_CTRL_ADDR, SDIO_CTRL_USE_IDMAC);
-                return -1;
-            }
-        }
-    }
     openfw_mmio_wr32(SDIO_IDSTS_ADDR,      0xFFFFFFFFu);
     openfw_mmio_wr32(SDIO_IDINTEN_ADDR,    SDIO_IDSTS_RI | SDIO_IDSTS_TI);
     openfw_mmio_wr32(SDIO_DBADDR_ADDR,     (uint32_t)(uintptr_t)&g_idmac_desc[0]);
@@ -814,10 +839,13 @@ int sd_read_async_wait(sd_card_t *card)
 
 int sd_flush(sd_card_t *card)
 {
-    if (card && card->async_active) {
+    if (!card) {
+        return -1;
+    }
+    if (card->async_active) {
         sd_read_async_abort(card);
     }
-    return 0;
+    return card->initialized ? 0 : -1;
 }
 
 static int sdio_read_multi(sd_card_t *card, uint32_t lba, uint32_t count, uint8_t *dst)
@@ -842,7 +870,7 @@ static int sdio_read_multi(sd_card_t *card, uint32_t lba, uint32_t count, uint8_
     }
 
     uint32_t st = 0u;
-    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, &st);
+    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, SDIO_INT_DATA_ERRS, &st);
     int stop_rc = sdio_send_cmd(SD_CMD12_STOP, 0u, 1);
     sdio_reset_fifo();
     /* CMD12 is R1b and its response can be lost while the card streams: the state is checked (CMD13, cheap) before
@@ -879,7 +907,7 @@ static int sdio_write_one_sector(sd_card_t *card, uint32_t lba, const uint8_t *s
     }
 
     uint32_t st = 0u;
-    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, &st);
+    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, SDIO_INT_WR_DATA_ERRS, &st);
     if (dto_rc != 0 || (st & SDIO_INT_WR_DATA_ERRS)) {
         sdio_log_err("SDW_1_DTO", lba, dto_rc != 0 ? (st | 0x80000000u) : st);
         sdio_reset_fifo();
@@ -920,7 +948,7 @@ static int sdio_write_multi(sd_card_t *card, uint32_t lba, uint32_t count, const
     }
 
     uint32_t st = 0u;
-    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, &st);
+    int dto_rc = sdio_wait_dto(us_timer_now(), SDIO_DAT_TIMEOUT_US, SDIO_INT_WR_DATA_ERRS, &st);
     int stop_rc = sdio_send_cmd(SD_CMD12_STOP, 0u, 1);
     if (dto_rc != 0 || stop_rc != 0 || (st & SDIO_INT_WR_DATA_ERRS)) {
         sdio_log_err("SDW_MDTO", st, ((uint32_t)(dto_rc != 0) << 16) | (uint32_t)(stop_rc != 0));
@@ -1018,7 +1046,7 @@ static int sdio_write_one_retry(sd_card_t *card, uint32_t lba, const uint8_t *sr
             sdio_bench_wr(BENCH_MEAS_SDW_RETRY);
             sdio_log_err("SDW_RETRY", lba, n);
         }
-        if (card->need_status && sdio_recover_state(card, budget) != 0) {
+        if (card->need_status && sdio_recover_state(card, budget, 0) != 0) {
             sdio_budget_fail(b, t_att);
             continue;
         }
@@ -1064,11 +1092,17 @@ int sd_read_blocks(sd_card_t *card, uint32_t lba, uint32_t count, void *buf)
             chunk = (max_multi > SDIO_MAX_MULTI_BLKS) ? SDIO_MAX_MULTI_BLKS : max_multi;
         }
         int rc = -1;
+        int saw_card = 0;
         for (uint32_t t = 0u; t < SDIO_RD_TRIES && rc != 0; t++) {
             if (t > 0u) {
                 sdio_mark_unknown(card);
             }
-            if (sdio_ensure_ready(card) != 0) {
+            int got_r1 = 0;
+            int rdy_rc = sdio_ensure_ready_ex(card, &got_r1);
+            if (got_r1 || (card->need_status == 0u && t > 0u)) {
+                saw_card = 1;
+            }
+            if (rdy_rc != 0) {
                 continue;
             }
             rc = (chunk >= 2u) ? sdio_read_multi(card, cur_lba, chunk, dst + (done * 512u))
@@ -1078,6 +1112,9 @@ int sd_read_blocks(sd_card_t *card, uint32_t lba, uint32_t count, void *buf)
             }
         }
         if (rc != 0) {
+            if (!saw_card) {
+                card->initialized = 0;
+            }
             return -1;
         }
         done += chunk;
@@ -1118,7 +1155,7 @@ int sd_write_blocks(sd_card_t *card, uint32_t lba, uint32_t count, const void *b
             uint32_t chunk = (max_multi > SDIO_MAX_MULTI_BLKS) ? SDIO_MAX_MULTI_BLKS : max_multi;
             int fallback = 0;
             uint64_t t_rec = us_timer_now();
-            if (card->need_status && sdio_recover_state(card, SDIO_WR_SOFT_BUDGET_US) != 0) {
+            if (card->need_status && sdio_recover_state(card, SDIO_WR_SOFT_BUDGET_US, 0) != 0) {
                 /* The state recovery before the CMD25 failed, the CMD25 never ran: not a multi-block problem. This
                  * chunk goes sector by sector (each with its own recovery and retries); the latch stays off. */
                 sdio_budget_fail(&budget, t_rec);

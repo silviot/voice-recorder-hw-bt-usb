@@ -301,9 +301,14 @@ static int save_log(const hsprobe_ctx_t *ctx)
     return HSP_RC_SAVED;
 }
 
+__attribute__((weak)) int recorder_is_active(void)
+{
+    return recorder_is_saving();
+}
+
 int hsprobe_run(const hsprobe_ctx_t *ctx)
 {
-    if (!ctx || keys_read_rec_switch() || recorder_is_saving() || audio_dac_is_busy()) {
+    if (!ctx || keys_read_rec_switch() || recorder_is_active() || recorder_is_saving() || audio_dac_is_busy()) {
         return HSP_RC_BUSY;
     }
 

@@ -654,6 +654,10 @@ static int dev_rec_start(void *user, const char *opt_name, char *out_name, uint3
         return -1;
     }
     out_name[0] = '\0';
+    if (openfw_is_fg_rec_active() ||
+        (keys_read_rec_switch() && !recorder_is_active()) || openfw_rec_lowbatt_check()) {
+        return -1;
+    }
     int was_saving = recorder_is_saving();
     if (recorder_start(s_vol, s_sd) != 0) {
         return -1;
@@ -677,7 +681,7 @@ static int dev_rec_start(void *user, const char *opt_name, char *out_name, uint3
 static int dev_rec_stop(void *user)
 {
     (void)user;
-    if (keys_read_rec_switch()) {
+    if (keys_read_rec_switch() || openfw_is_fg_rec_active()) {
         return -1;
     }
     return recorder_stop();
@@ -1122,7 +1126,7 @@ static void hard_path_rec(uint32_t reason, uint32_t b)
         (void)bt_rom_real_silence();                     /* RWBTEN off + soft reset without the ROM */
     }
     recorder_poll();
-    if (recorder_is_saving()) {
+    if (recorder_is_active()) {
         (void)recorder_stop();                           /* finalise the recording (static buffers only) */
     }
     openfw_rtos_fatal(BT_FAULT_RECORD_CODE, reason, b);  /* AON fault record + reboot; BT off next boot */
@@ -1140,7 +1144,7 @@ void bt_xrec_plat_hard_path(uint32_t reason)
  * disarmed, and the hard path itself (fault record 0xB1 + reboot, BT off on the next boot) waits for the end of the
  * recording. Outside a recording nothing changes. */
 
-int bt_xrec_plat_rec_active(void) { return recorder_is_saving(); }
+int bt_xrec_plat_rec_active(void) { return recorder_is_active(); }
 
 void bt_xrec_plat_park(uint32_t reason)
 {
@@ -1178,7 +1182,7 @@ int bt_xrec_plat_park_poll(void)
         return 0;
     }
     recorder_poll();
-    if (recorder_is_saving()) {
+    if (recorder_is_active()) {
         return 1;
     }
     openfw_log_puts("BT parked: recording ended, deferred hard path\n");
@@ -1249,7 +1253,7 @@ static int assert_check(void)
         }
         openfw_log_puts("BT assert in a BT task, line ");
         openfw_log_u32(s_assert_line);
-        if (recorder_is_saving()) {
+        if (recorder_is_active()) {
             openfw_log_puts(": recording, BT parked\n");
             bt_xrec_plat_park(BT_XREC_FAULT_ASSERT);
             return 1;
@@ -1282,7 +1286,7 @@ uint32_t bt_xrec_plat_poll(void)
     }
     uint32_t now = millis();
     session_entropy_poll(now);
-    if (recorder_is_saving() || bt_hp_streaming() || audio_dac_is_busy()) {
+    if (recorder_is_active() || bt_hp_streaming() || audio_dac_is_busy()) {
         /* F6: no second card writer while recording or streaming audio. The request stays set (the store stays dirty in
          * RAM) and the bond file is written once playback pauses/stops or at session end. */
     } else if (s_store_flush_req) {
@@ -1387,7 +1391,7 @@ void bt_xrec_plat_session_end(void)
 void bt_xrec_plat_reboot(uint8_t mode)
 {
     recorder_poll();
-    if (recorder_is_saving()) {
+    if (recorder_is_active()) {
         (void)recorder_stop();       /* finalise any active recording before reboot / OTA / DFU */
     }
     if (mode == 2u) {

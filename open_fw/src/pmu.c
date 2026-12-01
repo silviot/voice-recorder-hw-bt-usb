@@ -235,7 +235,7 @@ screen_idle_t screen_idle_level(uint32_t now_ms, uint32_t last_activity_ms,
 /* Universal SL6801 PMU cold rail reset (SL6801_HW76_HARDWARE.md §5.2):
  * Drops and re-sequences all SoC rails cleanly (resets PLLs, CRU, USB PHY, XIP)
  * while preserving sticky PMU flags (PMU[0x23], PMU[0x00]). */
-OPENFW_FASTFUNC __attribute__((noinline, noreturn))
+__attribute__((noinline, noreturn))
 static void pmu_cold_reset(void)
 {
 #ifndef OPENFW_HOST_MMIO

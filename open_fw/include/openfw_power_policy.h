@@ -148,4 +148,72 @@ static inline int openfw_bt_bg_timer_due(uint32_t retry_at_ms, uint32_t now_ms)
     return (retry_at_ms != 0u && (int32_t)(now_ms - retry_at_ms) >= 0) ? 1 : 0;
 }
 
+/* Recording low-battery cutoff (< 3450 mV, 100 mV hysteresis -> 3550 mV recovery, AGENTS.md).
+ * Unlike bt_lowbatt.h (which clears on VBUS and debounces 3 samples), recording refuses/stops
+ * immediately below 3450 mV and stays latched across the hysteresis band even with VBUS present. */
+#define OPENFW_REC_LOWBATT_MV       3450u
+#define OPENFW_REC_LOWBATT_CLEAR_MV 3550u
+
+typedef struct {
+    uint8_t latched;
+} openfw_rec_lowbatt_t;
+
+static inline int openfw_rec_lowbatt_step(openfw_rec_lowbatt_t *g, uint32_t mv)
+{
+    if (mv < OPENFW_REC_LOWBATT_MV) {
+        g->latched = 1u;
+    } else if (mv >= OPENFW_REC_LOWBATT_CLEAR_MV) {
+        g->latched = 0u;
+    }
+    return g->latched ? 1 : 0;
+}
+
+/* Any un-adopted active recording (fg_rec_active == 0 && rec_is_active != 0) must
+ * stop when low-battery is latched, regardless of slide-switch state. */
+static inline int openfw_rec_should_stop_unadopted_bg(int fg_rec_active,
+                                                      int rec_is_active,
+                                                      int lowbatt_latched)
+{
+    return (!fg_rec_active && rec_is_active && lowbatt_latched) ? 1 : 0;
+}
+
+/* Foreground REC-switch ON refusal (!sd_mounted || lowbatt_latched || probe_blocked)
+ * must also stop any active background recording cleanly before returning. */
+static inline int openfw_rec_sw_on_refusal_must_stop_bg(int sd_mounted,
+                                                        int lowbatt_latched,
+                                                        int probe_blocked,
+                                                        int rec_is_active)
+{
+    if (!rec_is_active) {
+        return 0;
+    }
+    return (!sd_mounted || lowbatt_latched || probe_blocked) ? 1 : 0;
+}
+
+/* Only fast-apply a single CWX transcript badge in-memory when no prior RECSTOP
+ * reload already synced disk state, fs_seq advanced by exactly 1 (no extra DEL),
+ * and the Delete confirmation dialog is not open. */
+static inline int openfw_bt_bg_can_fast_apply_cwx(int recstop_reloaded,
+                                                  uint32_t cwx_delta,
+                                                  uint32_t fs_delta,
+                                                  int delete_open)
+{
+    return (!recstop_reloaded && cwx_delta == 1u && fs_delta == 1u && !delete_open) ? 1 : 0;
+}
+
+#define OPENFW_BT_FS_NONE   0
+#define OPENFW_BT_FS_RELOAD 1
+#define OPENFW_BT_FS_DEFER  2
+
+static inline int openfw_bt_bg_fs_action(uint32_t fs_seq,
+                                         uint32_t seen_fs_seq,
+                                         int rec_active,
+                                         int delete_open)
+{
+    if (fs_seq == seen_fs_seq || rec_active) {
+        return OPENFW_BT_FS_NONE;
+    }
+    return delete_open ? OPENFW_BT_FS_DEFER : OPENFW_BT_FS_RELOAD;
+}
+
 #endif /* OPENFW_POWER_POLICY_H */

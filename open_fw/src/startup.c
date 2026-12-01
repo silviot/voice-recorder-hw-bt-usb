@@ -346,6 +346,15 @@ static uint8_t xip_enable_best(uint32_t pll_hz)
     return OPENFW_XIP_MODE_1WIRE_24M;
 }
 
+__attribute__((noinline)) static void ui_fast_static_init(void)
+{
+    extern uint32_t _siui_fast, _sui_fast, _eui_fast;
+    const volatile uint32_t *src = &_siui_fast;
+    for (volatile uint32_t *dst = &_sui_fast; dst < &_eui_fast; dst++, src++) {
+        *dst = *src;
+    }
+}
+
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
 /* Bluedroid/port/libc static data lives in the RTOS region (sl6801_firm.ld .bt_data/.bt_bss). Runs from XIP,
  * after xip_enable_best() and the .data copy in reset_c_entry(). */
@@ -398,6 +407,7 @@ void reset_c_entry(void)
     for (volatile uint32_t *dst = &_sbss_hi; dst < &_ebss_hi; dst++) {
         *dst = 0u;
     }
+    ui_fast_static_init();
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     bt_static_init(); /* XIP code (XIP is mapped above); keeps .ram_boot small */
 #endif
@@ -552,7 +562,7 @@ static void aeabi_uldivmod_c(uint64_t num, uint64_t den, aeabi_uldiv_t *out)
     out->q = udivmod64(num, den, &out->r);
 }
 
-__attribute__((used))
+OPENFW_UI_FASTFUNC __attribute__((used))
 static void aeabi_ldivmod_c(int64_t num, int64_t den, aeabi_uldiv_t *out)
 {
     int neg_q = (num < 0) ^ (den < 0);
@@ -583,7 +593,7 @@ void __aeabi_uldivmod(void)
     );
 }
 
-__attribute__((naked))
+OPENFW_UI_FASTFUNC __attribute__((naked))
 void __aeabi_ldivmod(void)
 {
     __asm__ volatile (

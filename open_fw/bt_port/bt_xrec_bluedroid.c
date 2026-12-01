@@ -162,6 +162,9 @@ static struct {
     uint32_t sync_seq, cwx_seq, fs_seq, poke_acl_t0;
     char     last_cwx_name[32];
     bda_slot_t last_peer;
+    uint8_t  remote_rec_active;
+    int      (*dev_rec_start)(void *user, const char *opt_name, char *out_name, uint32_t out_max);
+    int      (*dev_rec_stop)(void *user);
     bt_xrec_debug_t d;          /* counters only (the rest is filled by bt_xrec_get_debug) */
 } s;
 
@@ -926,6 +929,35 @@ static void xo_fs_change(void *user)
 {
     (void)user;
     s.fs_seq++;
+}
+
+static int xo_rec_start(void *user, const char *opt_name, char *out_name, uint32_t out_max)
+{
+    uint8_t plat_was = (bt_xrec_plat_rec_active() != 0) ? 1u : 0u;
+    int rc = s.dev_rec_start(user, opt_name, out_name, out_max);
+    if (rc == 0) {
+        if (!plat_was) {
+            bt_xrec_clear_sync_done();
+        }
+        s.remote_rec_active = 1u;
+    }
+    return rc;
+}
+
+static int xo_rec_stop(void *user)
+{
+    uint8_t plat_was = (bt_xrec_plat_rec_active() != 0) ? 1u : 0u;
+    uint8_t was_rec  = (plat_was || s.remote_rec_active != 0u) ? 1u : 0u;
+    int rc = s.dev_rec_stop(user);
+    uint8_t plat_now = (bt_xrec_plat_rec_active() != 0) ? 1u : 0u;
+    if (rc == 0 || (plat_was && !plat_now)) {
+        s.remote_rec_active = 0u;
+    }
+    uint8_t now_rec = (plat_now || s.remote_rec_active != 0u) ? 1u : 0u;
+    if (was_rec && !now_rec) {
+        bt_xrec_clear_sync_done();
+    }
+    return rc;
 }
 
 /* ---- pairing policy ---- */
@@ -1958,6 +1990,14 @@ int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
     s.name[10] = '\0';
 
     xrec_ops_t ops = *bt_xrec_plat_device_ops();
+    s.dev_rec_start = ops.rec_start;
+    s.dev_rec_stop  = ops.rec_stop;
+    if (s.dev_rec_start != NULL) {
+        ops.rec_start = xo_rec_start;
+    }
+    if (s.dev_rec_stop != NULL) {
+        ops.rec_stop = xo_rec_stop;
+    }
     ops.send = xo_send;
     ops.tx_free = xo_tx_free;
     ops.get_entropy = xo_entropy;
@@ -2472,9 +2512,10 @@ void bt_xrec_set_bench_xrec_pin(const char *pin6)
 
 void bt_xrec_clear_sync_done(void)
 {
-    s.sync_seen    = 0u;
-    s.sync_pending = 0u;
-    s.sync_eta_sec = 0u;
+    s.sync_seen         = 0u;
+    s.sync_pending      = 0u;
+    s.sync_eta_sec      = 0u;
+    s.remote_rec_active = 0u;
 }
 
 void bt_xrec_get_sync_info(bt_xrec_sync_info_t *out)

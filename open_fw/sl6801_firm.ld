@@ -46,8 +46,6 @@ SECTIONS
     /* Execute-in-Place code & read-only data mapped at 0x00C0F430 (flash 0x00F430) */
     .text 0x00C0F430 : {
         *(EXCLUDE_FILE(
-            *lcd_st7735s.o
-            *ui_port.o
             *ui_spectrogram.o
             *lv_draw_sw_fill.o
             *lv_draw_sw_letter.o
@@ -56,10 +54,7 @@ SECTIONS
             *lv_draw_sw_border.o
             *lv_draw_sw_mask_rect.o
             *lv_font_fmt_txt.o
-            *lv_style.o
-            *lv_tlsf.o
             *lv_tick.o
-            *lv_timer.o
             *libbt_port.a:hp_sink.o
             *libbt_port.a:hp_tx.o
             *libbt_port.a:hp_sbc.o
@@ -71,18 +66,17 @@ SECTIONS
             *libbluedroid.a:sbc_encoder.o
             *libbluedroid.a:sbc_packing.o
         ) .text .text.*)
-        *(.rodata .rodata.*)
+        *(EXCLUDE_FILE(*ui_spectrogram.o) .rodata .rodata.*)
         . = ALIGN(4);
         KEEP(*(.bt_link_roots))   /* BT=1 only: roots Bluedroid entry points against --gc-sections */
         . = ALIGN(4);
     } > XIP
 
-    .data : ALIGN(4) {
+    .data : ALIGN(128) {
         _sdata = .;
-        /* Hot LCD/LVGL/UI code copied once at boot into zero-wait-state 96 MHz SRAM */
+        KEEP(*(.data.cpu1_isr_vector))
+        /* Hot LCD/LVGL/UI code & hot LUTs copied once at boot into zero-wait-state 96 MHz SRAM */
         *(.fast_ramtext .fast_ramtext.*)
-        *lcd_st7735s.o(.text .text.*)
-        *ui_port.o(.text .text.*)
         *ui_spectrogram.o(.text .text.*)
         *lv_draw_sw_fill.o(.text .text.*)
         *lv_draw_sw_letter.o(.text .text.*)
@@ -91,10 +85,10 @@ SECTIONS
         *lv_draw_sw_border.o(.text .text.*)
         *lv_draw_sw_mask_rect.o(.text .text.*)
         *lv_font_fmt_txt.o(.text .text.*)
-        *lv_style.o(.text .text.*)
-        *lv_tlsf.o(.text .text.*)
         *lv_tick.o(.text .text.*)
-        *lv_timer.o(.text .text.*)
+        . = ALIGN(4);
+        *(.fast_rodata .fast_rodata.*)
+        *ui_spectrogram.o(.rodata .rodata.*)
         . = ALIGN(4);
         /* BT=1: Bluedroid/port/libc initialised data goes to .bt_data instead (main SRAM is nearly full) */
         *(EXCLUDE_FILE(*libbluedroid.a:* *libbt_port.a:* *libc.a:* *libclang_rt_min.a:*) .data .data.*)
@@ -188,6 +182,17 @@ SECTIONS
 
     _sibt_fast = LOADADDR(.bt_fast);
 
+    /* Hot CPU1 LVGL draw/label/font/refresh/anim and live UI sync code placed in zero-wait SRAM
+     * (RTOS_HEAP_LO) so CPU1 never stalls on SPI NOR XIP fetches. Copied at boot by ui_fast_static_init(). */
+    .ui_fast : ALIGN(8) {
+        _sui_fast = .;
+        *(.ui_fast.text .ui_fast.text.*)
+        . = ALIGN(8);
+        _eui_fast = .;
+    } > RTOS_HEAP_LO AT > XIP
+
+    _siui_fast = LOADADDR(.ui_fast);
+
     /* Diagnostic BENCH=1 / HCI_PROBE=1 static buffers (empty in release BT=1 / BT=0): keep .bss and .bss_hi
      * within their bounds while leaving ~47 KiB in RTOS_HEAP_LO and preserving the >32 KiB RTOS_HEAP floor. */
     .bt_lo_bss (NOLOAD) : ALIGN(8) {
@@ -205,7 +210,7 @@ SECTIONS
     } > RTOS_HEAP_LO
 
     ASSERT(_srtos_heap_lo >= 0x00805C00 && _ertos_heap_lo <= 0x0081A380, "RTOS_HEAP_LO outside the validated range")
-    ASSERT(_srtos_heap_lo >= _ebt_lo_bss && _sbt_lo_bss >= _ebt_fast, "RTOS_HEAP_LO static sections overlap")
+    ASSERT(_srtos_heap_lo >= _ebt_lo_bss && _sbt_lo_bss >= _eui_fast && _sui_fast >= _ebt_fast, "RTOS_HEAP_LO static sections overlap")
 
     .rtos_heap (NOLOAD) : ALIGN(8) {
         _srtos_heap0 = .;

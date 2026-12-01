@@ -12,6 +12,7 @@
 #include "openfw.h"
 #include "openfw_exp.h"
 #include "openfw_usb_msc.h"
+#include "openfw_mode_scratch.h"
 
 typedef enum {
     EP0_IDLE = 0,
@@ -794,6 +795,10 @@ int usb_msc_start(blkdev_t *dev)
     }
 
     usb_msc_init_state(&g_msc, dev);
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    g_msc.sec_buf = g_openfw_mode_scratch.msc.sec_buf;
+    openfw_mode_scratch_zero(g_msc.sec_buf, sizeof(g_openfw_mode_scratch.msc.sec_buf));
+#endif
     usb_msc_set_vendor_cb(&g_msc, musb_vendor_scsi_cb, 0);
     g_rx_pkts       = 0u;
     g_tx_pkts       = 0u;

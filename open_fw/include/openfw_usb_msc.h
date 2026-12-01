@@ -74,7 +74,11 @@ typedef struct {
     uint16_t            inline_pos;
     uint16_t            inline_len;
     uint8_t             inline_buf[64];
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    uint8_t            *sec_buf;
+#else
     uint8_t             sec_buf[USB_MSC_BUF_BYTES] __attribute__((aligned(4)));
+#endif
 } usb_msc_state_t;
 
 void     usb_msc_init_state(usb_msc_state_t *st, blkdev_t *dev);

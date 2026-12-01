@@ -121,14 +121,121 @@ static char ascii_lower(char c)
     return c;
 }
 
+static uint32_t utf8_next(const char *s, uint32_t rem, uint32_t *adv)
+{
+    uint8_t b0 = (uint8_t)s[0];
+    if (b0 < 0x80u) {
+        *adv = 1u;
+        return (uint32_t)b0;
+    }
+    if ((b0 & 0xE0u) == 0xC0u) {
+        if (rem >= 2u) {
+            uint8_t b1 = (uint8_t)s[1];
+            if ((b1 & 0xC0u) == 0x80u) {
+                uint32_t cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(b1 & 0x3Fu);
+                if (cp >= 0x80u) {
+                    *adv = 2u;
+                    return cp;
+                }
+            }
+        }
+        *adv = 1u;
+        return 0x80000000u | (uint32_t)b0;
+    }
+    if ((b0 & 0xF0u) == 0xE0u) {
+        if (rem >= 3u) {
+            uint8_t b1 = (uint8_t)s[1];
+            uint8_t b2 = (uint8_t)s[2];
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                uint32_t cp = ((uint32_t)(b0 & 0x0Fu) << 12) |
+                              ((uint32_t)(b1 & 0x3Fu) << 6) |
+                              (uint32_t)(b2 & 0x3Fu);
+                if (cp >= 0x800u && (cp < 0xD800u || cp > 0xDFFFu)) {
+                    *adv = 3u;
+                    return cp;
+                }
+            }
+        }
+        *adv = 1u;
+        return 0x80000000u | (uint32_t)b0;
+    }
+    *adv = 1u;
+    return 0x80000000u | (uint32_t)b0;
+}
+
 static int str_eq_ci_n(const char *a, const char *b, uint32_t b_len)
 {
-    for (uint32_t i = 0u; i < b_len; i++) {
-        if (a[i] == '\0' || ascii_lower(a[i]) != ascii_lower(b[i])) {
+    if (!a || !b) {
+        return 0;
+    }
+    uint32_t a_len = 0u;
+    while (a[a_len] != '\0') {
+        a_len++;
+    }
+    uint32_t ia = 0u;
+    uint32_t ib = 0u;
+    while (ia < a_len && ib < b_len) {
+        uint32_t adv_a = 0u;
+        uint32_t adv_b = 0u;
+        uint32_t ca = utf8_next(a + ia, a_len - ia, &adv_a);
+        uint32_t cb = utf8_next(b + ib, b_len - ib, &adv_b);
+        if (ca >= 0x80000000u || cb >= 0x80000000u) {
             return 0;
         }
+        if (ca < 0x80u) {
+            ca = (uint32_t)(uint8_t)ascii_lower((char)ca);
+        }
+        if (cb < 0x80u) {
+            cb = (uint32_t)(uint8_t)ascii_lower((char)cb);
+        }
+        if (ca != cb) {
+            return 0;
+        }
+        ia += adv_a;
+        ib += adv_b;
     }
-    return a[b_len] == '\0';
+    return (ia == a_len && ib == b_len) ? 1 : 0;
+}
+
+static int name_eq_ci(const char *a, const char *b) __attribute__((unused));
+static int name_eq_ci(const char *a, const char *b)
+{
+    if (!a || !b) {
+        return 0;
+    }
+    uint32_t b_len = 0u;
+    while (b[b_len] != '\0') {
+        b_len++;
+    }
+    return str_eq_ci_n(a, b, b_len);
+}
+
+static uint32_t utf8_len_checked(const char *s, uint32_t max_len)
+{
+    if (!s) {
+        return 0u;
+    }
+    uint32_t n = 0u;
+    while (s[n] != '\0') {
+        if (n >= max_len) {
+            return 0u;
+        }
+        n++;
+    }
+    if (n == 0u || (n == 1u && s[0] == '.') || (n == 2u && s[0] == '.' && s[1] == '.')) {
+        return 0u;
+    }
+    for (uint32_t i = 0u; i < n; ) {
+        uint32_t adv = 0u;
+        uint32_t cp = utf8_next(s + i, n - i, &adv);
+        if (cp >= 0x80000000u || cp < 0x20u || cp == 0x7Fu ||
+            cp == '/' || cp == '\\' || cp == ':' || cp == '*' ||
+            cp == '?' || cp == '"' || cp == '<' || cp == '>' || cp == '|') {
+            return 0u;
+        }
+        i += adv;
+    }
+    return n;
 }
 
 static uint32_t ascii_len_checked(const char *s, uint32_t max_len)
@@ -412,6 +519,7 @@ typedef struct {
     uint32_t lba;
     uint8_t  slot;
     uint8_t  sec_cnt;
+    uint8_t  name_lossy;
 } exfat_dir_loc_t;
 
 typedef int (*exfat_dir_loc_cb_t)(const exfat_entry_t *entry, const exfat_dir_loc_t *loc, void *user);
@@ -436,6 +544,9 @@ static int dir_walk(const exfat_vol_t *vol, uint32_t dir_cluster, uint8_t no_fat
     uint8_t have_stream  = 0u;
     uint8_t name_len     = 0u;
     uint8_t name_pos     = 0u;
+    uint8_t name_bytes   = 0u;
+    uint8_t name_stop    = 0u;
+    uint8_t name_lossy   = 0u;
     exfat_dir_loc_t prim_loc;
     mem_zero(&prim_loc, sizeof(prim_loc));
     mem_zero(&cur_ent, sizeof(cur_ent));
@@ -524,15 +635,21 @@ static int dir_walk(const exfat_vol_t *vol, uint32_t dir_cluster, uint8_t no_fat
                     have_stream = 0u;
                     name_len = 0u;
                     name_pos = 0u;
-                    prim_loc.cls     = cls;
-                    prim_loc.s       = s;
-                    prim_loc.lba     = lba;
-                    prim_loc.slot    = (uint8_t)idx;
-                    prim_loc.sec_cnt = d[1];
+                    name_bytes = 0u;
+                    name_stop = 0u;
+                    name_lossy = 0u;
+                    prim_loc.cls        = cls;
+                    prim_loc.s          = s;
+                    prim_loc.lba        = lba;
+                    prim_loc.slot       = (uint8_t)idx;
+                    prim_loc.sec_cnt    = d[1];
+                    prim_loc.name_lossy = 0u;
                     cur_ent.created_timestamp  = le32(d + 8u);
                     cur_ent.modified_timestamp = le32(d + 12u);
                     cur_ent.file_attr      = le16(d + 4u);
                     cur_ent.is_dir         = (uint8_t)((cur_ent.file_attr & EXFAT_ATTR_DIR) != 0u);
+                    cur_ent.name_lossy     = 0u;
+                    cur_ent.reserved_flags = 0u;
                     cur_ent.size           = 0u;
                     cur_ent.valid_data_len = 0u;
                     cur_ent.name[0]        = '\0';
@@ -555,19 +672,52 @@ static int dir_walk(const exfat_vol_t *vol, uint32_t dir_cluster, uint8_t no_fat
                 } else if (etype == 0xC1u) {
                     for (uint32_t k = 0u; k < 15u && name_pos < name_len; k++) {
                         uint16_t ch = le16(d + 2u + k * 2u);
-                        if (name_pos < (EXFAT_MAX_NAME - 1u)) {
-                            cur_ent.name[name_pos] = (ch > 0u && ch < 0x80u) ? (char)ch : '_';
-                        }
                         name_pos++;
+                        if (name_stop) {
+                            continue;
+                        }
+                        if (ch == 0u) {
+                            name_stop  = 1u;
+                            name_lossy = 1u;
+                            continue;
+                        }
+                        uint8_t u8[3];
+                        uint8_t u8_len;
+                        if (ch < 0x80u) {
+                            u8[0]  = (uint8_t)ch;
+                            u8_len = 1u;
+                        } else if (ch < 0x800u) {
+                            u8[0]  = (uint8_t)(0xC0u | (ch >> 6));
+                            u8[1]  = (uint8_t)(0x80u | (ch & 0x3Fu));
+                            u8_len = 2u;
+                        } else if (ch >= 0xD800u && ch <= 0xDFFFu) {
+                            u8[0]  = (uint8_t)'_';
+                            u8_len = 1u;
+                            name_lossy = 1u;
+                        } else {
+                            u8[0]  = (uint8_t)(0xE0u | (ch >> 12));
+                            u8[1]  = (uint8_t)(0x80u | ((ch >> 6) & 0x3Fu));
+                            u8[2]  = (uint8_t)(0x80u | (ch & 0x3Fu));
+                            u8_len = 3u;
+                        }
+                        if ((uint32_t)name_bytes + (uint32_t)u8_len >= EXFAT_MAX_NAME) {
+                            name_stop  = 1u;
+                            name_lossy = 1u;
+                            continue;
+                        }
+                        for (uint8_t b = 0u; b < u8_len; b++) {
+                            cur_ent.name[name_bytes++] = (char)u8[b];
+                        }
                     }
-                    uint32_t nul_pos = (name_pos < EXFAT_MAX_NAME) ? name_pos : (EXFAT_MAX_NAME - 1u);
-                    cur_ent.name[nul_pos] = '\0';
+                    cur_ent.name[name_bytes] = '\0';
                 }
 
                 if (sec_seen >= sec_expected) {
                     in_set = 0u;
                     if (have_stream && cur_ent.name[0] != '\0') {
                         int stop;
+                        prim_loc.name_lossy = name_lossy;
+                        cur_ent.name_lossy  = name_lossy;
                         if (pos_cb) {
                             exfat_dir_pos_t next;
                             next.cls     = cls;
@@ -696,6 +846,9 @@ typedef struct {
 static int find_entry_loc_cb(const exfat_entry_t *entry, const exfat_dir_loc_t *loc, void *user)
 {
     find_ctx_t *ctx = (find_ctx_t *)user;
+    if (loc && loc->name_lossy != 0u) {
+        return 0;
+    }
     if (str_eq_ci_n(entry->name, ctx->target, ctx->target_len)) {
         ctx->result = *entry;
         ctx->loc    = *loc;
@@ -1752,16 +1905,24 @@ static int writer_write_sectors(exfat_writer_t *w, const uint8_t *sec_data, uint
     uint32_t lba = cluster_to_lba(w->vol, w->cur_cluster) + w->sec_in_cluster;
     if (dev_write(w->vol, lba, count, sec_data) != 0) {
         if (allocated) {
-            /* Unlink and free freshly allocated unused cluster so FAT chain stays fsck-clean */
-            if (prev_cluster >= 2u) {
-                (void)fat_set_entry(w->vol, prev_cluster, 0xFFFFFFFFu);
+            /* Unlink and free freshly allocated unused cluster so FAT chain stays fsck-clean.
+             * Never clear new_c's allocation bitmap bit if unlinking FAT[prev_cluster] fails. */
+            int unlinked = (prev_cluster < 2u) ||
+                           (fat_set_entry(w->vol, prev_cluster, 0xFFFFFFFFu) == 0);
+            if (unlinked) {
+                if (prev_cluster < 2u) {
+                    w->first_cluster = 0u;
+                }
+                (void)fat_set_entry(w->vol, new_c, 0u);
+                (void)free_cluster_bit(w->vol, new_c);
+                w->cur_cluster    = prev_cluster;
+                w->sec_in_cluster = prev_sec;
             } else {
-                w->first_cluster = 0u;
+                /* prev_cluster still points to new_c (EOC); keep cur_cluster = new_c and
+                 * sec_in_cluster = 0 so any retry writes into new_c instead of skipping it. */
+                w->cur_cluster    = new_c;
+                w->sec_in_cluster = 0u;
             }
-            (void)fat_set_entry(w->vol, new_c, 0u);
-            (void)free_cluster_bit(w->vol, new_c);
-            w->cur_cluster    = prev_cluster;
-            w->sec_in_cluster = prev_sec;
         }
         return -1;
     }
@@ -1997,6 +2158,43 @@ int exfat_close_file(exfat_writer_t *w)
     return tail_err;
 }
 
+int exfat_abort_writer(exfat_writer_t *w)
+{
+    if (!w) {
+        return -1;
+    }
+    if (!w->active) {
+        return 0;
+    }
+    if (!w->vol || !w->vol->dev || !w->vol->dev->read_sectors || w->dir_slot >= 15u) {
+        return -1;
+    }
+    uint8_t sec[512];
+    if (w->vol->dev->read_sectors(w->vol->dev->ctx, w->dir_lba, 1u, sec) != 0) {
+        return -1;
+    }
+    const uint8_t *f = &sec[(uint32_t)w->dir_slot * 32u];
+    const uint8_t *s = &sec[((uint32_t)w->dir_slot + 1u) * 32u];
+    if (f[0] != 0x85u || s[0] != 0xC0u) {
+        return -1;
+    }
+    if (le32(s + 20u) != 0u || le64(s + 24u) != 0u || le64(s + 8u) != 0u) {
+        return 1; /* Already committed on disk: preserve w->active & file */
+    }
+    if (w->first_cluster >= 2u) {
+        if (free_file_clusters(w->vol, w->first_cluster, (uint64_t)w->vol->cluster_size, 0u) != 0) {
+            return -1;
+        }
+    }
+    w->first_cluster  = 0u;
+    w->cur_cluster    = 0u;
+    w->sec_in_cluster = 0u;
+    w->sec_buf_used   = 0u;
+    w->bytes_written  = 0u;
+    w->active         = 0u;
+    return 0;
+}
+
 int exfat_stat_fs(exfat_vol_t *vol, uint32_t *free_mb, uint32_t *total_mb)
 {
     if (!vol || !vol->dev || !vol->dev->read_sectors) {
@@ -2047,7 +2245,10 @@ int exfat_count_free_scan(const exfat_vol_t *vol, uint32_t *out_free)
     }
 
     uint32_t need_bytes = (vol->cluster_count + 7u) >> 3;
-    uint32_t limit      = (vol->bitmap_bytes < need_bytes) ? vol->bitmap_bytes : need_bytes;
+    if (vol->bitmap_bytes < need_bytes) {
+        return -1;
+    }
+    uint32_t limit      = need_bytes;
     uint32_t bmp_cls    = vol->bitmap_cluster;
     uint32_t cur_byte   = 0u;
     uint32_t free_cls   = 0u;
@@ -2100,6 +2301,9 @@ int exfat_count_free_scan(const exfat_vol_t *vol, uint32_t *out_free)
         }
     }
 
+    if (cur_byte < need_bytes) {
+        return -1;
+    }
     *out_free = free_cls;
     return 0;
 }
@@ -2125,7 +2329,7 @@ int exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filena
         !dir_path || !filename) {
         return -1;
     }
-    uint32_t name_len = ascii_len_checked(filename, EXFAT_MAX_NAME - 1u);
+    uint32_t name_len = utf8_len_checked(filename, EXFAT_MAX_NAME - 1u);
     if (name_len == 0u) {
         return -1;
     }
@@ -2143,6 +2347,19 @@ int exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filena
                           0, find_entry_loc_cb, &fc) != 0 ||
         !fc.found || fc.result.is_dir) {
         return -1;
+    }
+
+    if (fc.result.no_fat_chain && fc.result.size > 0u) {
+        uint32_t cls_shift = 9u + (uint32_t)vol->spc_shift;
+        uint64_t cls_mask  = (uint64_t)vol->cluster_size - 1ull;
+        uint64_t n_cls64   = (fc.result.size >> cls_shift) +
+                             ((fc.result.size & cls_mask) ? 1ull : 0ull);
+        if (fc.result.first_cluster < 2u ||
+            (fc.result.first_cluster - 2u) >= vol->cluster_count ||
+            n_cls64 == 0ull ||
+            n_cls64 > (uint64_t)(vol->cluster_count - (fc.result.first_cluster - 2u))) {
+            return -1;
+        }
     }
 
     /* Invalidate read cluster cache for this volume */
@@ -2271,8 +2488,14 @@ static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t
     uint32_t freed           = 0u;   /* bitmap bits this call cleared (F4 free-cluster cache) */
 
     if (no_fat_chain) {
-        uint64_t n_cls64 = (size + ((uint64_t)vol->cluster_size - 1u)) >> cls_shift;
-        uint32_t n_cls   = (n_cls64 > vol->cluster_count) ? vol->cluster_count : (uint32_t)n_cls64;
+        uint64_t cls_mask64 = (uint64_t)vol->cluster_size - 1ull;
+        uint64_t n_cls64    = (size >> cls_shift) + ((size & cls_mask64) ? 1ull : 0ull);
+        if (first_cluster < 2u || (first_cluster - 2u) >= vol->cluster_count ||
+            n_cls64 == 0ull ||
+            n_cls64 > (uint64_t)(vol->cluster_count - (first_cluster - 2u))) {
+            return -1;
+        }
+        uint32_t n_cls = (uint32_t)n_cls64;
         for (uint32_t i = 0u; i < n_cls; i++) {
             uint32_t cluster = first_cluster + i;
             if (cluster < 2u || (cluster - 2u) >= vol->cluster_count) {
@@ -2324,6 +2547,9 @@ static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t
         return rc;
     }
 
+    /* Pass 1: Clear Allocation Bitmap bits while keeping the FAT chain intact on disk.
+     * If any FAT read or bitmap flush fails mid-chain (even across FAT sector boundaries),
+     * a retry walks the complete unmodified FAT chain without leaking trailing clusters. */
     uint32_t cur   = first_cluster;
     uint32_t steps = 0u;
     while (cur >= 2u && (cur - 2u) < vol->cluster_count && steps < vol->cluster_count) {
@@ -2378,10 +2604,6 @@ static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t
             vol->alloc_hint = idx;
         }
 
-        /* Clear FAT entry (cached) */
-        put_le32(fat_c.buf + fat_in_sec, 0u);
-        fat_c.dirty = 1u;
-
         steps++;
         if (nxt >= 0xFFFFFFF8u || nxt < 2u || (nxt - 2u) >= vol->cluster_count) {
             break;
@@ -2393,6 +2615,35 @@ static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t
         rc = -1;
     }
     free_file_clusters_account(vol, rc, freed);
+    if (rc != 0) {
+        vol->fat_cache_valid = 0u;
+        return rc;
+    }
+
+    /* Pass 2: All bitmap bits are cleared and flushed; now zero the FAT chain. */
+    cur   = first_cluster;
+    steps = 0u;
+    while (cur >= 2u && (cur - 2u) < vol->cluster_count && steps < vol->cluster_count) {
+        uint32_t fat_sec_off = cur >> 7;
+        uint32_t fat_in_sec  = (cur & 127u) << 2;
+        if (fat_sec_off >= vol->fat_sectors) {
+            rc = -1;
+            break;
+        }
+        if (sec_wb_load(vol, &fat_c, vol->fat_lba + fat_sec_off) != 0) {
+            rc = -1;
+            break;
+        }
+        uint32_t nxt = le32(fat_c.buf + fat_in_sec);
+        put_le32(fat_c.buf + fat_in_sec, 0u);
+        fat_c.dirty = 1u;
+
+        steps++;
+        if (nxt >= 0xFFFFFFF8u || nxt < 2u || (nxt - 2u) >= vol->cluster_count) {
+            break;
+        }
+        cur = nxt;
+    }
     if (sec_wb_flush(vol, &fat_c) != 0) {
         rc = -1;
     }

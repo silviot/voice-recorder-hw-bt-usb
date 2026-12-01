@@ -7,9 +7,11 @@
 #include "sl6801_regs.h"
 #include "openfw.h"
 
-#define KEYS_QUEUE_SIZE       16u
-#define KEYS_QUEUE_MASK       (KEYS_QUEUE_SIZE - 1u)
-#define KEYS_DEBOUNCE_SAMPLES 8u
+#define KEYS_QUEUE_SIZE         16u
+#define KEYS_QUEUE_MASK         (KEYS_QUEUE_SIZE - 1u)
+#define KEYS_DEBOUNCE_SAMPLES   8u
+#define KEY_FLAG_RESYNC_IGNORE  0x01u
+#define KEY_FLAG_RESYNC_EVT     0x02u
 
 static key_event_t       g_key_q[KEYS_QUEUE_SIZE];
 static volatile uint32_t g_key_q_head        = 0u;
@@ -99,7 +101,9 @@ static void keys_handle_overflow(void)
         g_key_q_tail   = g_key_q_head;
         g_key_overflow = 0u;
         if (g_key_stable != KEY_NONE) {
-            g_key_resync_ignore = 1u;
+            g_key_resync_ignore |= (uint8_t)(KEY_FLAG_RESYNC_IGNORE | KEY_FLAG_RESYNC_EVT);
+        } else {
+            g_key_resync_ignore |= (uint8_t)KEY_FLAG_RESYNC_EVT;
         }
     }
     OPENFW_IRQ_RESTORE(pm);
@@ -216,11 +220,11 @@ void keys_scan_tick(uint32_t now_ms)
         keys_barrier();
         g_key_any_edge     = 1u;
 
-        if (g_key_resync_ignore) {
+        if (g_key_resync_ignore & KEY_FLAG_RESYNC_IGNORE) {
             /* The old key belongs to the previous input context. A direct
              * transition to another debounced key is a fresh press. */
             old = KEY_NONE;
-            g_key_resync_ignore = 0u;
+            g_key_resync_ignore &= (uint8_t)~KEY_FLAG_RESYNC_IGNORE;
         }
 
         if (old != KEY_NONE) {
@@ -277,7 +281,7 @@ static key_id_t keys_reset_queue(int ignore_held)
     g_key_q_tail        = g_key_q_head;
     g_key_overflow      = 0u;
     key_id_t held = g_key_stable;
-    g_key_resync_ignore = ignore_held && held != KEY_NONE;
+    g_key_resync_ignore = (ignore_held && held != KEY_NONE) ? (uint8_t)KEY_FLAG_RESYNC_IGNORE : 0u;
     OPENFW_IRQ_RESTORE(pm);
     return held;
 }
@@ -300,16 +304,42 @@ key_id_t keys_state(uint32_t *since_ms)
         g_key_q_tail   = g_key_q_head;
         g_key_overflow = 0u;
         if (g_key_stable != KEY_NONE) {
-            g_key_resync_ignore = 1u;
+            g_key_resync_ignore |= (uint8_t)(KEY_FLAG_RESYNC_IGNORE | KEY_FLAG_RESYNC_EVT);
+        } else {
+            g_key_resync_ignore |= (uint8_t)KEY_FLAG_RESYNC_EVT;
         }
     }
-    key_id_t st = g_key_resync_ignore ? KEY_NONE : g_key_stable;
+    key_id_t st = (g_key_resync_ignore & KEY_FLAG_RESYNC_IGNORE) ? KEY_NONE : g_key_stable;
     uint32_t sc = g_key_stable_since;
     OPENFW_IRQ_RESTORE(pm);
     if (since_ms) {
         *since_ms = sc;
     }
     return st;
+}
+
+int keys_take_resync(key_id_t *out_held)
+{
+    uint32_t pm;
+    OPENFW_IRQ_SAVE(pm);
+    if (g_key_overflow) {
+        g_key_q_tail   = g_key_q_head;
+        g_key_overflow = 0u;
+        if (g_key_stable != KEY_NONE) {
+            g_key_resync_ignore |= (uint8_t)(KEY_FLAG_RESYNC_IGNORE | KEY_FLAG_RESYNC_EVT);
+        } else {
+            g_key_resync_ignore |= (uint8_t)KEY_FLAG_RESYNC_EVT;
+        }
+    }
+    int resync = ((g_key_resync_ignore & (KEY_FLAG_RESYNC_IGNORE | KEY_FLAG_RESYNC_EVT)) != 0u)
+               ? 1 : 0;
+    g_key_resync_ignore &= (uint8_t)~KEY_FLAG_RESYNC_EVT;
+    key_id_t st = g_key_stable;
+    OPENFW_IRQ_RESTORE(pm);
+    if (out_held) {
+        *out_held = st;
+    }
+    return resync;
 }
 
 /*

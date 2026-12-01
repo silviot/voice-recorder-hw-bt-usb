@@ -15,10 +15,21 @@
 #define OFF_CRC      10u
 
 _Static_assert(HDR_BYTES + APMEM_SLOTS_PER_SEC * SLOT_BYTES == 512u, "slot sector layout");
-_Static_assert(HDR_BYTES + APMEM_FOCUS_CAP <= 512u, "header sector layout");
+_Static_assert(HDR_BYTES + APMEM_FOCUS_CAP + 6u <= 512u, "header sector layout");
 
 /* One A/B pair; static so the player-loop save path does not need 1 KiB of stack. */
 static uint8_t g_pair[1024] __attribute__((aligned(4)));
+
+static uint16_t rd16(const uint8_t *p)
+{
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static void wr16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -222,16 +233,54 @@ int apmem_hdr_set_focus(uint8_t sec[512], const char *name)
     return changed;
 }
 
+void apmem_hdr_get_book_summary(const uint8_t sec[512], apmem_book_summary_t *out)
+{
+    if (!sec || !out) {
+        return;
+    }
+    const uint8_t *p = sec + HDR_BYTES + APMEM_FOCUS_CAP;
+    out->total_chapters     = rd16(p + 0u);
+    out->done_chapters      = rd16(p + 2u);
+    out->cur_chapter_1based = rd16(p + 4u);
+}
+
+int apmem_hdr_set_book_summary(uint8_t sec[512], const apmem_book_summary_t *sum)
+{
+    if (!sec || !sum) {
+        return 0;
+    }
+    uint8_t buf[6];
+    wr16(buf + 0u, sum->total_chapters);
+    wr16(buf + 2u, sum->done_chapters);
+    wr16(buf + 4u, sum->cur_chapter_1based);
+    uint8_t *p = sec + HDR_BYTES + APMEM_FOCUS_CAP;
+    int changed = 0;
+    for (uint32_t i = 0u; i < 6u; i++) {
+        if (p[i] != buf[i]) {
+            p[i] = buf[i];
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Behaviour policy                                                          */
 /* ------------------------------------------------------------------------- */
 
+static uint32_t tail_sec_for(uint32_t dur_sec)
+{
+    uint32_t t = dur_sec / 10u;
+    return (t < APMEM_TAIL_SEC) ? t : APMEM_TAIL_SEC;
+}
+
 uint32_t apmem_resume_pos(uint32_t saved_sec, uint32_t dur_sec)
 {
-    if (saved_sec == 0u || dur_sec == 0u) {
-        return 0u; /* unknown length: never seek blind */
+    if (saved_sec == 0u || saved_sec == APMEM_POS_DONE || dur_sec == 0u) {
+        return 0u; /* unknown length or finished: restart at 0:00 */
     }
-    if (saved_sec >= dur_sec || dur_sec - saved_sec <= APMEM_TAIL_SEC) {
+    uint32_t tail = tail_sec_for(dur_sec);
+    if (saved_sec >= dur_sec - tail) {
         return 0u; /* past the end or in the closing seconds: treat as finished */
     }
     return saved_sec;
@@ -240,9 +289,16 @@ uint32_t apmem_resume_pos(uint32_t saved_sec, uint32_t dur_sec)
 uint32_t apmem_store_pos(uint32_t pos_sec, uint32_t dur_sec, int ended)
 {
     if (ended) {
+        return APMEM_POS_DONE;
+    }
+    if (dur_sec == 0u) {
         return 0u;
     }
-    return apmem_resume_pos(pos_sec, dur_sec);
+    uint32_t tail = tail_sec_for(dur_sec);
+    if (pos_sec >= dur_sec - tail) {
+        return APMEM_POS_DONE;
+    }
+    return pos_sec;
 }
 
 void apmem_sched_start(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec)
@@ -312,7 +368,7 @@ static int join_path(char *out, uint32_t cap, const char *dir, const char *name)
 
 int apmem_file_tag(exfat_vol_t *vol, const char *dir, const char *name, uint32_t *tag)
 {
-    char path[EXFAT_MAX_NAME + 96];
+    char path[EXFAT_MAX_NAME + 160];
     exfat_entry_t ent;
     if (!vol || join_path(path, (uint32_t)sizeof(path), dir, name) != 0 ||
         exfat_find_path(vol, path, &ent) != 0 || ent.is_dir) {
@@ -331,7 +387,7 @@ static struct {
     uint32_t           part_lba;
     uint32_t           heap_lba;
     uint32_t           cluster_count;
-    char               dir[96];
+    char               dir[160];
     exfat_entry_t      ent;
     uint8_t            valid;
 } g_state_cache;
@@ -397,7 +453,7 @@ static void cache_store(const exfat_vol_t *vol, const char *dir, const exfat_ent
 /* Find (and with create != 0, create once) the folder's state file. */
 static int state_open(exfat_vol_t *vol, const char *dir, int create, exfat_entry_t *ent)
 {
-    char path[EXFAT_MAX_NAME + 96];
+    char path[EXFAT_MAX_NAME + 160];
     if (!vol || join_path(path, (uint32_t)sizeof(path), dir, APMEM_STATE_NAME) != 0) {
         return -1;
     }
@@ -499,6 +555,9 @@ int apmem_load_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t
     uint32_t hash = apmem_name_hash(name);
     uint32_t lsec = apmem_slot_lsec(hash);
     int cur = load_pair(vol, &ent, lsec, 0);
+    if (cur == -2) {
+        return -2;
+    }
     if (cur < 0) {
         return -1;
     }
@@ -558,4 +617,92 @@ int apmem_save_focus(exfat_vol_t *vol, const char *dir, const char *name)
         return -1;
     }
     return edit_lsec(vol, dir, 0u, 1, edit_focus, name);
+}
+
+int apmem_load_book_summary(exfat_vol_t *vol, const char *dir, apmem_book_summary_t *out)
+{
+    exfat_entry_t ent;
+    if (!vol || !dir || !out) {
+        return -1;
+    }
+    if (state_open(vol, dir, 0, &ent) != 0) {
+        return -1;
+    }
+    int cur = load_pair(vol, &ent, 0u, 0);
+    if (cur == -2) {
+        return -2;
+    }
+    if (cur < 0) {
+        return -1;
+    }
+    apmem_hdr_get_book_summary(g_pair + (cur ? 512 : 0), out);
+    return 0;
+}
+
+int apmem_load_book_batch(exfat_vol_t *vol, const char *dir,
+                          const char *const *names, const uint32_t *size_tags,
+                          uint32_t count, uint32_t *out_pos)
+{
+    if (!vol || !dir || (!out_pos && count > 0u)) {
+        return -1;
+    }
+    for (uint32_t i = 0u; i < count; i++) {
+        out_pos[i] = 0u;
+    }
+    if (count == 0u || !names || !size_tags) {
+        return 0;
+    }
+    exfat_entry_t ent;
+    if (state_open(vol, dir, 0, &ent) != 0) {
+        return -1;
+    }
+    uint16_t needed_mask = 0u;
+    for (uint32_t i = 0u; i < count; i++) {
+        if (names[i] && names[i][0] != '\0') {
+            uint32_t lsec = apmem_slot_lsec(apmem_name_hash(names[i]));
+            needed_mask |= (uint16_t)(1u << lsec);
+        }
+    }
+    for (uint32_t lsec = 1u; lsec <= APMEM_SLOT_LSECS; lsec++) {
+        if ((needed_mask & (uint16_t)(1u << lsec)) == 0u) {
+            continue;
+        }
+        int cur = load_pair(vol, &ent, lsec, 0);
+        if (cur == -2) {
+            return -2;
+        }
+        if (cur < 0) {
+            continue;
+        }
+        const uint8_t *sec = g_pair + (cur ? 512 : 0);
+        for (uint32_t i = 0u; i < count; i++) {
+            if (!names[i] || names[i][0] == '\0') {
+                continue;
+            }
+            uint32_t h = apmem_name_hash(names[i]);
+            if (apmem_slot_lsec(h) == lsec) {
+                uint32_t pos = 0u;
+                if (apmem_slot_get(sec, h, size_tags[i], &pos)) {
+                    out_pos[i] = pos;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int edit_book_summary(uint8_t *sec, uint32_t stamp, const void *arg)
+{
+    (void)stamp;
+    return apmem_hdr_set_book_summary(sec, (const apmem_book_summary_t *)arg);
+}
+
+int apmem_save_book_summary(exfat_vol_t *vol, const char *dir, const apmem_book_summary_t *sum)
+{
+    if (!vol || !dir || !sum) {
+        return -1;
+    }
+    int may_create = (sum->total_chapters != 0u || sum->done_chapters != 0u ||
+                      sum->cur_chapter_1based != 0u) ? 1 : 0;
+    return edit_lsec(vol, dir, 0u, may_create, edit_book_summary, sum);
 }

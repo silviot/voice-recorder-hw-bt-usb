@@ -588,7 +588,13 @@ void usb_msc_reset(usb_msc_state_t *st)
     void                *vendor_user = st->vendor_user;
     usb_msc_async_read_t async_read  = st->async_read;
     uint16_t             max_pkt     = eff_max_pkt(st);
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    uint8_t             *sec_buf     = st->sec_buf;
+#endif
     mem_zero(st, sizeof(*st));
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    st->sec_buf     = sec_buf;
+#endif
     st->dev         = dev;
     st->vendor_cb   = vendor_cb;
     st->vendor_user = vendor_user;

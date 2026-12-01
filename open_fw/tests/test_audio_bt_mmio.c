@@ -21,6 +21,12 @@
 #include "openfw_fs.h"
 #include "openfw_wav.h"
 #include "openfw_bench_meas.h"
+#include "openfw_power_policy.h"
+#ifdef OPENFW_HOST_MODE_SCRATCH
+#include "openfw_player.h"
+#include "openfw_mode_scratch.h"
+openfw_mode_scratch_t g_openfw_mode_scratch;
+#endif
 
 #if OPENFW_BENCH_MEAS
 openfw_log_t g_openfw_log;
@@ -537,10 +543,43 @@ static uint32_t g_sd_fail_skip;    /* transient fault: let this many writes thro
 static uint32_t g_sd_fail_n;       /* ... fail this many, then succeed again */
 static uint32_t g_sd_fail_hits;
 static int      g_sd_fail_code = -1;   /* what the transient fault returns (BLKDEV_ERR_FINAL: the driver gave up) */
+static uint32_t g_sd_fail_count_ge = 0u; /* fail writes with sector count >= threshold */
+static uint32_t g_sd_fail_lba_start = 0u;
+static uint32_t g_sd_fail_lba_end   = 0u;
+static uint32_t g_sd_fail_lba_count = 0u;
+static uint32_t g_sd_fail_lba_n     = 0u;
+static uint32_t g_sd_fail_lba_after_split = 0u;
+static uint32_t g_sd_fail_wav_hdr_patch_n = 0u;
+static uint32_t g_sd_fail_heap_lba        = 0u;
+static uint32_t g_sd_fail_bmp_lba_start   = 0u;
+static uint32_t g_sd_fail_bmp_lba_end     = 0u;
+static uint32_t g_sd_fail_bmp_n           = 0u;
 
 static int mem_write_sectors(void *ctx, uint32_t lba, uint32_t count, const void *buf)
 {
     (void)ctx;
+    if (g_sd_fail_lba_n > 0u && count == g_sd_fail_lba_count &&
+        lba >= g_sd_fail_lba_start && lba < g_sd_fail_lba_end &&
+        (!g_sd_fail_lba_after_split || recorder_get_split_count() > 0u)) {
+        g_sd_fail_lba_n--;
+        return -1;
+    }
+    if (g_sd_fail_wav_hdr_patch_n > 0u && count == 1u && lba >= g_sd_fail_heap_lba &&
+        recorder_get_split_count() > 0u) {
+        const uint8_t *b = (const uint8_t *)buf;
+        if (memcmp(b, "RIFF", 4u) == 0 && (b[40] | b[41] | b[42] | b[43]) != 0u) {
+            g_sd_fail_wav_hdr_patch_n--;
+            return -1;
+        }
+    }
+    if (g_sd_fail_bmp_n > 0u && g_sd_fail_lba_n == 0u && count == 1u &&
+        lba >= g_sd_fail_bmp_lba_start && lba < g_sd_fail_bmp_lba_end) {
+        g_sd_fail_bmp_n--;
+        return -1;
+    }
+    if (g_sd_fail_count_ge > 0u && count >= g_sd_fail_count_ge) {
+        return BLKDEV_ERR_FINAL;
+    }
     if (g_sd_fail_n > 0u) {
         if (g_sd_fail_skip > 0u) {
             g_sd_fail_skip--;
@@ -737,11 +776,15 @@ static void test_recorder(const char *exfat_img_path)
     assert(exfat_mount(&vol, &dev) == 0);
 
     /* Recording #1: BYPASS bit-exact 3 x 4096 B DMA frames -> /record/REC_0001.wav (12332 B) */
+    assert(recorder_is_active() == 0);
+    assert(recorder_start(&vol, 0) == -1);
+    assert(recorder_is_active() == 0);
     recorder_set_gain(20u);
     recorder_set_dsp_profile(AUDIO_DSP_BYPASS);
     recorder_set_channels(1u);
     recorder_set_vor(0);
     assert(recorder_start(&vol, 1) == 0);
+    assert(recorder_is_active() == 1);
     assert(recorder_is_saving() == 1);
     assert(strcmp(recorder_get_filename(), "REC_0001.wav") == 0);
 
@@ -751,6 +794,7 @@ static void test_recorder(const char *exfat_img_path)
         recorder_poll();
     }
     assert(recorder_stop() == 0);
+    assert(recorder_is_active() == 0);
     assert(recorder_is_saving() == 0);
 
     exfat_entry_t ent1;
@@ -891,7 +935,9 @@ static void test_recorder(const char *exfat_img_path)
     }
     assert(recorder_has_error() == 1);
     assert(recorder_is_saving() == 0);
+    assert(recorder_is_active() == 1);
     assert(recorder_stop() == -1);
+    assert(recorder_is_active() == 0);
     g_sd_fail_after = -1;
 
     /* Recording #6: Failed final header patch / close -> recorder_stop() == -1 */
@@ -925,13 +971,16 @@ static void test_recorder(const char *exfat_img_path)
         recorder_poll();
     }
     assert(recorder_is_vor_waiting() == 1);
+    assert(recorder_is_active() == 1);
     assert(recorder_get_seconds() == 0u);
     assert(recorder_stop() == 0);
+    assert(recorder_is_active() == 0);
     assert(recorder_get_channels() == 1u);
     exfat_entry_t ent7;
     assert(exfat_find_path(&vol, "/record/REC_0005.wav", &ent7) == 0);
     assert(ent7.size == 44u); /* 0 PCM bytes emitted while VOR gate stayed closed */
     recorder_set_vor(0);
+    assert(recorder_get_seconds() == 0u); /* inactive recorder must not read stale g_vor or DMA frames */
 
     /* STAT rec_idx (F7): the pure REC_NNNN.wav parser */
     assert(recorder_rec_index_of("REC_0001.wav") == 1u);
@@ -1036,12 +1085,354 @@ static void test_recorder(const char *exfat_img_path)
     sim_dma_deliver_frame(80, 9000, NULL);
     recorder_poll();
     assert(g_sd_fail_hits == 1u && g_sd_fail_n == 0u);
-    assert(recorder_has_error() == 1 && recorder_is_saving() == 0);
+    assert(recorder_has_error() == 1 && recorder_is_saving() == 0 && recorder_is_active() == 1);
     assert(recorder_stop() == -1);
+    assert(recorder_is_active() == 0);
     g_sd_fail_code = -1;
 
-    /* Restore clean snapshot for fsck.exfat validation */
-    memcpy(g_soc.sd_buf, sd_clean, (size_t)sz);
+    /* Recording #10b: Split partial-write salvage (bytes_written > 44u preserved on error) */
+    recorder_test_set_split_bytes(8192u);
+    recorder_set_channels(1u);
+    recorder_set_dsp_profile(AUDIO_DSP_BYPASS);
+    assert(recorder_start(&vol, 1) == 0);
+    char split_p_a[16];
+    snprintf(split_p_a, sizeof(split_p_a), "%s", recorder_get_filename());
+    for (int f = 0; f < 2; f++) {
+        sim_dma_deliver_frame(500, 0, NULL);
+        recorder_poll();
+    }
+    g_sd_fail_count_ge = 2u; /* fail multi-sector PCM write after sector 0 (bytes_written > 44u) */
+    sim_dma_deliver_frame(500, 0, NULL);
+    recorder_poll();
+    g_sd_fail_count_ge = 0u;
+    assert(recorder_has_error() == 1 && recorder_is_saving() == 0 && recorder_is_active() == 1);
+    assert(strcmp(recorder_get_filename(), split_p_a) != 0);
+    char split_p_b_path[24];
+    snprintf(split_p_b_path, sizeof(split_p_b_path), "/record/%s", recorder_get_filename());
+    assert(recorder_stop() == -1);
+    assert(recorder_is_active() == 0);
+    exfat_entry_t ent_sb;
+    assert(exfat_find_path(&vol, split_p_b_path, &ent_sb) == 0 && ent_sb.size > 44u);
+    {
+        uint8_t hdr_sb[44];
+        uint32_t got_sb = 0u;
+        assert(exfat_read_file(&vol, &ent_sb, 0u, hdr_sb, 44u, &got_sb) == 0 && got_sb == 44u);
+        wav_info_t info_sb;
+        assert(wav_parse_header(hdr_sb, &info_sb) == 0 && info_sb.data_bytes == (uint32_t)(ent_sb.size - 44u));
+    }
+    recorder_test_set_split_bytes(0u);
+
+    /* Recording #10c: Subsequent recording succeeds cleanly after failed recording stop (and resets split_count) */
+    assert(recorder_start(&vol, 1) == 0);
+    assert(recorder_is_active() == 1 && recorder_is_saving() == 1);
+    assert(recorder_stop() == 0);
+    assert(recorder_is_active() == 0);
+
+    /* Recording #10d: Directory-write & split-checkpoint fault recovery (Sub-cases A..E). */
+    {
+        exfat_entry_t rec_dir;
+        assert(exfat_find_path(&vol, "/record", &rec_dir) == 0 && rec_dir.is_dir && rec_dir.first_cluster >= 2u);
+        uint32_t dir_lba_start = vol.heap_lba + (rec_dir.first_cluster - 2u) * vol.sectors_per_cluster;
+        uint32_t dir_lba_end   = dir_lba_start + vol.sectors_per_cluster;
+        g_sd_fail_heap_lba     = vol.heap_lba;
+
+        /* Sub-case A (Finding 2): No checkpoint ever succeeded (g_dir_committed_bytes == 0) + close dir-write fails.
+         * Uncommitted clusters MUST be freed and the 0-byte stub MUST be deleted cleanly with 0 leaked clusters. */
+        uint32_t free_before_a = 0u;
+        assert(exfat_free_clusters(&vol, &free_before_a) == 0);
+        recorder_set_dsp_profile(AUDIO_DSP_BYPASS);
+        recorder_set_channels(1u);
+        recorder_set_vor(0);
+        assert(recorder_start(&vol, 1) == 0);
+        char df_path_a[32];
+        snprintf(df_path_a, sizeof(df_path_a), "/record/%s", recorder_get_filename());
+        g_sd_fail_lba_start = dir_lba_start;
+        g_sd_fail_lba_end   = dir_lba_end;
+        g_sd_fail_lba_count = 1u;
+        g_sd_fail_lba_n     = 2u; /* fail checkpoint dir write and exfat_close_file dir write */
+        sim_dma_deliver_frame(100, 5000, NULL);
+        recorder_poll();
+        assert(recorder_get_flushed_wav_bytes() == 0u);
+        assert(recorder_stop() == -1);
+        assert(g_sd_fail_lba_n == 0u);
+        assert(recorder_get_committed_bytes() == 0u);
+        assert(recorder_get_filename()[0] == '\0');
+        exfat_vol_t vol_df;
+        assert(exfat_mount(&vol_df, &dev) == 0);
+        exfat_entry_t ent_dfa;
+        assert(exfat_find_path(&vol_df, df_path_a, &ent_dfa) != 0); /* 0-byte stub deleted */
+        uint32_t free_after_a = 0u, scan_after_a = 0u;
+        assert(exfat_free_clusters(&vol_df, &free_after_a) == 0);
+        assert(exfat_count_free_scan(&vol_df, &scan_after_a) == 0);
+        assert(free_after_a == free_before_a && scan_after_a == free_after_a);
+
+        /* Sub-case B: First checkpoint succeeded (DataLength == 4096), more PCM written (12332 B total),
+         * then exfat_close_file() hits a 1-sector dir_lba write fault while cluster-0 patch can still write.
+         * WAV header data_bytes MUST stay <= on-disk DataLength (4052 <= 4096 - 44).
+         * Snapshot/restore around Sub-case B because it intentionally leaves trailing clusters beyond EOF. */
+        uint8_t *sd_pre_10d_b = (uint8_t *)malloc((size_t)sz);
+        assert(sd_pre_10d_b != NULL);
+        memcpy(sd_pre_10d_b, g_soc.sd_buf, (size_t)sz);
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(recorder_start(&vol, 1) == 0);
+        char df_path_b[32];
+        snprintf(df_path_b, sizeof(df_path_b), "/record/%s", recorder_get_filename());
+        sim_dma_deliver_frame(100, 5000, NULL);
+        recorder_poll();
+        assert(recorder_get_flushed_wav_bytes() == 4096u);
+        for (int f = 0; f < 2; f++) {
+            sim_dma_deliver_frame(100, 5000, NULL);
+            recorder_poll();
+        }
+        g_sd_fail_lba_start = dir_lba_start;
+        g_sd_fail_lba_end   = dir_lba_end;
+        g_sd_fail_lba_count = 1u;
+        g_sd_fail_lba_n     = 1u; /* fail only exfat_close_file()'s single-sector dir_lba write */
+        assert(recorder_stop() == -1);
+        assert(g_sd_fail_lba_n == 0u);
+        assert(recorder_get_committed_bytes() == 4096u);
+        assert(exfat_mount(&vol_df, &dev) == 0);
+        exfat_entry_t ent_dfb;
+        assert(exfat_find_path(&vol_df, df_path_b, &ent_dfb) == 0);
+        assert(ent_dfb.size == 4096u);
+        assert(recorder_get_modified_timestamp() == ent_dfb.modified_timestamp);
+        assert(recorder_get_first_cluster() == ent_dfb.first_cluster);
+        uint8_t hdr_dfb[44];
+        uint32_t got_dfb = 0u;
+        assert(exfat_read_file(&vol_df, &ent_dfb, 0u, hdr_dfb, 44u, &got_dfb) == 0 && got_dfb == 44u);
+        wav_info_t info_dfb;
+        assert(wav_parse_header(hdr_dfb, &info_dfb) == 0);
+        assert(info_dfb.data_bytes <= (uint32_t)(ent_dfb.size - 44u));
+        assert(info_dfb.data_bytes == 4096u - 44u);
+        memcpy(g_soc.sd_buf, sd_pre_10d_b, (size_t)sz);
+        free(sd_pre_10d_b);
+
+        /* Sub-case C: Post-split pre-checkpoint double-fault (PCM write > 44 B fails AND close dir_lba fails):
+         * committed_bytes == 0u on the new segment must revert recorder_get_filename() to the prior completed segment,
+         * delete the aborted split entry from /record, keep the prior segment intact, and leak 0 clusters. */
+        recorder_test_set_split_bytes(8192u);
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(recorder_start(&vol, 1) == 0);
+        char split_dfc_a[16], split_dfc_a_path[24], split_dfc_b_path[24];
+        snprintf(split_dfc_a, sizeof(split_dfc_a), "%s", recorder_get_filename());
+        snprintf(split_dfc_a_path, sizeof(split_dfc_a_path), "/record/%s", split_dfc_a);
+        uint32_t idx_dfc_a = recorder_rec_index_of(split_dfc_a);
+        assert(idx_dfc_a >= 1u && idx_dfc_a < 9999u);
+        snprintf(split_dfc_b_path, sizeof(split_dfc_b_path), "/record/REC_%04u.wav", (unsigned)(idx_dfc_a + 1u));
+        for (int f = 0; f < 2; f++) {
+            sim_dma_deliver_frame(500, 0, NULL);
+            recorder_poll();
+        }
+        uint32_t free_before_split = 0u;
+        assert(exfat_free_clusters(&vol, &free_before_split) == 0);
+        g_sd_fail_count_ge        = 2u;
+        g_sd_fail_lba_start       = dir_lba_start;
+        g_sd_fail_lba_end         = dir_lba_end;
+        g_sd_fail_lba_count       = 1u;
+        g_sd_fail_lba_n           = 1u;
+        g_sd_fail_lba_after_split = 1u;
+        sim_dma_deliver_frame(500, 0, NULL);
+        recorder_poll();
+        g_sd_fail_count_ge        = 0u;
+        g_sd_fail_lba_n           = 0u;
+        g_sd_fail_lba_after_split = 0u;
+        assert(recorder_has_error() == 1 && recorder_get_split_count() > 0u);
+        assert(recorder_get_committed_bytes() == 0u);
+        assert(strcmp(recorder_get_filename(), split_dfc_a) == 0);
+        assert(recorder_stop() == -1);
+        assert(strcmp(recorder_get_filename(), split_dfc_a) == 0);
+        recorder_test_set_split_bytes(0u);
+        g_sd_fail_lba_start = 0u;
+        g_sd_fail_lba_end   = 0u;
+        g_sd_fail_lba_count = 0u;
+        uint32_t free_after_abort = 0u, scan_after_abort = 0u;
+        assert(exfat_mount(&vol_df, &dev) == 0);
+        assert(exfat_free_clusters(&vol_df, &free_after_abort) == 0);
+        assert(exfat_count_free_scan(&vol_df, &scan_after_abort) == 0);
+        /* Prior segment flushed its buffered tail (44 B -> +1 cluster on close); aborted split must leak 0 clusters. */
+        assert(free_after_abort == free_before_split - 1u && scan_after_abort == free_after_abort);
+        exfat_entry_t ent_dfc_aborted, ent_dfc_prior;
+        assert(exfat_find_path(&vol_df, split_dfc_b_path, &ent_dfc_aborted) != 0);
+        assert(exfat_find_path(&vol_df, split_dfc_a_path, &ent_dfc_prior) == 0);
+        assert(ent_dfc_prior.size == 44u + 8192u);
+        {
+            uint8_t hdr_prior[44];
+            uint32_t got_prior = 0u;
+            assert(exfat_read_file(&vol_df, &ent_dfc_prior, 0u, hdr_prior, 44u, &got_prior) == 0 && got_prior == 44u);
+            wav_info_t info_prior;
+            assert(wav_parse_header(hdr_prior, &info_prior) == 0 && info_prior.data_bytes == 8192u);
+        }
+
+        /* Sub-case D (Finding 1): Split segment checkpoint dir_lba succeeds (DataLength == 4096) while
+         * exfat_patch_header() fails (g_flushed_wav_bytes stays 0), then exfat_close_file() fails on dir_lba.
+         * Segment MUST be preserved on disk, recorder_get_filename() MUST NOT revert, 4096 B readable,
+         * and when finalize header patch succeeds (n=1u) wav_parse_header() reports data_bytes == 4052.
+         * Snapshot/restore around Sub-case D because close flushes the 44 B tail into cluster 2 while
+         * dir_lba stays at checkpoint DataLength = 4096. */
+        uint8_t *sd_pre_10d_d = (uint8_t *)malloc((size_t)sz);
+        assert(sd_pre_10d_d != NULL);
+        memcpy(sd_pre_10d_d, g_soc.sd_buf, (size_t)sz);
+
+        /* D.1: n = 1u (only checkpoint header patch fails; finalize header patch succeeds -> playable WAV) */
+        recorder_test_set_split_bytes(8192u);
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(recorder_start(&vol, 1) == 0);
+        char split_d1_a[16], split_d1_b[16], split_d1_b_path[24];
+        snprintf(split_d1_a, sizeof(split_d1_a), "%s", recorder_get_filename());
+        for (int f = 0; f < 2; f++) {
+            sim_dma_deliver_frame(500, 0, NULL);
+            recorder_poll();
+        }
+        g_sd_fail_wav_hdr_patch_n = 1u; /* fail ONLY checkpoint WAV header patch; finalize succeeds */
+        sim_dma_deliver_frame(500, 0, NULL);
+        recorder_poll();
+        assert(recorder_get_split_count() > 0u);
+        assert(recorder_has_error() == 1);
+        assert(recorder_get_flushed_wav_bytes() == 0u);
+        snprintf(split_d1_b, sizeof(split_d1_b), "%s", recorder_get_filename());
+        assert(strcmp(split_d1_b, split_d1_a) != 0);
+        snprintf(split_d1_b_path, sizeof(split_d1_b_path), "/record/%s", split_d1_b);
+        g_sd_fail_lba_start       = dir_lba_start;
+        g_sd_fail_lba_end         = dir_lba_end;
+        g_sd_fail_lba_count       = 1u;
+        g_sd_fail_lba_n           = 1u;
+        g_sd_fail_lba_after_split = 1u;
+        assert(recorder_stop() == -1);
+        g_sd_fail_wav_hdr_patch_n = 0u;
+        g_sd_fail_lba_n           = 0u;
+        g_sd_fail_lba_after_split = 0u;
+        g_sd_fail_lba_start       = 0u;
+        g_sd_fail_lba_end         = 0u;
+        g_sd_fail_lba_count       = 0u;
+        recorder_test_set_split_bytes(0u);
+        assert(strcmp(recorder_get_filename(), split_d1_b) == 0);
+        assert(recorder_get_committed_bytes() == 4096u);
+        assert(exfat_mount(&vol_df, &dev) == 0);
+        exfat_entry_t ent_dbd1;
+        assert(exfat_find_path(&vol_df, split_d1_b_path, &ent_dbd1) == 0);
+        assert(ent_dbd1.first_cluster >= 2u && ent_dbd1.size == 4096u);
+        {
+            static uint8_t buf_dbd1[4096];
+            uint32_t got_dbd1 = 0u;
+            assert(exfat_read_file(&vol_df, &ent_dbd1, 0u, buf_dbd1, 4096u, &got_dbd1) == 0 && got_dbd1 == 4096u);
+            wav_info_t info_dbd1;
+            assert(wav_parse_header(buf_dbd1, &info_dbd1) == 0 && info_dbd1.data_bytes == 4052u);
+            uint32_t free_after_d1 = 0u, scan_after_d1 = 0u;
+            assert(exfat_free_clusters(&vol_df, &free_after_d1) == 0);
+            assert(exfat_count_free_scan(&vol_df, &scan_after_d1) == 0);
+            assert(scan_after_d1 == free_after_d1);
+        }
+        memcpy(g_soc.sd_buf, sd_pre_10d_d, (size_t)sz);
+
+        /* D.2: n = 2u double-fault (both checkpoint and finalize WAV header patches fail) */
+        recorder_test_set_split_bytes(8192u);
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(recorder_start(&vol, 1) == 0);
+        char split_d_a[16], split_d_b[16], split_d_b_path[24];
+        snprintf(split_d_a, sizeof(split_d_a), "%s", recorder_get_filename());
+        for (int f = 0; f < 2; f++) {
+            sim_dma_deliver_frame(500, 0, NULL);
+            recorder_poll();
+        }
+        g_sd_fail_wav_hdr_patch_n = 2u; /* fail checkpoint WAV header patch and finalize WAV header patch */
+        sim_dma_deliver_frame(500, 0, NULL);
+        recorder_poll();
+        assert(recorder_get_split_count() > 0u);
+        assert(recorder_has_error() == 1);
+        assert(recorder_get_flushed_wav_bytes() == 0u);
+        snprintf(split_d_b, sizeof(split_d_b), "%s", recorder_get_filename());
+        assert(strcmp(split_d_b, split_d_a) != 0);
+        snprintf(split_d_b_path, sizeof(split_d_b_path), "/record/%s", split_d_b);
+
+        g_sd_fail_lba_start       = dir_lba_start;
+        g_sd_fail_lba_end         = dir_lba_end;
+        g_sd_fail_lba_count       = 1u;
+        g_sd_fail_lba_n           = 1u;
+        g_sd_fail_lba_after_split = 1u;
+        assert(recorder_stop() == -1);
+        g_sd_fail_wav_hdr_patch_n = 0u;
+        g_sd_fail_lba_n           = 0u;
+        g_sd_fail_lba_after_split = 0u;
+        g_sd_fail_lba_start       = 0u;
+        g_sd_fail_lba_end         = 0u;
+        g_sd_fail_lba_count       = 0u;
+        recorder_test_set_split_bytes(0u);
+        assert(strcmp(recorder_get_filename(), split_d_b) == 0); /* NOT reverted */
+        assert(recorder_get_committed_bytes() == 4096u);
+        assert(exfat_mount(&vol_df, &dev) == 0);
+        exfat_entry_t ent_dbd;
+        assert(exfat_find_path(&vol_df, split_d_b_path, &ent_dbd) == 0);
+        assert(ent_dbd.first_cluster >= 2u && ent_dbd.size == 4096u);
+        assert(recorder_get_modified_timestamp() == ent_dbd.modified_timestamp);
+        assert(recorder_get_first_cluster() == ent_dbd.first_cluster);
+        {
+            static uint8_t buf_dbd[4096];
+            uint32_t got_dbd = 0u;
+            assert(exfat_read_file(&vol_df, &ent_dbd, 0u, buf_dbd, 4096u, &got_dbd) == 0 && got_dbd == 4096u);
+            uint32_t free_after_d = 0u, scan_after_d = 0u;
+            assert(exfat_free_clusters(&vol_df, &free_after_d) == 0);
+            assert(exfat_count_free_scan(&vol_df, &scan_after_d) == 0);
+            assert(scan_after_d == free_after_d);
+        }
+        memcpy(g_soc.sd_buf, sd_pre_10d_d, (size_t)sz);
+        free(sd_pre_10d_d);
+
+        /* Sub-case E (Finding 3): Multi-cluster (3-cluster stereo) uncommitted chain where free_file_clusters()
+         * hits a bitmap flush failure on attempt 1 of exfat_abort_writer() and retries on attempt 2.
+         * FAT chain MUST stay intact on bitmap flush failure so attempt 2 frees all 3 clusters (0 leaked). */
+        assert(exfat_mount(&vol, &dev) == 0);
+        uint32_t free_before_e = 0u;
+        assert(exfat_free_clusters(&vol, &free_before_e) == 0);
+        recorder_set_channels(2u);
+        assert(recorder_start(&vol, 1) == 0);
+        char df_path_e[32];
+        snprintf(df_path_e, sizeof(df_path_e), "/record/%s", recorder_get_filename());
+        g_sd_fail_lba_start       = dir_lba_start;
+        g_sd_fail_lba_end         = dir_lba_end;
+        g_sd_fail_lba_count       = 1u;
+        g_sd_fail_lba_n           = 2u; /* fail checkpoint dir_lba and close dir_lba */
+        g_sd_fail_lba_after_split = 0u;
+        sim_dma_deliver_stereo_frame(100, 5000, -100, 5000); /* 8192 B -> 2 clusters + 44 B in sec_buf */
+        recorder_poll();
+        assert(recorder_has_error() == 1 && recorder_get_flushed_wav_bytes() == 0u);
+        uint32_t bmp_lba_start = vol.heap_lba + (vol.bitmap_cluster - 2u) * vol.sectors_per_cluster;
+        g_sd_fail_bmp_lba_start = bmp_lba_start;
+        g_sd_fail_bmp_lba_end   = bmp_lba_start + vol.sectors_per_cluster;
+        g_sd_fail_bmp_n         = 1u; /* fail attempt 1 of free_file_clusters() bitmap flush */
+        assert(recorder_stop() == -1); /* flushes 44 B tail (3rd cluster), fails close dir_lba, aborts + retries */
+        assert(g_sd_fail_lba_n == 0u && g_sd_fail_bmp_n == 0u);
+        g_sd_fail_lba_start     = 0u;
+        g_sd_fail_lba_end       = 0u;
+        g_sd_fail_lba_count     = 0u;
+        g_sd_fail_bmp_lba_start = 0u;
+        g_sd_fail_bmp_lba_end   = 0u;
+        recorder_set_channels(1u);
+        assert(exfat_mount(&vol_df, &dev) == 0);
+        exfat_entry_t ent_e;
+        assert(exfat_find_path(&vol_df, df_path_e, &ent_e) != 0);
+        uint32_t free_after_e = 0u, scan_after_e = 0u;
+        assert(exfat_free_clusters(&vol_df, &free_after_e) == 0);
+        assert(exfat_count_free_scan(&vol_df, &scan_after_e) == 0);
+        assert(free_after_e == free_before_e && scan_after_e == free_after_e);
+
+        /* Clean follow-up recording after Sub-cases A..E */
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(recorder_start(&vol, 1) == 0);
+        assert(recorder_stop() == 0);
+        assert(recorder_get_split_count() == 0u);
+    }
+
+    /* Policy unit check: recording low-battery cutoff (< 3450 mV) + 100 mV hysteresis (3550 mV recovery) */
+    {
+        openfw_rec_lowbatt_t lb = {0};
+        assert(openfw_rec_lowbatt_step(&lb, 3450u) == 0);
+        assert(openfw_rec_lowbatt_step(&lb, 3449u) == 1);
+        assert(openfw_rec_lowbatt_step(&lb, 3500u) == 1);
+        assert(openfw_rec_lowbatt_step(&lb, 3549u) == 1);
+        assert(openfw_rec_lowbatt_step(&lb, 3550u) == 0);
+        assert(openfw_rec_lowbatt_step(&lb, 3450u) == 0);
+    }
+
     free(sd_clean);
 
 #if OPENFW_BENCH_MEAS
@@ -1085,7 +1476,11 @@ static void test_recorder(const char *exfat_img_path)
     assert(bmr->b_valid && bench_meas_bdrift(bmr) == 0);
     assert(g_openfw_log.buf[0] == 'X' && g_openfw_log.buf[1] == '\n');
     g_openfw_log.buf[g_openfw_log.write_idx] = '\0';
-    assert(strncmp(&g_openfw_log.buf[2], "BENCH rec seq=1 file=REC_0005.wav rec=0 ", 40) == 0);
+    {
+        char exp_bench[64];
+        snprintf(exp_bench, sizeof(exp_bench), "BENCH rec seq=1 file=%s rec=0 ", recorder_get_filename());
+        assert(strncmp(&g_openfw_log.buf[2], exp_bench, strlen(exp_bench)) == 0);
+    }
 #endif
 
     /* Recording #11: Auto mic gain clip protection, 4-block cooldown, floor at 8, 64-block quiet recovery,
@@ -1167,6 +1562,67 @@ static void test_recorder(const char *exfat_img_path)
     recorder_set_gain(20u);
     recorder_set_dsp_profile(AUDIO_DSP_ASR_RAW);
     recorder_set_channels(1u);
+
+    /* Recording #10e: Active background recording + < 3450 mV low-battery cutoff & REC-switch ON refusal */
+    {
+        assert(exfat_mount(&vol, &dev) == 0);
+        recorder_set_dsp_profile(AUDIO_DSP_BYPASS);
+        recorder_set_channels(1u);
+        recorder_set_vor(0);
+        uint32_t seq0 = recorder_get_session_seq();
+        assert(recorder_start(&vol, 1) == 0);
+        assert(recorder_get_session_seq() == seq0 + 1u);
+        char lb_path[32];
+        snprintf(lb_path, sizeof(lb_path), "/record/%s", recorder_get_filename());
+        sim_dma_deliver_frame(100, 4000, NULL);
+        recorder_poll();
+        assert(recorder_is_active() == 1 && recorder_is_saving() == 1);
+
+        openfw_rec_lowbatt_t lb_bg = {0};
+        assert(openfw_rec_lowbatt_step(&lb_bg, 3450u) == 0);
+        assert(openfw_rec_sw_on_refusal_must_stop_bg(1, 0, 0, recorder_is_active()) == 0);
+        assert(openfw_rec_lowbatt_step(&lb_bg, 3449u) == 1);
+        assert(openfw_rec_sw_on_refusal_must_stop_bg(1, 1, 0, recorder_is_active()) == 1);
+        assert(recorder_stop() == 0);
+        assert(recorder_is_active() == 0);
+        assert(recorder_get_committed_bytes() > 44u);
+
+        exfat_vol_t vol_lb;
+        assert(exfat_mount(&vol_lb, &dev) == 0);
+        exfat_entry_t ent_lb;
+        assert(exfat_find_path(&vol_lb, lb_path, &ent_lb) == 0 && ent_lb.size == recorder_get_committed_bytes());
+        uint8_t hdr_lb[44];
+        uint32_t got_lb = 0u;
+        assert(exfat_read_file(&vol_lb, &ent_lb, 0u, hdr_lb, 44u, &got_lb) == 0 && got_lb == 44u);
+        wav_info_t info_lb;
+        assert(wav_parse_header(hdr_lb, &info_lb) == 0 && info_lb.data_bytes == (uint32_t)(ent_lb.size - 44u));
+
+        /* Second active background recording: automatic < 3450 mV stop for un-adopted bg + 100 mV hysteresis */
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(recorder_start(&vol, 1) == 0);
+        sim_dma_deliver_frame(100, 4000, NULL);
+        recorder_poll();
+        assert(recorder_is_active() == 1);
+        assert(openfw_rec_lowbatt_step(&lb_bg, 3500u) == 1); /* remains latched inside 3450..3549 mV */
+        assert(openfw_rec_should_stop_unadopted_bg(1, recorder_is_active(), 1) == 0);
+        assert(openfw_rec_should_stop_unadopted_bg(0, recorder_is_active(), 1) == 1);
+        assert(recorder_stop() == 0);
+        assert(recorder_is_active() == 0);
+        assert(openfw_rec_lowbatt_step(&lb_bg, 3549u) == 1);
+        assert(openfw_rec_lowbatt_step(&lb_bg, 3550u) == 0);
+        assert(openfw_rec_sw_on_refusal_must_stop_bg(0, 0, 0, 1) == 1);
+        assert(openfw_rec_sw_on_refusal_must_stop_bg(1, 0, 1, 1) == 1);
+        assert(openfw_rec_sw_on_refusal_must_stop_bg(1, 0, 0, 0) == 0);
+        recorder_set_dsp_profile(AUDIO_DSP_ASR_RAW);
+    }
+
+#ifdef OPENFW_HOST_MODE_SCRATCH
+    /* Suite 5: Cross-mode g_openfw_mode_scratch overlap guard (recorder.c + player.c) */
+    {
+        extern void test_mode_scratch_player_guard(exfat_vol_t *v);
+        test_mode_scratch_player_guard(&vol);
+    }
+#endif
 
     /* Flush updated sectors back to argv[1] so fsck.exfat -n validates the image */
     fp = fopen(exfat_img_path, "wb");
@@ -1439,6 +1895,98 @@ static void test_bt_rf(void)
     assert(g_soc.rf_bb[0x30Cu >> 2] == 0x00353B73u);
     printf("[OK] bt_rf MMIO (eFuse trim, 86ch VCO LUT, 32-step BPF cal=%u, modem)\n", cal);
 }
+
+#ifdef OPENFW_HOST_MODE_SCRATCH
+static int s_scratch_player_renders = 0;
+static int s_scratch_back_sent = 0;
+int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *m, uint32_t now) { (void)screen; (void)m; (void)now; return 1; }
+void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
+{
+    (void)screen; (void)m;
+    s_scratch_player_renders++;
+    g_systick_ms += 20u;
+    g_soc.us_time += 20000ull;
+    if (g_dmac_ch0_cb) {
+        g_soc.dmac_regs[0][9] |= 0x02u;
+        g_dmac_ch0_cb();
+    }
+}
+void ui_dispatch_tick(void) {}
+int ui_dispatch_is_animating(void) { return 0; }
+void ui_settings_defaults(ui_settings_t *cfg) { memset(cfg, 0, sizeof(*cfg)); cfg->spk_vol = 18u; }
+void pmu_poll_charge_manage(void) {}
+pmu_chg_state_t pmu_get_charge_state(void) { return PMU_CHG_DISCHARGING; }
+uint32_t pmu_read_vbat_mv(void) { return 4000u; }
+int keys_read_rec_switch(void) { return 0; }
+int keys_read_hp_detect(void) { return 0; }
+int keys_event_pending(void) { return (s_scratch_player_renders > 0 && !s_scratch_back_sent) ? 1 : 0; }
+int keys_peek_event(key_event_t *out)
+{
+    if (!keys_event_pending()) return 0;
+    if (out) { out->t_ms = g_systick_ms; out->key = KEY_BACK; out->pressed = 1u; }
+    return 1;
+}
+int keys_pop_event(key_event_t *out)
+{
+    if (!keys_event_pending()) return 0;
+    if (out) { out->t_ms = g_systick_ms; out->key = KEY_BACK; out->pressed = 1u; }
+    s_scratch_back_sent = 1;
+    return 1;
+}
+key_id_t keys_flush_events(void) { return KEY_NONE; }
+key_id_t keys_state(uint32_t *since_ms) { if (since_ms) *since_ms = 0u; return KEY_NONE; }
+
+void test_mode_scratch_player_guard(exfat_vol_t *v)
+{
+    recorder_set_dsp_profile(AUDIO_DSP_BYPASS);
+    recorder_set_channels(1u);
+    recorder_set_vor(0);
+    assert(recorder_start(v, 1) == 0);
+    sim_dma_deliver_frame(0, 4000, NULL);
+    recorder_poll();
+
+    /* Stamp canary bytes in the tail of rec.proc_buf (overlaps player.mono_tx) */
+    uint8_t *canary = (uint8_t *)&g_openfw_mode_scratch.rec.proc_buf[3072];
+    for (uint32_t i = 0u; i < 256u; i++) {
+        canary[i] = (uint8_t)(0xA5u ^ (i & 0xFFu));
+    }
+
+    /* Terminal SD write failure leaves g_rec_active=1 while g_rec_saving=0 */
+    g_sd_fail_skip = 0u;
+    g_sd_fail_n    = 1u;
+    g_sd_fail_hits = 0u;
+    g_sd_fail_code = BLKDEV_ERR_FINAL;
+    sim_dma_deliver_frame(0, 4000, NULL);
+    recorder_poll();
+    g_sd_fail_code = -1;
+    assert(recorder_has_error() == 1 && recorder_is_saving() == 0 && recorder_is_active() == 1);
+
+    ui_model_t m;
+    memset(&m, 0, sizeof(m));
+    ui_settings_defaults(&m.cfg);
+    m.play_state = 1u;
+    snprintf(m.play_file.filename, sizeof(m.play_file.filename), "STALE.wav");
+    m.play_file.resume_sec = 42u;
+
+    /* Player must refuse entry, clear stale play_state/file, and preserve g_openfw_mode_scratch.rec */
+    assert(openfw_play_file_ui(v, "/record", "REC_0001.wav", &m) == 0);
+    assert(openfw_player_audio_started() == 0);
+    assert(m.play_state == 0u && m.play_file.filename[0] == '\0' && m.play_file.resume_sec == 0u);
+    for (uint32_t i = 0u; i < 256u; i++) {
+        assert(canary[i] == (uint8_t)(0xA5u ^ (i & 0xFFu)));
+    }
+
+    /* Stopping the failed recorder releases ownership so player can now run */
+    assert(recorder_stop() == -1);
+    assert(recorder_is_active() == 0);
+    s_scratch_player_renders = 0;
+    s_scratch_back_sent = 0;
+    (void)openfw_play_file_ui(v, "/record", "REC_0001.wav", &m);
+    assert(openfw_player_audio_started() == 1);
+    assert(s_scratch_player_renders >= 1);
+    printf("[OK] g_openfw_mode_scratch cross-mode overlap guard (recorder error -> player refused -> stop -> player ok)\n");
+}
+#endif
 
 int main(int argc, char **argv)
 {

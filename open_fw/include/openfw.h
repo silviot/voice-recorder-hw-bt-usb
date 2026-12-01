@@ -27,11 +27,15 @@
 #ifdef OPENFW_HOST_MMIO
 #define OPENFW_RAMFUNC
 #define OPENFW_FASTFUNC
+#define OPENFW_UI_FASTFUNC
+#define OPENFW_FAST_RODATA
 #define OPENFW_SRAM_HI
 #else
-#define OPENFW_RAMFUNC  __attribute__((section(".ramtext")))
-#define OPENFW_FASTFUNC __attribute__((section(".fast_ramtext")))
-#define OPENFW_SRAM_HI  __attribute__((section(".bss_hi")))
+#define OPENFW_RAMFUNC     __attribute__((section(".ramtext")))
+#define OPENFW_FASTFUNC    __attribute__((section(".fast_ramtext")))
+#define OPENFW_UI_FASTFUNC __attribute__((section(".ui_fast.text")))
+#define OPENFW_FAST_RODATA __attribute__((section(".fast_rodata")))
+#define OPENFW_SRAM_HI     __attribute__((section(".bss_hi")))
 #endif
 
 /* SPI NOR XIP mode detected at boot (startup.c) */
@@ -198,6 +202,7 @@ int         keys_event_pending(void);
 key_id_t    keys_flush_events(void); /* held key at the queue boundary */
 void        keys_ignore_held(void); /* start a screen transition, suppress the exiting press */
 key_id_t    keys_state(uint32_t *since_ms);
+int         keys_take_resync(key_id_t *out_held);
 int         keys_last_activity(uint32_t *t_ms); /* 1 + time of last debounced edge */
 void        keys_inject(key_id_t key, uint8_t pressed); /* bench runs: queue a synthetic edge (task context) */
 
@@ -315,6 +320,7 @@ int16_t             recorder_get_rms_dbfs_x10(void);
 int                 recorder_start(exfat_vol_t *vol, int sd_mounted);
 void                recorder_poll(void);
 int                 recorder_stop(void);
+int                 recorder_is_active(void);
 int                 recorder_is_saving(void);
 int                 recorder_has_error(void);
 int                 recorder_is_vor_waiting(void);
@@ -323,11 +329,16 @@ uint32_t            recorder_get_committed_bytes(void);
 uint32_t            recorder_get_flushed_wav_bytes(void);
 int                 recorder_live_entry(const exfat_vol_t *vol, const char *name, exfat_entry_t *entry);
 uint32_t            recorder_get_created_timestamp(void);
+uint32_t            recorder_get_modified_timestamp(void);
+uint32_t            recorder_get_first_cluster(void);
 const char         *recorder_get_filename(void);
 int                 recorder_is_recording_file(const char *name); /* /record/<name> is open for recording */
 uint32_t            recorder_rec_index_of(const char *name);      /* NNNN of REC_NNNN.wav, else 0 (pure) */
 uint32_t            recorder_get_rec_index(void);                 /* STAT rec_idx: the file being written, 0 none */
 uint32_t            recorder_get_split_count(void);               /* > 0 when 2 GiB auto-split started new file(s) */
+uint32_t            recorder_get_session_seq(void);               /* monotonic count of recorder file starts */
+int                 openfw_is_fg_rec_active(void);                /* foreground REC-switch recording owns recorder */
+int                 openfw_rec_lowbatt_check(void);               /* < 3450 mV cutoff + 100 mV hysteresis (main.c) */
 
 /* USB Mass Storage Full-Speed MUSB & PHY Plug Detect (usb_musb.c) */
 typedef int (*usb_audio_cfg_cb_t)(int set, uint8_t cfg[4], int16_t *rms_x10, uint16_t *clips);

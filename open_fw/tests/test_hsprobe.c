@@ -45,6 +45,7 @@ static int      s_btn_on_ch      = 3;   /* SARADC channel wired to the "headset 
 static int      s_btn_needs_bias = 1;   /* button visible only with MICBIAS on */
 static int      s_dac_busy       = 0;
 static int      s_recorder_saving = 0;
+static int      s_recorder_active = 0;
 static uint32_t s_probe_t0       = 0u;
 
 /* Observations */
@@ -142,6 +143,7 @@ void wdt_feed(void) {}
 void rtc_get(rtc_datetime_t *dt) { memset(dt, 0, sizeof(*dt)); dt->year = 2026; dt->month = 11; dt->day = 24; dt->hour = 12; }
 uint32_t rtc_to_dos_timestamp(const rtc_datetime_t *dt) { (void)dt; return 0x5B780000u; }
 int recorder_is_saving(void) { return s_recorder_saving; }
+int recorder_is_active(void) { return s_recorder_active; }
 int audio_dac_is_busy(void) { return s_dac_busy; }
 
 /* Mock codec capture: mimics the register side effects of audio_dma.c. */
@@ -488,6 +490,9 @@ static void test_full_run(const char *img_path)
     s_recorder_saving = 1;
     assert(hsprobe_run(&ctx) == HSP_RC_BUSY);
     s_recorder_saving = 0;
+    s_recorder_active = 1;
+    assert(hsprobe_run(&ctx) == HSP_RC_BUSY);
+    s_recorder_active = 0;
     s_dac_busy = 1;
     assert(hsprobe_run(&ctx) == HSP_RC_BUSY);
     s_dac_busy = 0;

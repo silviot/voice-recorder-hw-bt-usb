@@ -38,17 +38,8 @@ const char *bt_entropy_mic_status_str(int st)
 
 static int adc_busy(void)
 {
-    if (audio_dac_is_running() || recorder_is_saving() || recorder_is_vor_waiting()) {
-        return 1;
-    }
-    if (!recorder_has_error()) {
-        return 0;
-    }
-    /* After a write error the recorder can still hold the capture without saving; after a failed start it does not.
-     * Frames advancing over more than one DMA slot (128 ms) tell the two apart. */
-    uint32_t f0 = audio_get_frames();
-    vTaskDelay(pdMS_TO_TICKS(150));
-    return audio_get_frames() != f0;
+    return (audio_dac_is_running() || recorder_is_active() || recorder_is_saving() || recorder_is_vor_waiting())
+         ? 1 : 0;
 }
 
 /* Back to the boot-time analogue state after the collection (review finding: every BT entry used to leave the mic PGA
