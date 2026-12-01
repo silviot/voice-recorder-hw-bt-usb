@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/audiobooks/ — Audiobooks Library</title>
+<style>
+:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa}}
+body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+h1{margin-top:0;font-size:1.45rem}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
+code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
+.nav{font-size:.9rem;color:var(--mut);margin-bottom:1rem}
+</style>
+</head>
+<body>
+<div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
+<h1><code>/audiobooks/</code> — Audiobooks Library</h1>
+<p>Organize audiobooks in 2 levels (or 1 level, which groups automatically under <strong>Other</strong>):</p>
+<pre>/audiobooks/
+  Stevenson/
+    Jekyll Hyde/
+      01 Story of the Door.wav
+      01 Story of the Door.cwx   (optional timed text)
+      .autoplay.state            (managed automatically by OpenFW)
+  Flat Book/
+    01 Chapter One.wav           (grouped under "Other")</pre>
+<ul>
+<li><strong>Auto-hide Home tile:</strong> The <strong>Books</strong> tile stays hidden on Home until at least one <code>.wav</code> exists under <code>/audiobooks/</code> (<code>README.html</code> is ignored).</li>
+<li><strong>Auto-continue &amp; resume:</strong> Chapters advance automatically and save per-chapter progress/completion in <code>.autoplay.state</code> (no <code>.autoplay</code> marker file needed).</li>
+<li><strong>Safety:</strong> <code>Hold OK</code> deletion is disabled in Books.</li>
+<li><strong>Navigation:</strong> <code>VOL+</code>/<code>VOL&minus;</code> jumps between Authors at root, or &plusmn;5 chapters inside a book.</li>
+</ul>
+<h2>Converting <code>.m4b</code> or Audio Folders</h2>
+<pre>python3 tools/media_to_device.py --mode books --mount /media/USER/OPENFW book.m4b</pre>
+<p>Outputs 16 kHz mono Microsoft IMA-ADPCM <code>.wav</code> files (~28 MB/hr), zero-padded (<code>01 ..</code> / <code>001 ..</code>), &le; 63 UTF-8 byte filenames, &le; 159 byte paths, plus optional <code>CWX1</code> <code>.cwx</code> from <code>.lrc</code>/<code>.srt</code>/<code>.vtt</code>.</p>
+</body>
+</html>

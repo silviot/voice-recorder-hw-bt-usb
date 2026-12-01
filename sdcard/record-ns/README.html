@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/record-ns/ — External / No-Sync Recordings</title>
+<style>
+:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa}}
+body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+h1{margin-top:0;font-size:1.45rem}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
+code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
+.nav{font-size:.9rem;color:var(--mut);margin-bottom:1rem}
+</style>
+</head>
+<body>
+<div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
+<h1><code>/record-ns/</code> — External / No-Sync Recordings</h1>
+<p>Place externally created or already-transcribed recordings (<code>.wav</code> + optional <code>.cwx</code>) here when you want them in <strong>Files</strong> without syncing them back to your phone.</p>
+<ul>
+<li><strong>Home &rarr; Files:</strong> Merged flat with <a href="../record/README.html"><code>/record/</code></a> and sorted strictly by modification timestamp (newest first), so files appear at their real date.</li>
+<li><strong>No Sync:</strong> Excluded from Bluetooth phone <code>+XREC</code> sync and from <code>tools/usb_sync.py</code>.</li>
+<li><strong>Playback &amp; Transcripts:</strong> Supports per-file resume, <code>.cwx</code> timed text (hold <code>OK</code> 500 ms during playback to toggle text vs. standard player), and <code>Hold OK</code> delete in the <strong>Files</strong> list.</li>
+</ul>
+<h2>Exporting Cassini Meetings Here</h2>
+<pre>python3 tools/cassini_to_device.py --to-device meeting.cassini.opus
+# or explicitly:
+python3 tools/cassini_to_device.py --mount /media/USER/OPENFW meeting.cassini.opus</pre>
+<p>Filenames must stay &le; 63 UTF-8 bytes. Never put audio files in <a href="../cassini/README.html"><code>/cassini/</code></a>.</p>
+</body>
+</html>

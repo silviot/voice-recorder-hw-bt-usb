@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cassini OpenFW — microSD Card Layout</title>
+<style>
+:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa}}
+body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+h1,h2{line-height:1.25;margin-top:1.4em}h1{margin-top:0;font-size:1.5rem}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.92rem}
+th,td{border:1px solid var(--bd);padding:.5rem .65rem;text-align:left;vertical-align:top}
+th{background:var(--card)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
+code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
+.note{padding:.7rem .9rem;border-left:3px solid var(--acc);background:var(--card);margin:1rem 0}
+</style>
+</head>
+<body>
+<h1>Cassini OpenFW — microSD Card Layout</h1>
+<p>In Cassini OpenFW, <strong>the top-level folder decides how audio behaves</strong>. No manual marker files are required.</p>
+<table>
+<thead><tr><th>Folder</th><th>Home Tile</th><th>Playback &amp; Resume</th><th>Delete (Hold OK)</th><th>Phone +XREC Sync</th></tr></thead>
+<tbody>
+<tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Files</td><td>Device <code>REC_*.wav</code> + transcripts; merged newest-first by timestamp; per-file resume</td><td>Yes (.wav + .cwx)</td><td>Yes</td></tr>
+<tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Files</td><td>External/no-sync recordings; merged newest-first into Files; per-file resume</td><td>Yes (.wav + .cwx)</td><td>No</td></tr>
+<tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td>2-level <code>Author/Book/Chapter.wav</code>; auto-continue + per-chapter <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
+<tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td>2-level <code>Artist/Album/Track.wav</code>; continuous album + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
+<tr><td><a href="cassini/README.html"><code>/cassini/</code></a></td><td><em>Internal</em></td><td>Device state only (<code>settings.bin</code>, <code>last_loc.bin</code>); never scanned for audio</td><td>—</td><td>Internal</td></tr>
+</tbody>
+</table>
+<p>* <strong>Books</strong> and <strong>Music</strong> tiles stay hidden on Home until at least one playable <code>.wav</code> exists in that library (<code>README.html</code> files are ignored).</p>
+<div class="note"><strong>Root files:</strong> <code>cassini.key</code>, <code>bt_*.bin</code>, and firmware <code>update.up</code> stay at card root (<code>/</code>).</div>
+<h2>Formats &amp; Path Limits</h2>
+<ul>
+<li><strong>Audio:</strong> <code>.wav</code> (16-bit PCM or Microsoft IMA-ADPCM <code>0x0011</code>; mono or stereo at DAC PLL rates such as 16000, 22050, 32000, 44100, 48000 Hz) + optional matching <code>.cwx</code> timed-text sidecar.</li>
+<li><strong>Limits:</strong> Filenames &le; 63 UTF-8 bytes (BMP characters); full SD path &le; 159 UTF-8 bytes; avoid <code>/\:*?"&lt;&gt;|</code> and leading dots.</li>
+</ul>
+<h2>Host Conversion Tools</h2>
+<pre>python3 tools/media_to_device.py --mode books --mount /media/USER/OPENFW book.m4b
+python3 tools/media_to_device.py --mode music --mount /media/USER/OPENFW ./AlbumDir
+python3 tools/cassini_to_device.py --to-device meeting.cassini.opus</pre>
+</body>
+</html>

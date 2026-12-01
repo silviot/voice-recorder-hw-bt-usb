@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/music/ — Music Library</title>
+<style>
+:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa}}
+body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+h1{margin-top:0;font-size:1.45rem}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
+code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
+.nav{font-size:.9rem;color:var(--mut);margin-bottom:1rem}
+</style>
+</head>
+<body>
+<div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
+<h1><code>/music/</code> — Music Library</h1>
+<p>Organize music in 2 levels (or 1 level, grouped automatically under <strong>Other</strong>):</p>
+<pre>/music/
+  Nina Simone/
+    Pastel Blues/
+      01 Be My Husband.wav
+      01 Be My Husband.cwx       (optional timed lyrics)</pre>
+<ul>
+<li><strong>Auto-hide Home tile:</strong> The <strong>Music</strong> tile stays hidden on Home until at least one <code>.wav</code> exists under <code>/music/</code> (<code>README.html</code> is ignored).</li>
+<li><strong>Playback &amp; Shuffle:</strong> Plays albums continuously and provides zero-repeat <strong>Shuffle all</strong> with deterministic <code>PREV</code>. Tracks always start from <code>0:00</code> with zero <code>.autoplay.state</code> files written in <code>/music/</code>.</li>
+<li><strong>Player Controls:</strong> Short tap <code>PREV</code>/<code>NEXT</code> skips tracks (<code>PREV</code> restarts current track if &ge; 3 s in); hold enters the Speed dial scrub; hold <code>OK</code> (500 ms) toggles <code>.cwx</code> lyrics when present.</li>
+<li><strong>Safety:</strong> <code>Hold OK</code> deletion is disabled in Music.</li>
+</ul>
+<h2>Converting Albums</h2>
+<pre>python3 tools/media_to_device.py --mode music --mount /media/USER/OPENFW ./AlbumDir
+# optional 22.05 kHz stereo:
+python3 tools/media_to_device.py --mode music --rate 22050 --mount /media/USER/OPENFW ./AlbumDir</pre>
+<p>Defaults to 32 kHz stereo Microsoft IMA-ADPCM <code>.wav</code> (supports 22.05 / 32 / 44.1 / 48 kHz DAC PLL rates) + optional <code>.cwx</code> lyrics from <code>.lrc</code>/<code>.srt</code>/<code>.vtt</code>.</p>
+</body>
+</html>

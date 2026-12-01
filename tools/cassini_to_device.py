@@ -9,6 +9,12 @@ selected ``cassini.words.v1`` transcript without reordering speaker turns, and w
      16 kHz mono 16-bit PCM (with ``--pcm``), compatible with ``open_fw/src/wav.c``.
   2. ``<stem>.cwx`` — compact CWX1 binary timed-word index with second-granularity
      seek table and speaker palette, compatible with ``open_fw/src/cwx.c``.
+
+When exporting directly to a mounted OpenFW SD card (``--to-device`` or
+``--mount <sd_root>``), files are placed in ``<sd_root>/record-ns/`` so they
+appear in Home -> Files sorted by timestamp without being re-uploaded over
+Bluetooth ``+XREC`` phone sync (``/record/`` is for device recordings and
+``/cassini/`` is strictly internal device state).
 """
 
 from __future__ import annotations
@@ -16,6 +22,11 @@ from __future__ import annotations
 import argparse
 import array
 import base64
+import contextlib
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 import gzip
 import hashlib
 import json
@@ -27,9 +38,17 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import sd_provision  # noqa: E402
+import usb_sync  # noqa: E402
 
 
 CWX_MAGIC = b"CWX1"
@@ -44,6 +63,11 @@ CWX_FLAG_LOW_CONF = 0x02
 SAMPLE_RATE_HZ = 16000
 IMA_BLOCK_ALIGN = 256
 IMA_SAMPLES_PER_BLOCK = 505  # 1 sample in 4-byte block header + 252 bytes * 2 nibbles
+MAX_WAV_FILE_BYTES = 0x7FFFFFFF  # < 2 GiB (REC_MAX_PCM_BYTES / AGENTS.md)
+MAX_PAYLOAD_RAW_BYTES = 64 * 1024 * 1024  # 64 MiB cap on manifest/transcript JSON
+
+_CAS_PUBLISH_LOCKS_MUTEX = threading.Lock()
+_CAS_PUBLISH_LOCAL_LOCKS: Dict[str, threading.Lock] = {}
 
 IMA_STEP_TABLE: Tuple[int, ...] = (
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
@@ -306,7 +330,12 @@ def decode_chunked_json_payload(
         raise ValueError(f"Invalid padded base64url length in {prefix_u}")
     gz_bytes = base64.urlsafe_b64decode(b64_data)
 
-    max_raw = (expected_raw_bytes if expected_raw_bytes is not None else 64 * 1024 * 1024)
+    if expected_raw_bytes is not None:
+        if expected_raw_bytes <= 0 or expected_raw_bytes > MAX_PAYLOAD_RAW_BYTES:
+            raise ValueError(
+                f"Declared rawBytes ({expected_raw_bytes}) for {prefix_u} outside allowed 1..{MAX_PAYLOAD_RAW_BYTES} range"
+            )
+    max_raw = expected_raw_bytes if expected_raw_bytes is not None else MAX_PAYLOAD_RAW_BYTES
     decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
     raw = decomp.decompress(gz_bytes, max_raw + 1)
     if len(raw) > max_raw or decomp.unconsumed_tail:
@@ -676,13 +705,87 @@ def encode_ima_adpcm_mono(samples: Sequence[int]) -> Tuple[bytes, int]:
     return bytes(out), n_samples
 
 
-def write_pcm_wav(path: Path, samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> None:
+def _fsync_dir(path: Path) -> None:
+    if os.name == "nt":  # pragma: no cover
+        return
+    dir_fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+@contextlib.contextmanager
+def _publish_dir_lock(out_dir: Path) -> Iterator[None]:
+    """Serialize destination overwrite check & WAV+CWX publication per out_dir."""
+    resolved = str(out_dir.resolve())
+    with _CAS_PUBLISH_LOCKS_MUTEX:
+        tlock = _CAS_PUBLISH_LOCAL_LOCKS.get(resolved)
+        if tlock is None:
+            tlock = threading.Lock()
+            _CAS_PUBLISH_LOCAL_LOCKS[resolved] = tlock
+    with tlock:
+        if fcntl is None:  # pragma: no cover
+            if os.name == "nt":
+                import msvcrt  # type: ignore[import-not-found]
+                lock_file = out_dir / ".openfw_cassini.lock"
+                fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    try:
+                        yield
+                    finally:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                finally:
+                    os.close(fd)
+                return
+            yield
+            return
+        dir_fd = os.open(str(out_dir), os.O_RDONLY)
+        try:
+            fcntl.flock(dir_fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(dir_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            os.close(dir_fd)
+
+
+def _stage_write_bytes(dest_dir: Path, prefix: str, suffix: str, data: bytes) -> Path:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tf = tempfile.NamedTemporaryFile(dir=dest_dir, prefix=prefix, suffix=suffix, delete=False)
+    tmp_path = Path(tf.name)
+    try:
+        try:
+            tf.write(data)
+            tf.flush()
+            os.fsync(tf.fileno())
+        finally:
+            tf.close()
+        return tmp_path
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def build_pcm_wav_bytes(samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> bytes:
+    if len(samples) == 0:
+        raise ValueError("Audio contains zero samples")
     arr = array.array("h", samples)
     if sys.byteorder != "little":
         arr.byteswap()
     pcm_bytes = arr.tobytes()
     data_size = len(pcm_bytes)
     riff_size = 4 + 24 + 8 + data_size
+    total_size = 8 + riff_size
+    if total_size > MAX_WAV_FILE_BYTES:
+        raise ValueError(f"WAV file size {total_size} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
     hdr = struct.pack(
         "<4sI4s4sIHHIIHH4sI",
         b"RIFF",
@@ -699,10 +802,12 @@ def write_pcm_wav(path: Path, samples: Sequence[int], sample_rate: int = SAMPLE_
         b"data",
         data_size,
     )
-    path.write_bytes(hdr + pcm_bytes)
+    return hdr + pcm_bytes
 
 
-def write_ima_adpcm_wav(path: Path, samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> None:
+def build_ima_adpcm_wav_bytes(samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> bytes:
+    if len(samples) == 0:
+        raise ValueError("Audio contains zero samples")
     adpcm_bytes, true_samples = encode_ima_adpcm_mono(samples)
     byte_rate = (sample_rate * IMA_BLOCK_ALIGN) // IMA_SAMPLES_PER_BLOCK
     # RIFF(12) + fmt(28) + fact(12) + data_hdr(8) + adpcm_bytes
@@ -722,8 +827,33 @@ def write_ima_adpcm_wav(path: Path, samples: Sequence[int], sample_rate: int = S
     fact_chunk = struct.pack("<4sII", b"fact", 4, true_samples)
     data_hdr = struct.pack("<4sI", b"data", len(adpcm_bytes))
     riff_size = 4 + len(fmt_chunk) + len(fact_chunk) + len(data_hdr) + len(adpcm_bytes)
+    total_size = 8 + riff_size
+    if total_size > MAX_WAV_FILE_BYTES:
+        raise ValueError(f"WAV file size {total_size} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
     riff_hdr = struct.pack("<4sI4s", b"RIFF", riff_size, b"WAVE")
-    path.write_bytes(riff_hdr + fmt_chunk + fact_chunk + data_hdr + adpcm_bytes)
+    return riff_hdr + fmt_chunk + fact_chunk + data_hdr + adpcm_bytes
+
+
+def write_pcm_wav(path: Path, samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> None:
+    payload = build_pcm_wav_bytes(samples, sample_rate=sample_rate)
+    stage = _stage_write_bytes(path.parent, f".{path.name}.", ".tmp", payload)
+    try:
+        stage.replace(path)
+        _fsync_dir(path.parent)
+    except Exception:
+        stage.unlink(missing_ok=True)
+        raise
+
+
+def write_ima_adpcm_wav(path: Path, samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> None:
+    payload = build_ima_adpcm_wav_bytes(samples, sample_rate=sample_rate)
+    stage = _stage_write_bytes(path.parent, f".{path.name}.", ".tmp", payload)
+    try:
+        stage.replace(path)
+        _fsync_dir(path.parent)
+    except Exception:
+        stage.unlink(missing_ok=True)
+        raise
 
 
 def read_wav_mono_16k(wav_path: Path) -> List[int]:
@@ -782,6 +912,16 @@ def decode_audio_with_ffmpeg(input_path: Path) -> List[int]:
     return list(arr)
 
 
+def _clamp_utf8_stem(text: str, max_bytes: int = 59) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    cut = max_bytes
+    while cut > 0 and (raw[cut] & 0xC0) == 0x80:
+        cut -= 1
+    return raw[:cut].decode("utf-8", errors="strict").rstrip("._ ") or "cassini"
+
+
 def _derive_stem(input_path: Path) -> str:
     name = input_path.name
     for suffix in (".cassini.opus", ".cassini.ogg", ".opus", ".ogg"):
@@ -791,7 +931,30 @@ def _derive_stem(input_path: Path) -> str:
     else:
         name = input_path.stem
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "cassini"
-    return safe
+    return _clamp_utf8_stem(safe, 59)
+
+
+def _validate_staged_cwx(path: Path, expected_bytes: bytes) -> None:
+    actual = path.read_bytes()
+    if len(actual) < 64 or actual[:4] != CWX_MAGIC or actual != expected_bytes:
+        raise ValueError(f"Staged CWX validation failed for {path}")
+
+
+def _validate_staged_wav(path: Path, *, pcm: bool, expected_len: int) -> None:
+    st_size = path.stat().st_size
+    min_hdr = 44 if pcm else 60
+    if st_size != expected_len or st_size <= min_hdr or st_size > MAX_WAV_FILE_BYTES:
+        raise ValueError(f"Staged WAV size validation failed for {path} (got {st_size}, expected {expected_len})")
+    with path.open("rb") as f:
+        hdr = f.read(min_hdr)
+    if len(hdr) < min_hdr or hdr[:4] != b"RIFF" or hdr[8:12] != b"WAVE":
+        raise ValueError(f"Staged WAV RIFF/WAVE header invalid for {path}")
+    data_tag_off = 36 if pcm else 52
+    if hdr[data_tag_off : data_tag_off + 4] != b"data":
+        raise ValueError(f"Staged WAV missing data chunk at offset {data_tag_off} in {path}")
+    data_sz = struct.unpack_from("<I", hdr, data_tag_off + 4)[0]
+    if min_hdr + data_sz != st_size:
+        raise ValueError(f"Staged WAV data chunk length mismatch in {path}: {min_hdr + data_sz} != {st_size}")
 
 
 def convert_cassini(
@@ -801,6 +964,7 @@ def convert_cassini(
     pcm: bool = False,
     wav_in: Optional[Path] = None,
     cwx_only: bool = False,
+    overwrite: bool = False,
 ) -> Tuple[Optional[Path], Path]:
     manifest, transcript, _ = load_cassini_document(input_path, transcript_id=transcript_id)
     out_dir = output_dir or input_path.parent
@@ -808,20 +972,117 @@ def convert_cassini(
     stem = _derive_stem(input_path)
 
     cwx_path = out_dir / f"{stem}.cwx"
-    cwx_bytes = build_cwx_bytes(manifest, transcript, fallback_title=stem)
-    cwx_path.write_bytes(cwx_bytes)
+    wav_path: Optional[Path] = None if cwx_only else (out_dir / f"{stem}.wav")
 
-    wav_path: Optional[Path] = None
-    if not cwx_only:
-        wav_path = out_dir / f"{stem}.wav"
+    if cwx_path.is_dir():
+        raise IsADirectoryError(f"Destination CWX path is a directory: {cwx_path}")
+    if wav_path is not None and wav_path.is_dir():
+        raise IsADirectoryError(f"Destination WAV path is a directory: {wav_path}")
+    if not overwrite:
+        if cwx_path.exists():
+            raise FileExistsError(
+                f"Destination CWX already exists: {cwx_path} (pass --overwrite to replace)"
+            )
+        if wav_path is not None and wav_path.exists():
+            raise FileExistsError(
+                f"Destination WAV already exists: {wav_path} (pass --overwrite to replace)"
+            )
+
+    cwx_bytes = build_cwx_bytes(manifest, transcript, fallback_title=stem)
+    wav_bytes: Optional[bytes] = None
+    if wav_path is not None:
         if wav_in is not None:
             samples = read_wav_mono_16k(wav_in)
         else:
             samples = decode_audio_with_ffmpeg(input_path)
         if pcm:
-            write_pcm_wav(wav_path, samples, SAMPLE_RATE_HZ)
+            wav_bytes = build_pcm_wav_bytes(samples, SAMPLE_RATE_HZ)
         else:
-            write_ima_adpcm_wav(wav_path, samples, SAMPLE_RATE_HZ)
+            wav_bytes = build_ima_adpcm_wav_bytes(samples, SAMPLE_RATE_HZ)
+
+    stage_cwx: Optional[Path] = None
+    stage_wav: Optional[Path] = None
+    uniq = f"{os.getpid()}.{threading.get_ident()}"
+    bak_wav = out_dir / f".{stem}.wav.bak.{uniq}"
+    bak_cwx = out_dir / f".{stem}.cwx.bak.{uniq}"
+    moved_wav = False
+    moved_cwx = False
+    pub_wav = False
+    pub_cwx = False
+    try:
+        stage_cwx = _stage_write_bytes(out_dir, f".{stem}.stage.", ".cwx", cwx_bytes)
+        _validate_staged_cwx(stage_cwx, cwx_bytes)
+        if wav_path is not None and wav_bytes is not None:
+            stage_wav = _stage_write_bytes(out_dir, f".{stem}.stage.", ".wav", wav_bytes)
+            _validate_staged_wav(stage_wav, pcm=pcm, expected_len=len(wav_bytes))
+
+        with _publish_dir_lock(out_dir):
+            if cwx_path.is_dir():
+                raise IsADirectoryError(f"Destination CWX path is a directory: {cwx_path}")
+            if wav_path is not None and wav_path.is_dir():
+                raise IsADirectoryError(f"Destination WAV path is a directory: {wav_path}")
+            if not overwrite:
+                if cwx_path.exists():
+                    raise FileExistsError(
+                        f"Destination CWX already exists: {cwx_path} (pass --overwrite to replace)"
+                    )
+                if wav_path is not None and wav_path.exists():
+                    raise FileExistsError(
+                        f"Destination WAV already exists: {wav_path} (pass --overwrite to replace)"
+                    )
+
+            try:
+                if wav_path is not None and wav_path.exists():
+                    wav_path.replace(bak_wav)
+                    moved_wav = True
+                if cwx_path.exists():
+                    cwx_path.replace(bak_cwx)
+                    moved_cwx = True
+                if wav_path is not None and stage_wav is not None:
+                    stage_wav.replace(wav_path)
+                    pub_wav = True
+                stage_cwx.replace(cwx_path)
+                pub_cwx = True
+            except Exception:
+                if pub_cwx:
+                    cwx_path.unlink(missing_ok=True)
+                if moved_cwx and bak_cwx.exists():
+                    try:
+                        bak_cwx.replace(cwx_path)
+                    except OSError:
+                        pass
+                if wav_path is not None:
+                    if pub_wav:
+                        if moved_wav and bak_wav.exists():
+                            try:
+                                bak_wav.replace(wav_path)
+                            except OSError:
+                                pass
+                        else:
+                            wav_path.unlink(missing_ok=True)
+                    elif moved_wav and bak_wav.exists():
+                        try:
+                            bak_wav.replace(wav_path)
+                        except OSError:
+                            pass
+                raise
+
+            if moved_wav:
+                try:
+                    bak_wav.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if moved_cwx:
+                try:
+                    bak_cwx.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            _fsync_dir(out_dir)
+    finally:
+        if stage_cwx is not None:
+            stage_cwx.unlink(missing_ok=True)
+        if stage_wav is not None:
+            stage_wav.unlink(missing_ok=True)
 
     return wav_path, cwx_path
 
@@ -1028,6 +1289,63 @@ def run_self_test() -> int:
         assert wav_out is not None and wav_out.exists()
         assert cwx_out.exists()
 
+        # Verify stem clamp <= 59 B (<= 63 B with .wav/.cwx) and --mount -> /record-ns/ provisioning
+        long_stem = _derive_stem(tmp / ("long_meeting_name_" * 5 + ".cassini.opus"))
+        assert len(long_stem.encode("utf-8")) <= 59
+        assert len(f"{long_stem}.wav".encode("utf-8")) <= 63
+        assert _clamp_utf8_stem("Č" * 35, 59).encode("utf-8") == ("Č" * 29).encode("utf-8")
+
+        # Missing --mount must fail cleanly without creating directory
+        missing_mnt = tmp / "missing_sd_mnt"
+        assert main([str(ogg_path), "--mount", str(missing_mnt), "--wav-in", str(wav_in_path)]) != 0
+        assert not missing_mnt.exists()
+
+        sd_mnt = tmp / "sd_mnt"
+        sd_mnt.mkdir()
+        rc_mnt = main([str(ogg_path), "--mount", str(sd_mnt), "--wav-in", str(wav_in_path)])
+        assert rc_mnt == 0
+        assert (sd_mnt / "record-ns" / "meeting_demo.wav").is_file()
+        assert (sd_mnt / "record-ns" / "meeting_demo.cwx").is_file()
+        assert (sd_mnt / "record-ns" / "README.html").is_file()
+        assert (sd_mnt / "cassini" / "README.html").is_file()
+        assert not (sd_mnt / "cassini" / "meeting_demo.wav").exists()
+        assert not (sd_mnt / "record" / "meeting_demo.wav").exists()
+
+        # Colliding 59-byte stem must fail when overwrite=False without touching existing files
+        col_dir = tmp / "col_out"
+        stem_pref = "SamePrefix_" * 6  # >59 bytes
+        ogg_a = tmp / f"{stem_pref}A.cassini.opus"
+        ogg_b = tmp / f"{stem_pref}B.cassini.opus"
+        ogg_a.write_bytes(ogg_ok)
+        ogg_b.write_bytes(ogg_ok)
+        w_a, c_a = convert_cassini(ogg_a, output_dir=col_dir, wav_in=wav_in_path)
+        assert w_a is not None
+        orig_w_a = w_a.read_bytes()
+        orig_c_a = c_a.read_bytes()
+        col_rejected = False
+        try:
+            convert_cassini(ogg_b, output_dir=col_dir, wav_in=wav_in_path, overwrite=False)
+        except FileExistsError:
+            col_rejected = True
+        assert col_rejected
+        assert w_a.read_bytes() == orig_w_a and c_a.read_bytes() == orig_c_a
+
+        # Failed decode with overwrite=True must preserve existing WAV+CWX and leave no temp files
+        bad_wav = tmp / "bad_zero.wav"
+        bad_wav.write_bytes(b"NOT_A_WAV")
+        dec_err = False
+        try:
+            convert_cassini(ogg_b, output_dir=col_dir, wav_in=bad_wav, overwrite=True)
+        except ValueError:
+            dec_err = True
+        assert dec_err
+        assert w_a.read_bytes() == orig_w_a and c_a.read_bytes() == orig_c_a
+        assert sorted(p.name for p in col_dir.iterdir()) == [c_a.name, w_a.name]
+
+        # Retry after interrupted overwrite succeeds cleanly
+        w_retry, c_retry = convert_cassini(ogg_b, output_dir=col_dir, wav_in=wav_in_path, overwrite=True)
+        assert w_retry == w_a and c_retry == c_a and w_retry.is_file() and c_retry.is_file()
+
         # Verify CWX binary structure in Python.
         cwx_data = cwx_out.read_bytes()
         magic, ver, spk_cnt, dur_ms, word_cnt, spk_off, seek_off, seek_cnt, words_off, title_raw = struct.unpack_from(
@@ -1207,11 +1525,29 @@ int main(int argc, char **argv) {
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", nargs="?", type=Path, help="Input .cassini.opus / .ogg file")
-    ap.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory")
+    dest_grp = ap.add_mutually_exclusive_group()
+    dest_grp.add_argument(
+        "-o", "--output-dir",
+        type=Path,
+        default=None,
+        help="Output directory (for device SD exports, use /record-ns/, never /cassini/)",
+    )
+    dest_grp.add_argument(
+        "--mount",
+        type=Path,
+        default=None,
+        help="Mounted OpenFW SD root: provisions SD dirs/README.html and writes into <mount>/record-ns/",
+    )
+    dest_grp.add_argument(
+        "--to-device",
+        action="store_true",
+        help="Auto-detect mounted OpenFW SD card, provision it, and write into /record-ns/",
+    )
     ap.add_argument("--transcript", default=None, help="Transcript ID to export")
     ap.add_argument("--pcm", action="store_true", help="Write 16-bit PCM WAV instead of IMA-ADPCM")
     ap.add_argument("--wav-in", type=Path, default=None, help="Pre-decoded 16 kHz mono WAV audio source")
     ap.add_argument("--cwx-only", action="store_true", help="Write only .cwx (skip .wav)")
+    ap.add_argument("--overwrite", action="store_true", help="Overwrite existing .wav/.cwx outputs")
     ap.add_argument("--self-test", action="store_true", help="Run built-in verification suite")
     args = ap.parse_args(argv)
 
@@ -1220,13 +1556,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.input is None:
         ap.error("input file is required unless --self-test is specified")
 
+    out_dir = args.output_dir
+    if args.mount is not None or args.to_device:
+        if args.mount is not None:
+            if not args.mount.is_dir():
+                print(
+                    f"ERROR: Mountpoint directory does not exist: {args.mount} "
+                    "(use -o/--output-dir to create an offline directory).",
+                    file=sys.stderr,
+                )
+                return 1
+            mount_root = args.mount
+        else:
+            try:
+                mount_root = usb_sync.find_recorder_mountpoint(require_record=False)
+            except RuntimeError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 1
+        if mount_root is None:
+            print("ERROR: No mounted SL6801/OpenFW SD volume found; pass --mount <dir> or -o <dir>.", file=sys.stderr)
+            return 1
+        sd_provision.provision_sd_dir(mount_root, create_root=False)
+        out_dir = mount_root / "record-ns"
+
     wav_path, cwx_path = convert_cassini(
         args.input,
-        output_dir=args.output_dir,
+        output_dir=out_dir,
         transcript_id=args.transcript,
         pcm=args.pcm,
         wav_in=args.wav_in,
         cwx_only=args.cwx_only,
+        overwrite=args.overwrite,
     )
     if wav_path is not None:
         print(f"Wrote {wav_path} ({wav_path.stat().st_size} bytes)")

@@ -42,6 +42,8 @@ def unpack_rtc_time(raw: bytes) -> tuple[datetime.datetime, int]:
 def _open_openfw_client() -> openfw_usb.OpenFwUsbClient:
     try:
         tr = openfw_usb.open_live_transport()
+    except (openfw_usb.DevicePermissionError, PermissionError) as exc:
+        raise SystemExit(str(exc)) from exc
     except Exception as exc:
         try:
             import usb.core

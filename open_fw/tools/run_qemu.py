@@ -32,9 +32,26 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 
-DEFAULT_QEMU = "/tmp/sl6801-emu/work/build/qemu-system-arm"
+QEMU_CANDIDATES = (
+    "/var/tmp/sl6801-emu/work/build/qemu-system-arm",
+    "/tmp/sl6801-emu/work/build/qemu-system-arm",
+)
+
+
+def resolve_default_qemu() -> str:
+    for cand in QEMU_CANDIDATES:
+        if Path(cand).is_file():
+            return cand
+    return QEMU_CANDIDATES[0]
+
+
+DEFAULT_QEMU = resolve_default_qemu()
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BUILD_DIR = Path("/tmp/sl6801_openfw")
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+import sd_provision  # noqa: E402
+BUILD_DIR = Path(os.environ.get("OPENFW_BUILD_DIR", "/tmp/sl6801_openfw"))
 SL6801_ROM_SIZE = 0x5C000
 LCD_STRIDE = 128
 LCD_X_OFF = 26
@@ -252,6 +269,7 @@ def prepare_sd_image(img_path: Path, size_mb: int = 8) -> None:
     with img_path.open("wb") as f:
         f.truncate(size_mb * 1024 * 1024)
     subprocess.run([mkfs, "-q", "-b", "4096", "-c", "4096", str(img_path)], check=True)
+    sd_provision.provision_exfat_image(img_path, sdcard_dir=REPO_ROOT / "sdcard")
 
 
 def build_machine_arg(
@@ -337,6 +355,13 @@ def is_in_fault(pc: int, default_handler: int) -> bool:
     return abs(pc - default_handler) <= 8
 
 
+def resolve_qemu_bin(qemu_arg: str) -> str | None:
+    cand = Path(qemu_arg)
+    if os.sep in qemu_arg or (os.altsep and os.altsep in qemu_arg) or cand.is_absolute():
+        return os.path.abspath(qemu_arg) if cand.is_file() else None
+    return os.path.abspath(qemu_arg) if cand.is_file() else shutil.which(qemu_arg)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Boot & verify Cassini OpenFW in QEMU SL6801")
     ap.add_argument("--qemu", default=os.environ.get("QEMU_SL6801", DEFAULT_QEMU))
@@ -379,10 +404,11 @@ def main() -> int:
         print(f"ERROR: --scale must be >= 1 (got {args.scale})", file=sys.stderr)
         return 1
 
-    qemu_bin = Path(args.qemu)
-    if not qemu_bin.is_file():
-        print(f"ERROR: QEMU binary not found at {qemu_bin}", file=sys.stderr)
+    qemu_resolved = resolve_qemu_bin(args.qemu)
+    if not qemu_resolved or not Path(qemu_resolved).is_file():
+        print(f"ERROR: QEMU binary not found at {args.qemu}", file=sys.stderr)
         return 1
+    qemu_bin = Path(qemu_resolved)
     for req in (args.elf, args.stub, args.rom, args.flash):
         if not req.is_file():
             print(f"ERROR: Required input file missing: {req}", file=sys.stderr)

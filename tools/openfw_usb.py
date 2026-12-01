@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import datetime
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -88,6 +89,18 @@ CHG_STATE_NAMES = {
     1: "CHARGING",
     2: "FULL",
 }
+
+
+class OpenFwUsbError(RuntimeError):
+    """Base exception for OpenFW USB transport errors."""
+
+
+class DeviceNotFoundError(OpenFwUsbError, FileNotFoundError):
+    """Target USB device is not currently enumerated or ready."""
+
+
+class DevicePermissionError(OpenFwUsbError, PermissionError):
+    """Insufficient permissions to open/claim the target USB device."""
 
 
 @dataclass(frozen=True)
@@ -347,6 +360,14 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
             ctypes.c_uint16,
         ]
         lib.libusb_open_device_with_vid_pid.restype = ctypes.c_void_p
+        lib.libusb_get_device_list.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))]
+        lib.libusb_get_device_list.restype = ctypes.c_ssize_t
+        lib.libusb_free_device_list.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+        lib.libusb_free_device_list.restype = None
+        lib.libusb_get_device_descriptor.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.libusb_get_device_descriptor.restype = ctypes.c_int
+        lib.libusb_open.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        lib.libusb_open.restype = ctypes.c_int
         lib.libusb_kernel_driver_active.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.libusb_kernel_driver_active.restype = ctypes.c_int
         lib.libusb_detach_kernel_driver.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -386,21 +407,92 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
         if lib.libusb_init(ctypes.byref(self.ctx)) != 0:
             raise RuntimeError("libusb_init failed")
 
-        self.handle = lib.libusb_open_device_with_vid_pid(self.ctx, vid, pid)
+        self.handle = ctypes.c_void_p()
+        saw_access = False
+        saw_busy = False
+        last_other_rc: int | None = None
+        dev_list = ctypes.POINTER(ctypes.c_void_p)()
+        cnt = lib.libusb_get_device_list(self.ctx, ctypes.byref(dev_list))
+        if cnt >= 0 and dev_list:
+            try:
+                desc_buf = (ctypes.c_ubyte * 18)()
+                for i in range(cnt):
+                    dev = dev_list[i]
+                    if not dev:
+                        continue
+                    if lib.libusb_get_device_descriptor(dev, ctypes.cast(desc_buf, ctypes.c_void_p)) != 0:
+                        continue
+                    d_vid, d_pid = struct.unpack_from("<HH", bytes(desc_buf), 8)
+                    if d_vid == vid and d_pid == pid:
+                        h_tmp = ctypes.c_void_p()
+                        rc_open = lib.libusb_open(dev, ctypes.byref(h_tmp))
+                        if rc_open == 0 and h_tmp:
+                            self.handle = h_tmp.value
+                            break
+                        if rc_open == -3:  # LIBUSB_ERROR_ACCESS
+                            saw_access = True
+                        elif rc_open == -6:  # LIBUSB_ERROR_BUSY
+                            saw_busy = True
+                        elif rc_open not in (-4, -5):
+                            last_other_rc = rc_open
+            finally:
+                lib.libusb_free_device_list(dev_list, 1)
+        else:
+            self.handle = lib.libusb_open_device_with_vid_pid(self.ctx, vid, pid)
+
         if not self.handle:
             lib.libusb_exit(self.ctx)
-            self.ctx = ctypes.c_void_p()
+            self.handle = None
+            self.ctx = None
+            if saw_access:
+                raise PermissionError(
+                    f"Permission denied opening Cassini OpenFW ({vid:04x}:{pid:04x}); try sudo."
+                )
+            if saw_busy:
+                raise OSError(
+                    errno.EBUSY,
+                    f"Cassini OpenFW ({vid:04x}:{pid:04x}) is busy ({-6}).",
+                )
+            if last_other_rc is not None:
+                raise RuntimeError(
+                    f"libusb_open failed for Cassini OpenFW ({vid:04x}:{pid:04x}) ({last_other_rc})."
+                )
             raise FileNotFoundError(
-                f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found or permission denied."
+                f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found."
             )
 
         self._reattach = False
-        if lib.libusb_kernel_driver_active(self.handle, 0) == 1:
+        rc_active = lib.libusb_kernel_driver_active(self.handle, 0)
+        if rc_active < 0 and rc_active != -12:
+            lib.libusb_close(self.handle)
+            lib.libusb_exit(self.ctx)
+            self.handle = None
+            self.ctx = None
+            if rc_active == -3:
+                raise PermissionError(f"libusb_kernel_driver_active failed ({rc_active}); try sudo")
+            if rc_active in (-4, -5):
+                raise FileNotFoundError(
+                    f"Cassini OpenFW ({vid:04x}:{pid:04x}) disconnected ({rc_active})."
+                )
+            if rc_active == -6:
+                raise OSError(errno.EBUSY, f"libusb_kernel_driver_active busy ({rc_active})")
+            raise RuntimeError(f"libusb_kernel_driver_active failed ({rc_active})")
+        if rc_active == 1:
             rc = lib.libusb_detach_kernel_driver(self.handle, 0)
             if rc != 0:
                 lib.libusb_close(self.handle)
                 lib.libusb_exit(self.ctx)
-                raise PermissionError(f"libusb_detach_kernel_driver failed ({rc}); try sudo")
+                self.handle = None
+                self.ctx = None
+                if rc == -3:
+                    raise PermissionError(f"libusb_detach_kernel_driver failed ({rc}); try sudo")
+                if rc in (-4, -5):
+                    raise FileNotFoundError(
+                        f"Cassini OpenFW ({vid:04x}:{pid:04x}) disconnected during detach ({rc})."
+                    )
+                if rc == -6:
+                    raise OSError(errno.EBUSY, f"libusb_detach_kernel_driver busy ({rc})")
+                raise RuntimeError(f"libusb_detach_kernel_driver failed ({rc})")
             self._reattach = True
 
         rc = lib.libusb_claim_interface(self.handle, 0)
@@ -409,7 +501,17 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
                 lib.libusb_attach_kernel_driver(self.handle, 0)
             lib.libusb_close(self.handle)
             lib.libusb_exit(self.ctx)
-            raise PermissionError(f"libusb_claim_interface failed ({rc}); try sudo")
+            self.handle = None
+            self.ctx = None
+            if rc == -3:
+                raise PermissionError(f"libusb_claim_interface failed ({rc}); try sudo")
+            if rc in (-4, -5):
+                raise FileNotFoundError(
+                    f"Cassini OpenFW ({vid:04x}:{pid:04x}) disconnected during claim ({rc})."
+                )
+            if rc == -6:
+                raise OSError(errno.EBUSY, f"libusb_claim_interface busy ({rc})")
+            raise RuntimeError(f"libusb_claim_interface failed ({rc})")
 
         # Discover Bulk OUT / IN endpoints from active USB Configuration Descriptor (EP2 HS or EP1 legacy)
         self.ep_out = 0x02
@@ -486,6 +588,48 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
         return data_in, csw
 
 
+def _is_usb_permission_error(exc: BaseException) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "errno", None) in (errno.EACCES, errno.EPERM):
+            return True
+        if getattr(exc, "backend_error_code", None) == -3:
+            return True
+    return False
+
+
+def _is_usb_not_found_error(exc: BaseException) -> bool:
+    if isinstance(exc, FileNotFoundError):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "errno", None) in (errno.ENODEV, errno.ENOENT):
+            return True
+        if getattr(exc, "backend_error_code", None) in (-4, -5):
+            return True
+    return False
+
+
+def _translate_pyusb_error(
+    exc: BaseException, vid: int, pid: int, no_backend_err: object = None
+) -> Exception | None:
+    if _is_usb_permission_error(exc):
+        return PermissionError(
+            f"Permission denied accessing Cassini OpenFW ({vid:04x}:{pid:04x}): {exc}"
+        )
+    if _is_usb_not_found_error(exc):
+        return FileNotFoundError(
+            f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found: {exc}"
+        )
+    if (
+        isinstance(no_backend_err, type)
+        and issubclass(no_backend_err, BaseException)
+        and isinstance(exc, no_backend_err)
+    ):
+        return RuntimeError(f"pyusb backend unavailable: {exc}")
+    return None
+
+
 class PyUsbBulkTransport(BulkOnlyTransport):
     """Optional pyusb BOT transport targeting Cassini OpenFW (1209:0001)."""
 
@@ -496,9 +640,16 @@ class PyUsbBulkTransport(BulkOnlyTransport):
         except ImportError as exc:
             raise RuntimeError("pyusb not installed") from exc
 
+        no_backend_err = getattr(usb.core, "NoBackendError", None)
         self._usb_util = usb.util
         self._timeout_ms = timeout_ms
-        self.dev = usb.core.find(idVendor=vid, idProduct=pid)
+        try:
+            self.dev = usb.core.find(idVendor=vid, idProduct=pid)
+        except Exception as exc:
+            mapped = _translate_pyusb_error(exc, vid, pid, no_backend_err)
+            if mapped is not None:
+                raise mapped from exc
+            raise
         if self.dev is None:
             raise FileNotFoundError(f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found.")
 
@@ -510,7 +661,10 @@ class PyUsbBulkTransport(BulkOnlyTransport):
             self._usb_util.claim_interface(self.dev, 0)
 
             cfg = self.dev.get_active_configuration()
-            intf = cfg[(0, 0)]
+            try:
+                intf = cfg[(0, 0)]
+            except (KeyError, IndexError) as exc:
+                raise RuntimeError("Missing OpenFW USB interface (0, 0)") from exc
             self.ep_out = self._usb_util.find_descriptor(
                 intf,
                 custom_match=lambda e: self._usb_util.endpoint_direction(e.bEndpointAddress)
@@ -523,7 +677,7 @@ class PyUsbBulkTransport(BulkOnlyTransport):
             )
             if self.ep_out is None or self.ep_in is None:
                 raise RuntimeError("Missing Bulk IN/OUT endpoints on OpenFW USB interface 0")
-        except Exception:
+        except Exception as exc:
             try:
                 self._usb_util.release_interface(self.dev, 0)
             except Exception:
@@ -533,6 +687,9 @@ class PyUsbBulkTransport(BulkOnlyTransport):
                     self.dev.attach_kernel_driver(0)
                 except Exception:
                     pass
+            mapped = _translate_pyusb_error(exc, vid, pid, no_backend_err)
+            if mapped is not None:
+                raise mapped from exc
             raise
 
     def close(self) -> None:
@@ -562,7 +719,7 @@ def open_live_transport(vid: int = VID, pid: int = PID, timeout_ms: int = 5000) 
     try:
         return SgIoBulkTransport(vid=vid, pid=pid, timeout_ms=timeout_ms)
     except PermissionError as exc:
-        raise SystemExit(
+        raise DevicePermissionError(
             f"Permission denied opening OpenFW SCSI generic device ({exc}). Re-run with sudo."
         ) from exc
     except FileNotFoundError:
@@ -574,13 +731,13 @@ def open_live_transport(vid: int = VID, pid: int = PID, timeout_ms: int = 5000) 
         try:
             return cls(vid=vid, pid=pid, timeout_ms=timeout_ms)
         except PermissionError as exc:
-            raise SystemExit(
+            raise DevicePermissionError(
                 f"Permission denied accessing USB device {vid:04x}:{pid:04x} ({exc}). Re-run with sudo."
             ) from exc
         except (FileNotFoundError, RuntimeError):
             continue
 
-    raise SystemExit(
+    raise DeviceNotFoundError(
         f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found. "
         "Plug in via USB and press ENTER on the recorder to enter USB MSC mode."
     )
@@ -988,6 +1145,12 @@ def run_self_test() -> int:
     assert (cfg1.dsp_profile, cfg1.mic_gain, cfg1.channels, cfg1.vor_enabled) == (1, 26, 2, 1)
     assert cfg1.rms_dbfs == -24.5 and cfg1.clip_events == 2
 
+    # 6. Typed exception hierarchy for retry vs permission errors
+    assert issubclass(DeviceNotFoundError, (OpenFwUsbError, FileNotFoundError, Exception))
+    assert not issubclass(DeviceNotFoundError, SystemExit)
+    assert issubclass(DevicePermissionError, (OpenFwUsbError, PermissionError, Exception))
+    assert not issubclass(DevicePermissionError, SystemExit)
+
     print(
         "openfw_usb.py self-test PASSED "
         "(0x01..0x0B: GET_INFO, READ_LOG pre/wrapped, RTC, EXP_WRITE/RUN/STATUS, MEM_READ, REBOOT, LOG_RESET, AUDIO_CFG)"
@@ -1072,10 +1235,11 @@ def main() -> int:
     if not did_action:
         ap.error("Specify an action (--info, --log, --rtc-*, --exp-*, --mem-read, --reboot, or --self-test)")
 
-    client = OpenFwUsbClient(
-        open_live_transport(vid=VID, pid=PID, timeout_ms=args.timeout_ms),
-        default_timeout_ms=args.timeout_ms,
-    )
+    try:
+        tr = open_live_transport(vid=VID, pid=PID, timeout_ms=args.timeout_ms)
+    except (DeviceNotFoundError, DevicePermissionError) as exc:
+        raise SystemExit(str(exc)) from exc
+    client = OpenFwUsbClient(tr, default_timeout_ms=args.timeout_ms)
     try:
         info: OpenFwInfo | None = None
         if args.log_reset:

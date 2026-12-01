@@ -112,12 +112,21 @@ def parse_range_spec(spec: str) -> tuple[int, int]:
     return int(off_s, 0), int(len_s, 0)
 
 
-def expected_sector_data(image: bytes, off: int, length: int) -> bytes:
-    """Slice image[off:off+length], right-padding missing tail with erased 0xFF bytes."""
-    chunk = image[off : off + length]
-    if len(chunk) < length:
-        chunk += b"\xff" * (length - len(chunk))
-    return chunk
+def expected_sector_data(
+    image: bytes, off: int, length: int, *, allow_pad: bool = False
+) -> bytes:
+    """Slice image[off:off+length], rejecting truncated images unless allow_pad=True."""
+    if off < 0 or length < 0:
+        raise ValueError(f"Negative offset/length not allowed: off={off}, length={length}")
+    if off + length > len(image):
+        if not allow_pad:
+            raise ValueError(
+                f"Truncated image: requested 0x{off:06X}+0x{length:X} "
+                f"(end=0x{off + length:06X}), image size is 0x{len(image):06X}"
+            )
+        chunk = image[off : off + length]
+        return chunk + b"\xff" * (length - len(chunk))
+    return image[off : off + length]
 
 
 class BootromFlashClient:
@@ -536,6 +545,19 @@ def execute_flash_plan(
     if chunk <= 0 or chunk > MAX_CHUNK or (SECTOR_SIZE % chunk) != 0:
         raise ValueError(f"chunk={chunk} must divide {SECTOR_SIZE} and be <= {MAX_CHUNK}")
 
+    for start, length in ranges:
+        if start < 0 or length <= 0:
+            raise ValueError(f"Invalid flash range (0x{start:X}, 0x{length:X})")
+        if (start % SECTOR_SIZE) != 0 or (length % SECTOR_SIZE) != 0:
+            raise ValueError(
+                f"Unaligned flash range 0x{start:06X}+0x{length:X} (must align to {SECTOR_SIZE} B sectors)"
+            )
+        if start + length > len(image):
+            raise ValueError(
+                f"Truncated image for range 0x{start:06X}+0x{length:X} "
+                f"(end=0x{start + length:06X}, image size=0x{len(image):06X})"
+            )
+
     total_bytes = sum(length for _, length in ranges)
     total_sectors = total_bytes // SECTOR_SIZE
     print(
@@ -544,7 +566,7 @@ def execute_flash_plan(
         file=out,
     )
     for idx, (start, length) in enumerate(ranges):
-        sec_data = expected_sector_data(image, start, length)
+        sec_data = expected_sector_data(image, start, length, allow_pad=False)
         sw_crc = crc16_ccitt_false(sec_data)
         print(
             f"  [{idx}] 0x{start:06X}..0x{start + length:06X} "
@@ -616,7 +638,7 @@ def execute_flash_plan(
             if BOOT_HEADER_OFFSET <= off < hdr_end:
                 deferred_header_chunks.append(off)
                 continue
-            data = expected_sector_data(image, off, chunk)
+            data = expected_sector_data(image, off, chunk, allow_pad=False)
             _with_retries(
                 client,
                 f"write_page@0x{off:06X}",
@@ -630,7 +652,7 @@ def execute_flash_plan(
         if not verify:
             return
         for s_off, s_len in subranges:
-            exp = expected_sector_data(image, s_off, s_len)
+            exp = expected_sector_data(image, s_off, s_len, allow_pad=False)
             exp_crc = crc16_ccitt_false(exp)
             hw_crc = _with_retries(
                 client,
@@ -665,7 +687,7 @@ def execute_flash_plan(
     _verify_subranges(payload_verify_ranges)
 
     for off in deferred_header_chunks:
-        data = expected_sector_data(image, off, chunk)
+        data = expected_sector_data(image, off, chunk, allow_pad=False)
         _with_retries(
             client,
             f"write_page@0x{off:06X}",
@@ -866,9 +888,29 @@ def run_self_test() -> int:
     assert reb.run_ram_calls == [REBOOT_STUB_ADDR | 1]
     assert reb.rebooted == 1
 
+    # 8. Truncated image must raise ValueError with zero erases/writes (no 0xFF padding)
+    trunc_err = False
+    try:
+        expected_sector_data(b"\xAA" * 100, 0, 4096)
+    except ValueError:
+        trunc_err = True
+    assert trunc_err, "expected_sector_data must reject truncated slice by default"
+    assert len(expected_sector_data(b"\xAA" * 100, 0, 4096, allow_pad=True)) == 4096
+
+    trunc_mock = _MockBootromClient(bytes(old_img), fail_every=0)
+    trunc_plan_err = False
+    try:
+        execute_flash_plan(
+            trunc_mock, b"\xAA" * 0x1800, [(0x0000, 0x2000)], chunk=2048, retries=1, verify=True, dry_run=False
+        )
+    except ValueError:
+        trunc_plan_err = True
+    assert trunc_plan_err, "execute_flash_plan must reject truncated image"
+    assert trunc_mock.erases == 0 and trunc_mock.writes == 0 and trunc_mock.ops == 0
+
     print(
         "flash_ranges.py self-test PASSED "
-        "(alignment, diff, retries, dry-run, header-last order, CRC+readback verify, reboot stub)"
+        "(alignment, diff, retries, dry-run, header-last order, CRC+readback verify, reboot stub, trunc guard)"
     )
     return 0
 

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/cassini/ — Internal Device State</title>
+<style>
+:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22;--warn:#d29922}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa;--warn:#9a6700}}
+body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+h1{margin-top:0;font-size:1.45rem}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px;padding:.1em .3em}
+.warn{padding:.75rem .95rem;border-left:3px solid var(--warn);background:var(--card);margin:1rem 0}
+.nav{font-size:.9rem;color:var(--mut);margin-bottom:1rem}
+</style>
+</head>
+<body>
+<div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
+<h1><code>/cassini/</code> — Internal Device State (Do Not Edit)</h1>
+<div class="warn"><strong>Reserved for firmware state only.</strong> <code>/cassini/</code> is never scanned or listed for audio playback.</div>
+<ul>
+<li><code>settings.bin</code> — Persistent user settings (language, mic gain, sound mode, brightness, screen timeout, skip mode).</li>
+<li><code>last_loc.bin</code> — Multi-library resume cursors (<code>OFL2</code> schema covering Files, Books, and Music).</li>
+</ul>
+<p><strong>Do not place <code>.wav</code> files here</strong> — use <a href="../record-ns/README.html"><code>/record-ns/</code></a> for external or pre-transcribed recordings. Delete <code>settings.bin</code> / <code>last_loc.bin</code> only if you intentionally want to reset OpenFW settings and resume history to factory defaults.</p>
+</body>
+</html>
