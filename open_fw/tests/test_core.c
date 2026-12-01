@@ -1114,36 +1114,57 @@ static void test_apmem_format(void)
         assert(apmem_slot_get(sec, 100u + i, 1u, &pos) && pos == 10u + i);
     }
 
-    /* Header focus name */
+    /* Header focus name + 6-byte book summary at payload +64..+69 */
     char name[APMEM_FOCUS_CAP];
+    apmem_book_summary_t sum, sum_out;
     apmem_sec_empty(sec, 0u);
     apmem_hdr_get_focus(sec, name, sizeof(name));
     assert(name[0] == '\0');
+    apmem_hdr_get_book_summary(sec, &sum_out);
+    assert(sum_out.total_chapters == 0u && sum_out.done_chapters == 0u && sum_out.cur_chapter_1based == 0u);
+
     assert(apmem_hdr_set_focus(sec, "JH_05a_Cap5.wav") == 1);
     assert(apmem_hdr_set_focus(sec, "JH_05a_Cap5.wav") == 0);
+    sum.total_chapters     = 10u;
+    sum.done_chapters      = 3u;
+    sum.cur_chapter_1based = 4u;
+    assert(apmem_hdr_set_book_summary(sec, &sum) == 1);
+    assert(apmem_hdr_set_book_summary(sec, &sum) == 0);
+
+    /* Book summary and focus_name never clobber each other */
     apmem_hdr_get_focus(sec, name, sizeof(name));
     assert(strcmp(name, "JH_05a_Cap5.wav") == 0);
+    apmem_hdr_get_book_summary(sec, &sum_out);
+    assert(sum_out.total_chapters == 10u && sum_out.done_chapters == 3u && sum_out.cur_chapter_1based == 4u);
+
     assert(apmem_hdr_set_focus(sec, "JH_06.wav") == 1);
     apmem_hdr_get_focus(sec, name, sizeof(name));
     assert(strcmp(name, "JH_06.wav") == 0); /* shorter name fully replaces the longer one */
+    apmem_hdr_get_book_summary(sec, &sum_out);
+    assert(sum_out.total_chapters == 10u && sum_out.done_chapters == 3u && sum_out.cur_chapter_1based == 4u);
 
-    printf("  [PASS] apmem format (hash, CRC, A/B pick + wrap, slots, collisions, eviction, focus)\n");
+    printf("  [PASS] apmem format (hash, CRC, A/B pick + wrap, slots, collisions, eviction, focus, book summary)\n");
 }
 
 static void test_apmem_policy(void)
 {
-    /* Resume: saved position honoured unless in the last APMEM_TAIL_SEC or unknown length */
+    /* Resume: saved position honoured unless in the last min(10, dur/10) or APMEM_POS_DONE or unknown length */
     assert(apmem_resume_pos(0u, 600u) == 0u);
     assert(apmem_resume_pos(120u, 600u) == 120u);
     assert(apmem_resume_pos(589u, 600u) == 589u);
     assert(apmem_resume_pos(590u, 600u) == 0u);
     assert(apmem_resume_pos(700u, 600u) == 0u);
-    assert(apmem_resume_pos(UINT32_MAX, 600u) == 0u);
+    assert(apmem_resume_pos(APMEM_POS_DONE, 600u) == 0u);
     assert(apmem_resume_pos(120u, 0u) == 0u);
-    assert(apmem_resume_pos(5u, 12u) == 0u); /* tiny file */
+    assert(apmem_resume_pos(5u, 12u) == 5u);   /* 12 s clip: tail = min(10, 12/10) = 1 s */
+    assert(apmem_resume_pos(11u, 12u) == 0u);
     assert(apmem_store_pos(120u, 600u, 0) == 120u);
-    assert(apmem_store_pos(120u, 600u, 1) == 0u); /* finished track restarts at 0:00 */
-    assert(apmem_store_pos(595u, 600u, 0) == 0u);
+    assert(apmem_store_pos(120u, 600u, 1) == APMEM_POS_DONE); /* finished track stores APMEM_POS_DONE */
+    assert(apmem_store_pos(595u, 600u, 0) == APMEM_POS_DONE);
+    assert(apmem_store_pos(3u, 12u, 0) == 3u);
+    assert(apmem_store_pos(11u, 12u, 0) == APMEM_POS_DONE);
+    assert(apmem_store_pos(0u, 0u, 0) == 0u);
+    assert(apmem_store_pos(0u, 0u, 1) == APMEM_POS_DONE);
 
     /* Scheduler */
     apmem_sched_t s;
@@ -1303,9 +1324,37 @@ static void test_apmem_storage(void)
     assert(apmem_load_pos(&vol, "/book", "CH_01_renamed.wav", tag1, &pos) == -1);
     assert(apmem_load_pos(&vol, "/book", "CH_01.wav", tag1 + 1u, &pos) == -1);
 
-    /* Finished track: the slot is cleared */
+    /* Finished track: APMEM_POS_DONE persists across remount, while 0u clears the slot */
+    assert(apmem_save_pos(&vol, "/book", "CH_01.wav", tag1, APMEM_POS_DONE) == 0);
+    assert(apmem_load_pos(&vol, "/book", "CH_01.wav", tag1, &pos) == 0 && pos == APMEM_POS_DONE);
     assert(apmem_save_pos(&vol, "/book", "CH_01.wav", tag1, 0u) == 0);
     assert(apmem_load_pos(&vol, "/book", "CH_01.wav", tag1, &pos) == -1);
+    assert(apmem_save_pos(&vol, "/book", "CH_01.wav", tag1, APMEM_POS_DONE) == 0);
+
+    /* Book summary + focus interleaved A/B ping-pong + torn write + remount */
+    apmem_book_summary_t bsum = { 12u, 4u, 5u }, bsum_out;
+    assert(apmem_load_book_summary(&vol, "/book", &bsum_out) == 0);
+    assert(bsum_out.total_chapters == 0u && bsum_out.done_chapters == 0u && bsum_out.cur_chapter_1based == 0u);
+    memcpy(snap, disk, sizeof(snap));
+    fd.write_count = 0;
+    assert(apmem_save_book_summary(&vol, "/book", &bsum) == 0);
+    assert(fd.write_count == 1 && count_diff_sectors(snap, disk, SECS, &changed) == 1u);
+    assert(apmem_load_book_summary(&vol, "/book", &bsum_out) == 0);
+    assert(bsum_out.total_chapters == 12u && bsum_out.done_chapters == 4u && bsum_out.cur_chapter_1based == 5u);
+    assert(apmem_load_focus(&vol, "/book", name, sizeof(name)) == 0 && strcmp(name, "CH_02.wav") == 0);
+    fd.write_count = 0;
+    assert(apmem_save_book_summary(&vol, "/book", &bsum) == 0 && fd.write_count == 0);
+    /* Torn write on summary update preserves previous summary & focus */
+    bsum.done_chapters = 5u;
+    bsum.cur_chapter_1based = 6u;
+    memcpy(snap, disk, sizeof(snap));
+    assert(apmem_save_book_summary(&vol, "/book", &bsum) == 0);
+    assert(count_diff_sectors(snap, disk, SECS, &changed) == 1u);
+    memset(&disk[changed * 512u + 40u], 0x5Au, 200u);
+    assert(apmem_load_book_summary(&vol, "/book", &bsum_out) == 0);
+    assert(bsum_out.total_chapters == 12u && bsum_out.done_chapters == 4u && bsum_out.cur_chapter_1based == 5u);
+    assert(apmem_load_focus(&vol, "/book", name, sizeof(name)) == 0 && strcmp(name, "CH_02.wav") == 0);
+    assert(apmem_save_book_summary(&vol, "/book", &bsum) == 0);
 
     /* Hundreds of files: all positions retrievable (eviction only beyond a sector's 31 slots) */
     for (uint32_t i = 0u; i < 200u; i++) {
@@ -1352,8 +1401,11 @@ static void test_apmem_storage(void)
     /* Remount (power cycle) keeps everything and invalidates/bypasses prior cache */
     exfat_vol_t vol2;
     assert(exfat_mount(&vol2, &dev) == 0);
+    assert(apmem_load_pos(&vol2, "/book", "CH_01.wav", tag1, &pos) == 0 && pos == APMEM_POS_DONE);
     assert(apmem_load_pos(&vol2, "/book", "CH_02.wav", tag2, &pos) == 0 && pos == 150u);
     assert(apmem_load_focus(&vol2, "/book", name, sizeof(name)) == 0 && strcmp(name, "CH_02.wav") == 0);
+    assert(apmem_load_book_summary(&vol2, "/book", &bsum_out) == 0);
+    assert(bsum_out.total_chapters == 12u && bsum_out.done_chapters == 5u && bsum_out.cur_chapter_1based == 6u);
     apmem_invalidate_cache();
     assert(apmem_load_pos(&vol2, "/book", "CH_02.wav", tag2, &pos) == 0 && pos == 150u);
 
@@ -1742,7 +1794,7 @@ static void test_exfat_hardening_and_batching(void)
     assert(exfat_read_file(&vol2, &f44, 0u, fb, 16u, &nr) == 0 && nr == 9u);
     assert(memcmp(fb, "F_044.TXT", 9u) == 0);
 
-    /* 7. Non-ASCII UTF-16LE characters (>= 0x80) map to '_' in exFAT directory listing */
+    /* 7. BMP UTF-16LE characters (>= 0x80) decode to UTF-8 in exFAT directory listing */
     assert(exfat_create_file(&vol2, "/", "cafe.wav", &w) == 0);
     assert(exfat_close_file(&w) == 0);
     {
@@ -1766,13 +1818,375 @@ static void test_exfat_hardening_and_batching(void)
         }
         assert(patched_u16 == 1);
         exfat_entry_t uent;
-        assert(exfat_find_path(&vol2, "/caf_.wav", &uent) == 0);
-        assert(exfat_delete_file(&vol2, "/", "caf_.wav") == 0);
         assert(exfat_find_path(&vol2, "/caf_.wav", &uent) != 0);
+        assert(exfat_find_path(&vol2, "/caf\xC3\xA9.wav", &uent) == 0);
+        assert(strcmp(uent.name, "caf\xC3\xA9.wav") == 0);
+        assert(exfat_delete_file(&vol2, "/", "caf\xC3\xA9.wav") == 0);
+        assert(exfat_find_path(&vol2, "/caf\xC3\xA9.wav", &uent) != 0);
     }
 
     free(disk);
     printf("  [PASS] exfat hardening (MBR multi-part, ValidDataLength, batching, write-err rollback, slot-15 NoFatChain grow, cached delete)\n");
+}
+
+static void write_u16le_entry_in_dir(exfat_vol_t *vol, const exfat_entry_t *dir,
+                                     const uint16_t *u16_name, uint32_t u16_len,
+                                     uint8_t is_dir, uint32_t first_cluster, uint64_t data_size)
+{
+    uint32_t ext_cnt = (u16_len + 14u) / 15u;
+    if (ext_cnt == 0u) ext_cnt = 1u;
+    uint32_t total_ents = 2u + ext_cnt;
+    uint8_t ents[19u * 32u];
+    memset(ents, 0, sizeof(ents));
+
+    ents[0] = 0x85u;
+    ents[1] = (uint8_t)(total_ents - 1u);
+    put_le16(ents + 4u, is_dir ? EXFAT_ATTR_DIR : 0x0020u);
+
+    ents[32u + 0u] = 0xC0u;
+    ents[32u + 1u] = 0x03u; /* AllocationPossible=1, NoFatChain=1 */
+    ents[32u + 3u] = (uint8_t)u16_len;
+    put_le64(ents + 32u + 8u, data_size);
+    put_le32(ents + 32u + 20u, first_cluster);
+    put_le64(ents + 32u + 24u, data_size);
+
+    for (uint32_t s = 0u; s < ext_cnt; s++) {
+        uint8_t *ne = &ents[(2u + s) * 32u];
+        ne[0] = 0xC1u;
+        for (uint32_t k = 0u; k < 15u; k++) {
+            uint32_t idx = s * 15u + k;
+            uint16_t ch  = (idx < u16_len) ? u16_name[idx] : 0u;
+            put_le16(ne + 2u + k * 2u, ch);
+        }
+    }
+    put_le16(ents + 2u, test_entry_checksum(ents, total_ents));
+
+    uint32_t lba_base = vol->heap_lba + ((dir->first_cluster - 2u) << vol->spc_shift);
+    uint8_t sec[512];
+    uint32_t placed = 0u;
+    for (uint32_t s = 0u; s < vol->sectors_per_cluster && !placed; s++) {
+        assert(vol->dev->read_sectors(vol->dev->ctx, lba_base + s, 1u, sec) == 0);
+        for (uint32_t sl = 0u; sl + total_ents <= 16u; sl++) {
+            int free_run = 1;
+            for (uint32_t j = 0u; j < total_ents; j++) {
+                uint8_t t = sec[(sl + j) * 32u];
+                if (t != 0x00u && (t & 0x80u) != 0u) {
+                    free_run = 0;
+                    break;
+                }
+            }
+            if (free_run) {
+                memcpy(&sec[sl * 32u], ents, total_ents * 32u);
+                assert(vol->dev->write_sectors(vol->dev->ctx, lba_base + s, 1u, sec) == 0);
+                placed = 1u;
+                break;
+            }
+        }
+    }
+    assert(placed == 1u);
+}
+
+static void test_exfat_utf8(void)
+{
+    enum { SECS = 128u };
+    uint8_t disk[SECS * 512u];
+    init_tiny_exfat(disk, SECS);
+    put_le64(&disk[20u * 512u] + 24u, 16u);
+    fault_disk_t fd = { disk, SECS, -1, 0 };
+    blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    /* Root directory entry for helper */
+    exfat_entry_t root_dir;
+    assert(exfat_find_path(&vol, "/", &root_dir) == 0);
+
+    /* 1. 2-byte Latin Ext-A subdir "Čapek" (cluster 10) + multi-slot UTF-8 file inside it */
+    static const uint16_t u16_capek[] = { 0x010Cu, 'a', 'p', 'e', 'k' }; /* Čapek */
+    /* Reserve cluster 10 in bitmap (cluster 2 is bit 0, so cluster 10 is bit 8 = byte 1 bit 0) and zero its sector */
+    disk[21u * 512u + 1u] |= 0x01u;
+    memset(&disk[(20u + (10u - 2u)) * 512u], 0, 512u);
+    write_u16le_entry_in_dir(&vol, &root_dir, u16_capek, 5u, 1u, 10u, 512u);
+
+    exfat_entry_t capek_dir;
+    assert(exfat_find_path(&vol, "/\xC4\x8C" "apek", &capek_dir) == 0 && capek_dir.is_dir);
+
+    /* Multi-slot 0xC1 (>15 UTF-16LE chars) with Cyrillic + CJK + ASCII: "Привет_中_Test_123.wav" (21 chars) */
+    static const uint16_t u16_multi[] = {
+        0x041Fu, 0x0440u, 0x0438u, 0x0432u, 0x0435u, 0x0442u, '_', 0x4E2Du, '_',
+        'T', 'e', 's', 't', '_', '1', '2', '3', '.', 'w', 'a', 'v'
+    };
+    write_u16le_entry_in_dir(&vol, &capek_dir, u16_multi, 21u, 0u, 0u, 0u);
+
+    /* ASCII case folding + exact >=0x80 matching */
+    exfat_entry_t ent;
+    const char *multi_utf8 = "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82_\xE4\xB8\xAD_Test_123.wav";
+    assert(exfat_find_path(&vol, "/\xC4\x8C" "apek/\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82_\xE4\xB8\xAD_test_123.WAV", &ent) == 0);
+    assert(strcmp(ent.name, multi_utf8) == 0);
+    /* Non-ASCII case differs (lowercase 'č' U+010D vs 'Č' U+010C) -> must NOT match */
+    assert(exfat_find_path(&vol, "/\xC4\x8D" "apek/\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82_\xE4\xB8\xAD_Test_123.wav", &ent) != 0);
+
+    /* exfat_find_in_dir_resume with UTF-8 + invalid UTF-8 lookup */
+    exfat_dir_pos_t pos = { 0 };
+    assert(exfat_find_in_dir_resume(&vol, &capek_dir, "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82_\xE4\xB8\xAD_TEST_123.wav",
+                                    &pos, NULL, NULL, &ent) == 0);
+    assert(strcmp(ent.name, multi_utf8) == 0);
+    memset(&pos, 0, sizeof(pos));
+    assert(exfat_find_in_dir_resume(&vol, &capek_dir, "\xFF\xFE\xC0\xAF", &pos, NULL, NULL, &ent) == 1);
+    memset(&pos, 0, sizeof(pos));
+    assert(exfat_find_in_dir_resume(&vol, &capek_dir, "\xE4\xB8", &pos, NULL, NULL, &ent) == 1); /* truncated 3-byte */
+
+    /* Delete UTF-8 file works, while write/mkdir/replace still reject non-ASCII */
+    exfat_writer_t wr;
+    assert(exfat_create_file(&vol, "/", "caf\xC3\xA9.wav", &wr) != 0);
+    assert(exfat_mkdir(&vol, "\xC4\x8C" "apek") != 0);
+    assert(exfat_replace_file(&vol, "/\xC4\x8C" "apek", "a.wav", "caf\xC3\xA9.wav") != 0);
+    assert(exfat_delete_file(&vol, "/\xC4\x8C" "apek", multi_utf8) == 0);
+    assert(exfat_find_path(&vol, "/\xC4\x8C" "apek/\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82_\xE4\xB8\xAD_Test_123.wav", &ent) != 0);
+
+    /* 2. Boundary: 62 ASCII 'a' + 3-byte U+4E2D + trailing 'z' -> stops cleanly at 62 bytes without splitting or appending 'z' */
+    uint16_t u16_bound[64];
+    for (uint32_t i = 0u; i < 62u; i++) u16_bound[i] = 'a';
+    u16_bound[62] = 0x4E2Du;
+    u16_bound[63] = 'z';
+    write_u16le_entry_in_dir(&vol, &capek_dir, u16_bound, 64u, 0u, 0u, 0u);
+    char expected_62[64];
+    memset(expected_62, 'a', 62u);
+    expected_62[62] = '\0';
+    memset(&pos, 0, sizeof(pos));
+    assert(exfat_find_in_dir_resume(&vol, &capek_dir, expected_62, &pos, NULL, NULL, &ent) == 0);
+    assert(strlen(ent.name) == 62u && strcmp(ent.name, expected_62) == 0);
+
+    /* 3. Surrogate pair (0xD83D 0xDE00) -> "__.wav", embedded NUL stops cleanly */
+    static const uint16_t u16_surr[] = { 0xD83Du, 0xDE00u, '.', 'w', 'a', 'v' };
+    write_u16le_entry_in_dir(&vol, &capek_dir, u16_surr, 6u, 0u, 0u, 0u);
+    memset(&pos, 0, sizeof(pos));
+    assert(exfat_find_in_dir_resume(&vol, &capek_dir, "__.WAV", &pos, NULL, NULL, &ent) == 0);
+    assert(strcmp(ent.name, "__.wav") == 0);
+
+    static const uint16_t u16_nul[] = { 'n', 'u', 'l', 0x0000u, 'x', '.', 'w', 'a', 'v' };
+    write_u16le_entry_in_dir(&vol, &capek_dir, u16_nul, 9u, 0u, 0u, 0u);
+    memset(&pos, 0, sizeof(pos));
+    assert(exfat_find_in_dir_resume(&vol, &capek_dir, "nul", &pos, NULL, NULL, &ent) == 0);
+    assert(strcmp(ent.name, "nul") == 0);
+
+    printf("  [PASS] exfat UTF-8 (BMP decode, CI match, 64B no-split cap, surrogates, NUL, delete vs ASCII write guards)\n");
+}
+
+typedef struct {
+    uint8_t *buf;
+    uint32_t sectors;
+    uint32_t cassini_dir_lba;
+    int      fail_close_dir_once;
+    int      injected;
+} close_dir_fault_disk_t;
+
+static int close_dir_fault_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    close_dir_fault_disk_t *d = (close_dir_fault_disk_t *)ctx;
+    if (lba + count > d->sectors) return -1;
+    memcpy(buf, &d->buf[lba * 512u], count * 512u);
+    return 0;
+}
+
+static int close_dir_fault_write_sectors(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    close_dir_fault_disk_t *d = (close_dir_fault_disk_t *)ctx;
+    if (lba + count > d->sectors) return -1;
+    if (d->fail_close_dir_once && lba == d->cassini_dir_lba && count == 1u) {
+        const uint8_t *sec = (const uint8_t *)buf;
+        for (uint32_t sl = 0u; sl < 16u; sl++) {
+            const uint8_t *e = &sec[sl * 32u];
+            if (e[0] == 0xC0u && get_le32(e + 20u) != 0u && get_le32(e + 24u) == 720u) {
+                d->fail_close_dir_once = 0;
+                d->injected            = 1;
+                return -1;
+            }
+        }
+    }
+    memcpy(&d->buf[lba * 512u], buf, count * 512u);
+    return 0;
+}
+
+static void test_persist_loc_v2(void)
+{
+    assert(sizeof(openfw_lib_cursor_t) == 236u);
+    assert(sizeof(openfw_persist_loc_v2_t) == 720u);
+
+    enum { SECS = 128u };
+    uint8_t disk[SECS * 512u];
+    init_tiny_exfat(disk, SECS);
+    put_le64(&disk[20u * 512u] + 24u, 16u);
+    fault_disk_t fd = { disk, SECS, -1, 0 };
+    blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    /* 1. Missing /cassini -> load returns -1 and leaves out untouched */
+    openfw_persist_loc_v2_t out;
+    memset(&out, 0xA5, sizeof(out));
+    openfw_persist_loc_v2_t sentinel = out;
+    assert(ui_persist_load_loc_v2(&vol, &out) == -1);
+    assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* 2. Save 3-library OFL2 auto-creates /cassini & writes 720 B last_loc.bin; Music resume clamped to 0 */
+    openfw_persist_loc_v2_t save;
+    memset(&save, 0, sizeof(save));
+    save.active_lib = OPENFW_LIB_BOOKS;
+    snprintf(save.lib[OPENFW_LIB_FILES].dir, sizeof(save.lib[0].dir), "/record-ns");
+    snprintf(save.lib[OPENFW_LIB_FILES].filename, sizeof(save.lib[0].filename), "Ext_Meeting.wav");
+    save.lib[OPENFW_LIB_FILES].resume_sec = 42u;
+    save.lib[OPENFW_LIB_FILES].item_idx   = 2u;
+    save.lib[OPENFW_LIB_FILES].item_total = 5u;
+    save.lib[OPENFW_LIB_FILES].valid      = 1u;
+    save.lib[OPENFW_LIB_FILES].shuffle    = 1u; /* must be cleared for non-Music */
+
+    snprintf(save.lib[OPENFW_LIB_BOOKS].dir, sizeof(save.lib[1].dir),
+             "/audiobooks/Robert_Louis_Stevenson/Strange_Case_of_Dr_Jekyll_and_Mr_Hyde_Unabridged_Edition_With_Very_Long_Author_And_Book_Path_Over_120_Chars");
+    snprintf(save.lib[OPENFW_LIB_BOOKS].filename, sizeof(save.lib[1].filename), "03_Dr_Jekyll_Was_Quite_at_Ease.wav");
+    save.lib[OPENFW_LIB_BOOKS].resume_sec = 928u;
+    save.lib[OPENFW_LIB_BOOKS].item_idx   = 3u;
+    save.lib[OPENFW_LIB_BOOKS].item_total = 10u;
+    save.lib[OPENFW_LIB_BOOKS].valid      = 1u;
+
+    snprintf(save.lib[OPENFW_LIB_MUSIC].dir, sizeof(save.lib[2].dir), "/music/Nina_Simone/Pastel_Blues");
+    snprintf(save.lib[OPENFW_LIB_MUSIC].filename, sizeof(save.lib[2].filename), "04_Sinnerman.wav");
+    save.lib[OPENFW_LIB_MUSIC].resume_sec = 777u; /* must clamp to 0 */
+    save.lib[OPENFW_LIB_MUSIC].item_idx   = 4u;
+    save.lib[OPENFW_LIB_MUSIC].item_total = 9u;
+    save.lib[OPENFW_LIB_MUSIC].valid      = 1u;
+    save.lib[OPENFW_LIB_MUSIC].shuffle    = 1u;
+
+    assert(ui_persist_save_loc_v2(&vol, &save) == 0);
+    exfat_entry_t ent;
+    assert(exfat_find_path(&vol, "/cassini/last_loc.bin", &ent) == 0 && ent.size == 720u);
+
+    exfat_vol_t vol2;
+    assert(exfat_mount(&vol2, &dev) == 0);
+    memset(&out, 0, sizeof(out));
+    assert(ui_persist_load_loc_v2(&vol2, &out) == 0);
+    assert(out.magic == OPENFW_PERSIST_LOC_MAGIC && out.version == OPENFW_PERSIST_LOC_VERSION);
+    assert(out.active_lib == OPENFW_LIB_BOOKS);
+    assert(out.lib[0].valid == 1u && out.lib[0].resume_sec == 42u && out.lib[0].shuffle == 0u);
+    assert(strcmp(out.lib[0].dir, "/record-ns") == 0);
+    assert(out.lib[1].valid == 1u && out.lib[1].resume_sec == 928u && out.lib[1].item_idx == 3u && out.lib[1].item_total == 10u);
+    assert(strlen(out.lib[1].dir) > 120u);
+    assert(out.lib[2].valid == 1u && out.lib[2].resume_sec == 0u && out.lib[2].shuffle == 1u);
+
+    /* 3. Write fault mid-save (and exfat_close_file dir-sector write) leaves
+     * previous valid last_loc.bin and free cluster count both intact */
+    {
+        exfat_writer_t tw;
+        assert(exfat_create_file(&vol2, "/cassini", "last_loc.tmp", &tw) == 0);
+        assert(exfat_write(&tw, "stale", 5u) == 0);
+        assert(exfat_close_file(&tw) == 0);
+        fd.fail_write_at = fd.write_count + 1;
+        openfw_persist_loc_v2_t save_fail = save;
+        save_fail.active_lib = OPENFW_LIB_FILES;
+        assert(ui_persist_save_loc_v2(&vol2, &save_fail) == -1);
+        fd.fail_write_at = -1;
+        (void)exfat_delete_file(&vol2, "/cassini", "last_loc.tmp");
+        assert(ui_persist_load_loc_v2(&vol2, &out) == 0 && out.active_lib == OPENFW_LIB_BOOKS);
+    }
+    {
+        exfat_entry_t cas_dir;
+        assert(exfat_find_path(&vol2, "/cassini", &cas_dir) == 0 && cas_dir.is_dir);
+        uint32_t free_before = 0u;
+        assert(exfat_count_free_scan(&vol2, &free_before) == 0);
+
+        close_dir_fault_disk_t cfd = {
+            .buf                 = disk,
+            .sectors             = SECS,
+            .cassini_dir_lba     = 20u + (cas_dir.first_cluster - 2u),
+            .fail_close_dir_once = 1,
+            .injected            = 0,
+        };
+        blkdev_t cdev = { close_dir_fault_read_sectors, close_dir_fault_write_sectors, SECS, &cfd };
+        exfat_vol_t vol_os;
+        assert(exfat_mount(&vol_os, &cdev) == 0);
+        openfw_persist_loc_v2_t save_fail = save;
+        save_fail.active_lib = OPENFW_LIB_FILES;
+        assert(ui_persist_save_loc_v2(&vol_os, &save_fail) == -1);
+        assert(cfd.injected == 1);
+
+        exfat_vol_t vol_chk;
+        assert(exfat_mount(&vol_chk, &dev) == 0);
+        uint32_t free_after = 0u;
+        assert(exfat_count_free_scan(&vol_chk, &free_after) == 0);
+        assert(free_after == free_before);
+        assert(ui_persist_load_loc_v2(&vol_chk, &out) == 0 && out.active_lib == OPENFW_LIB_BOOKS);
+    }
+    assert(ui_persist_load_loc_v2(&vol2, &out) == 0 && out.active_lib == OPENFW_LIB_BOOKS);
+
+    /* 4. OFL1 (128 B) v1 fallback across /audiobooks, /music, /record, /audiobooks_other, and has_last==0 */
+    static const struct {
+        const char *dir;
+        const char *file;
+        uint32_t    resume;
+        uint8_t     has_last;
+        uint8_t     want_lib;
+        uint32_t    want_resume;
+    } v1_cases[] = {
+        { "/audiobooks/Author/Book", "ch01.wav", 333u, 1u, OPENFW_LIB_BOOKS, 333u },
+        { "/music/Artist/Album",     "tr02.wav", 444u, 1u, OPENFW_LIB_MUSIC, 0u   },
+        { "/record",                 "REC_1.wav", 55u, 1u, OPENFW_LIB_FILES, 55u  },
+        { "/audiobooks_other",       "clip.wav",  77u, 1u, OPENFW_LIB_FILES, 77u  },
+        { "/audiobooks/Author/Book", "",           0u, 0u, OPENFW_LIB_BOOKS, 0u   },
+    };
+    for (size_t i = 0u; i < sizeof(v1_cases) / sizeof(v1_cases[0]); i++) {
+        openfw_persist_loc_t v1;
+        memset(&v1, 0, sizeof(v1));
+        v1.magic           = OPENFW_PERSIST_LOC_MAGIC_V1;
+        v1.version         = OPENFW_PERSIST_LOC_VERSION_V1;
+        v1.has_last        = v1_cases[i].has_last;
+        v1.last_resume_sec = v1_cases[i].resume;
+        snprintf(v1.last_filename, sizeof(v1.last_filename), "%s", v1_cases[i].file);
+        snprintf(v1.last_dir, sizeof(v1.last_dir), "%s", v1_cases[i].dir);
+        v1.crc16 = openfw_crc16_ccitt_false((const uint8_t *)&v1,
+                                            (uint32_t)offsetof(openfw_persist_loc_t, crc16));
+        assert(exfat_delete_file(&vol2, "/cassini", "last_loc.bin") == 0);
+        exfat_writer_t vw;
+        assert(exfat_create_file(&vol2, "/cassini", "last_loc.bin", &vw) == 0);
+        assert(exfat_write(&vw, &v1, (uint32_t)sizeof(v1)) == 0);
+        assert(exfat_close_file(&vw) == 0);
+
+        memset(&out, 0, sizeof(out));
+        assert(ui_persist_load_loc_v2(&vol2, &out) == 0);
+        assert(out.active_lib == v1_cases[i].want_lib);
+        assert(out.lib[v1_cases[i].want_lib].valid == v1_cases[i].has_last);
+        assert(out.lib[v1_cases[i].want_lib].resume_sec == v1_cases[i].want_resume);
+    }
+
+    /* Saving via legacy wrapper migrates OFL1 -> OFL2 */
+    assert(ui_persist_save_loc(&vol2, "REC_2.wav", "/record", 88u, 1) == 0);
+    assert(exfat_find_path(&vol2, "/cassini/last_loc.bin", &ent) == 0 && ent.size == 720u);
+
+    /* 5. Corruption & bad sizes/versions/magics rejected without touching *out */
+    uint8_t raw[721];
+    uint32_t got = 0u;
+    assert(exfat_read_file(&vol2, &ent, 0u, raw, 720u, &got) == 0 && got == 720u);
+    raw[20] ^= 0x01u; /* bad CRC */
+    assert(exfat_delete_file(&vol2, "/cassini", "last_loc.bin") == 0);
+    exfat_writer_t cw;
+    assert(exfat_create_file(&vol2, "/cassini", "last_loc.bin", &cw) == 0);
+    assert(exfat_write(&cw, raw, 720u) == 0);
+    assert(exfat_close_file(&cw) == 0);
+    out = sentinel;
+    assert(ui_persist_load_loc_v2(&vol2, &out) == -1);
+    assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* Bad sizes (127, 512, 719, 721) rejected */
+    static const uint32_t bad_sizes[] = { 127u, 512u, 719u, 721u };
+    memset(raw, 0, sizeof(raw));
+    for (size_t i = 0u; i < sizeof(bad_sizes) / sizeof(bad_sizes[0]); i++) {
+        assert(exfat_delete_file(&vol2, "/cassini", "last_loc.bin") == 0);
+        assert(exfat_create_file(&vol2, "/cassini", "last_loc.bin", &cw) == 0);
+        assert(exfat_write(&cw, raw, bad_sizes[i]) == 0);
+        assert(exfat_close_file(&cw) == 0);
+        assert(ui_persist_load_loc_v2(&vol2, &out) == -1);
+    }
+
+    printf("  [PASS] persist last_loc v2 (OFL2 3-lib, OFL1 fallback & upgrade, atomic fault, CRC/size guards)\n");
 }
 
 static void build_cbw(uint8_t cbw[31], uint32_t tag, uint32_t data_len,
@@ -2687,7 +3101,7 @@ static void run_exfat_img_test(const char *path)
     assert(ui_persist_load(&vol3, &cfg_load, last_name, &last_resume, &has_last) == -1);
     assert(memcmp(&cfg_load, &cfg_def, sizeof(cfg_def)) == 0);
 
-    /* Restore a valid settings.bin and test long filename + dir companion record (last_loc.bin) */
+    /* Restore a valid settings.bin and test long filename + dir companion record (last_loc.bin v2 + v1 wrapper) */
     assert(ui_persist_save(&vol3, &cfg_save, "REC_0001.wav", 42u, 1) == 0);
     const char *long_wav = "0123456789_0123456789_0123456789_0123456789_0123456789_long.wav";
     const char *book_dir = "/audiobooks/Jekyll_Hyde";
@@ -2700,6 +3114,23 @@ static void run_exfat_img_test(const char *path)
     assert(loc_has == 1 && loc_resume == 915u);
     assert(strcmp(loc_file, long_wav) == 0 && strcmp(loc_dir, book_dir) == 0);
     assert(sizeof(openfw_persist_loc_t) == 128u);
+    assert(sizeof(openfw_lib_cursor_t) == 236u);
+    assert(sizeof(openfw_persist_loc_v2_t) == 720u);
+
+    openfw_persist_loc_v2_t v2_img, v2_rb;
+    assert(ui_persist_load_loc_v2(&vol3, &v2_img) == 0);
+    assert(v2_img.active_lib == OPENFW_LIB_BOOKS && v2_img.lib[OPENFW_LIB_BOOKS].resume_sec == 915u);
+    v2_img.lib[OPENFW_LIB_MUSIC].valid      = 1u;
+    v2_img.lib[OPENFW_LIB_MUSIC].shuffle    = 1u;
+    v2_img.lib[OPENFW_LIB_MUSIC].item_idx   = 2u;
+    v2_img.lib[OPENFW_LIB_MUSIC].item_total = 8u;
+    snprintf(v2_img.lib[OPENFW_LIB_MUSIC].dir, sizeof(v2_img.lib[OPENFW_LIB_MUSIC].dir), "/music/Artist/Album");
+    snprintf(v2_img.lib[OPENFW_LIB_MUSIC].filename, sizeof(v2_img.lib[OPENFW_LIB_MUSIC].filename), "02_Track.wav");
+    assert(ui_persist_save_loc_v2(&vol3, &v2_img) == 0);
+    assert(ui_persist_load_loc_v2(&vol3, &v2_rb) == 0);
+    assert(v2_rb.lib[OPENFW_LIB_MUSIC].valid == 1u && v2_rb.lib[OPENFW_LIB_MUSIC].shuffle == 1u &&
+           v2_rb.lib[OPENFW_LIB_MUSIC].resume_sec == 0u);
+    assert(ui_persist_save_loc(&vol3, long_wav, book_dir, 915u, 1) == 0);
 
     /* Crash-safe checkpoint test: stream 16 KiB, checkpoint WITHOUT closing, remount & verify */
     exfat_writer_t cw;
@@ -2827,6 +3258,14 @@ static void run_exfat_img_test(const char *path)
         exfat_entry_t se;
         assert(exfat_find_path(&vb, "/Jekyll_Hyde/.autoplay.state", &se) == 0 &&
                se.size == APMEM_FILE_BYTES && !se.is_dir);
+        assert(apmem_save_pos(&vb, "/Jekyll_Hyde", "JH_01a_Cap1.wav", tag, APMEM_POS_DONE) == 0);
+        apmem_book_summary_t bsum = { 10u, 3u, 4u }, bsum_rb;
+        assert(apmem_save_book_summary(&vb, "/Jekyll_Hyde", &bsum) == 0);
+        exfat_vol_t vc;
+        assert(exfat_mount(&vc, &dev) == 0);
+        assert(apmem_load_pos(&vc, "/Jekyll_Hyde", "JH_01a_Cap1.wav", tag, &p) == 0 && p == APMEM_POS_DONE);
+        assert(apmem_load_book_summary(&vc, "/Jekyll_Hyde", &bsum_rb) == 0);
+        assert(bsum_rb.total_chapters == 10u && bsum_rb.done_chapters == 3u && bsum_rb.cur_chapter_1based == 4u);
     }
 
     test_exfat_free_cache_img(fp, (uint32_t)(sz / 512L));
@@ -4034,6 +4473,1810 @@ static void test_browse_filter(void)
     printf("  [PASS] browse_filter (ignored dirs, nested empty, Jekyll_Hyde, transitive Series)\n");
 }
 
+static int test_m2_book_sum_cb(const exfat_vol_t *vol, const char *dir,
+                               uint16_t *tot, uint16_t *done, uint16_t *cur)
+{
+    apmem_book_summary_t s;
+    if (apmem_load_book_summary((exfat_vol_t *)vol, dir, &s) != 0) return -1;
+    if (tot)  *tot  = s.total_chapters;
+    if (done) *done = s.done_chapters;
+    if (cur)  *cur  = s.cur_chapter_1based;
+    return 0;
+}
+
+static void test_m2_structs_and_entry_dir(void)
+{
+    _Static_assert(sizeof(openfw_wav_loc_t) == 12u, "wav_loc_t must be 12 bytes");
+    _Static_assert(sizeof(ui_file_entry_t) <= 88u, "ui_file_entry_t must be <= 88 bytes");
+    _Static_assert(sizeof(music_shuffle_t) == 12u, "music_shuffle_t must be 12 bytes");
+    _Static_assert(OPENFW_MENU_MAX_FILES == 160, "MENU_MAX_FILES must be 160");
+    _Static_assert(OPENFW_MENU_DIR_CAP == 160, "MENU_DIR_CAP must be 160");
+
+    /* wav_loc_t 12 B pack/unpack + overflow/flag guards */
+    exfat_entry_t ok_e = { .size = 0x7FFFFFFFULL, .valid_data_len = 0x12345678ULL,
+                           .first_cluster = 0x3FFFFFFFu, .no_fat_chain = 1u };
+    assert(openfw_wav_loc_can_pack(&ok_e) == 1);
+    openfw_wav_loc_t wl;
+    openfw_wav_loc_pack(&wl, &ok_e);
+    exfat_entry_t out_e = {0};
+    openfw_wav_loc_to_exfat(&wl, &out_e);
+    assert(out_e.size == 0x7FFFFFFFULL && out_e.valid_data_len == 0x12345678ULL);
+    assert(out_e.first_cluster == 0x3FFFFFFFu && out_e.no_fat_chain == 1u);
+
+    exfat_entry_t big_e = { .size = 0x100000000ULL, .first_cluster = 5u };
+    assert(openfw_wav_loc_can_pack(&big_e) == 0);
+    exfat_entry_t hi_cls_e = { .size = 1024u, .first_cluster = 0x80000005u };
+    assert(openfw_wav_loc_can_pack(&hi_cls_e) == 0);
+
+    /* O(1) entry_dir reconstruction */
+    ui_file_entry_t ents[6];
+    memset(ents, 0, sizeof(ents));
+    strcpy(ents[0].filename, "Shuffle all");
+    ents[0].mark = UI_MARK_SHUFFLE;
+    ents[0].parent_hdr_idx = 0xFFu;
+
+    strcpy(ents[1].filename, "Nina_Simone");
+    ents[1].is_header = 1u;
+    ents[1].parent_hdr_idx = 0xFFu;
+
+    strcpy(ents[2].filename, "Pastel_Blues");
+    ents[2].is_dir = 1u;
+    ents[2].parent_hdr_idx = 1u;
+
+    strcpy(ents[3].filename, "Other");
+    ents[3].is_header = 1u;
+    ents[3].parent_hdr_idx = 0xFFu;
+
+    strcpy(ents[4].filename, "Singles");
+    ents[4].is_dir = 1u;
+    ents[4].parent_hdr_idx = 0xFFu;
+
+    strcpy(ents[5].filename, "Loose tracks");
+    ents[5].is_dir = 1u;
+    ents[5].loose_root = 1u;
+    ents[5].parent_hdr_idx = 0xFFu;
+
+    char d[OPENFW_MENU_DIR_CAP];
+    openfw_entry_dir(ents, 6, "/music", "/music", 0, d, (int)sizeof(d));
+    assert(strcmp(d, "") == 0);
+    openfw_entry_dir(ents, 6, "/music", "/music", 1, d, (int)sizeof(d));
+    assert(strcmp(d, "") == 0);
+    openfw_entry_dir(ents, 6, "/music", "/music", 2, d, (int)sizeof(d));
+    assert(strcmp(d, "/music/Nina_Simone/Pastel_Blues") == 0);
+    openfw_entry_dir(ents, 6, "/music", "/music", 4, d, (int)sizeof(d));
+    assert(strcmp(d, "/music/Singles") == 0);
+    openfw_entry_dir(ents, 6, "/music", "/music", 5, d, (int)sizeof(d));
+    assert(strcmp(d, "/music") == 0);
+
+    /* Books root loose .wav under Other */
+    ui_file_entry_t bents[2];
+    memset(bents, 0, sizeof(bents));
+    strcpy(bents[0].filename, "Other"); bents[0].is_header = 1u; bents[0].parent_hdr_idx = 0xFFu;
+    strcpy(bents[1].filename, "Short_Story.wav"); bents[1].loose_root = 1u; bents[1].parent_hdr_idx = 0xFFu;
+    openfw_entry_dir(bents, 2, "/audiobooks", "/audiobooks", 1, d, (int)sizeof(d));
+    assert(strcmp(d, "/audiobooks") == 0);
+
+    /* Files root (/record vs /record-ns) & inside album */
+    ui_file_entry_t fents[2];
+    memset(fents, 0, sizeof(fents));
+    strcpy(fents[0].filename, "REC_0001.wav"); fents[0].in_record_dir = 1u;
+    strcpy(fents[1].filename, "EXT_0001.wav"); fents[1].in_record_dir = 0u;
+    openfw_entry_dir(fents, 2, "", "", 0, d, (int)sizeof(d));
+    assert(strcmp(d, "/record") == 0);
+    openfw_entry_dir(fents, 2, "", "", 1, d, (int)sizeof(d));
+    assert(strcmp(d, "/record-ns") == 0);
+    openfw_entry_dir(fents, 2, "/music/Nina_Simone/Pastel_Blues", "/music", 0, d, (int)sizeof(d));
+    assert(strcmp(d, "/music/Nina_Simone/Pastel_Blues") == 0);
+
+    /* Aliasing safety: out == browse_dir and out == browse_root */
+    char alias[OPENFW_MENU_DIR_CAP];
+    strcpy(alias, "/music");
+    openfw_entry_dir(ents, 6, alias, "/music", 2, alias, (int)sizeof(alias));
+    assert(strcmp(alias, "/music/Nina_Simone/Pastel_Blues") == 0);
+    strcpy(alias, "/music");
+    openfw_entry_dir(ents, 6, alias, "/music", 4, alias, (int)sizeof(alias));
+    assert(strcmp(alias, "/music/Singles") == 0);
+    strcpy(alias, "/music");
+    openfw_entry_dir(ents, 6, alias, "/music", 5, alias, (int)sizeof(alias));
+    assert(strcmp(alias, "/music") == 0);
+    alias[0] = '\0';
+    openfw_entry_dir(fents, 2, alias, "", 0, alias, (int)sizeof(alias));
+    assert(strcmp(alias, "/record") == 0);
+    alias[0] = '\0';
+    openfw_entry_dir(fents, 2, alias, "", 1, alias, (int)sizeof(alias));
+    assert(strcmp(alias, "/record-ns") == 0);
+    char alias_root[OPENFW_MENU_DIR_CAP];
+    strcpy(alias_root, "/music");
+    openfw_entry_dir(ents, 6, "/music", alias_root, 2, alias_root, (int)sizeof(alias_root));
+    assert(strcmp(alias_root, "/music/Nina_Simone/Pastel_Blues") == 0);
+
+    /* ui_home_build_tiles sd_ok guard (4-tile no-SD state) */
+    ui_model_t um;
+    memset(&um, 0, sizeof(um));
+    um.books_count = 5u;
+    um.music_count = 5u;
+    uint8_t tiles[UI_HOME_MAX_TILES];
+    um.sd_ok = 0;
+    assert(ui_home_build_tiles(&um, tiles) == 4u);
+    assert(tiles[0] == UI_HOME_TILE_LAST && tiles[1] == UI_HOME_TILE_FILES &&
+           tiles[2] == UI_HOME_TILE_SETUP && tiles[3] == UI_HOME_TILE_SYNC);
+    um.sd_ok = 1;
+    assert(ui_home_build_tiles(&um, tiles) == 6u);
+
+    printf("  [PASS] M2 structs, wav_loc_t 12 B, O(1) entry_dir, no-SD 4-tile guard\n");
+}
+
+static void test_m2_natcmp_title_strip_and_utf8(void)
+{
+    /* Natural numeric sort */
+    assert(openfw_str_natcmp_ci("2.wav", "10.wav") < 0);
+    assert(openfw_str_natcmp_ci("ch02.wav", "ch10.wav") < 0);
+    assert(openfw_str_natcmp_ci("Track 9", "Track 10") < 0);
+    assert(openfw_str_natcmp_ci("999999999999999999999", "1000000000000000000000") < 0);
+    assert(openfw_str_natcmp_ci("a", "B") < 0);
+    int zcmp = openfw_str_natcmp_ci("01", "1");
+    assert(zcmp != 0 && openfw_str_natcmp_ci("1", "01") == -zcmp);
+
+    /* UTF-8 codepoint-boundary truncation */
+    char buf[16];
+    openfw_utf8_copy_clean(buf, 6, "\xC4\x8C" "apek_\xC5\xBDlut\xC3\xBD", -1);
+    /* "Čapek Žlutý" -> Č(2) a(1) p(1) e(1) = 5 bytes fits in cap=6; must not split Ž */
+    assert(strcmp(buf, "\xC4\x8C" "ape") == 0);
+    openfw_utf8_copy_clean(buf, 7, "ab_\xF0\x9F\x98\x80_end", -1);
+    /* "ab " (3 B) + emoji (4 B) = 7 B > cap-1 (6 B) -> stops cleanly at "ab" after trim */
+    assert(strcmp(buf, "ab") == 0);
+
+    /* Safe title stripping cases */
+    ui_file_entry_t e[3];
+    char out0[64], out1[64];
+
+    /* 1. Preserve "Love Me " in "01 Love Me Do" / "02 Love Me Tender" */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "01 Love Me Do.wav");
+    strcpy(e[1].filename, "02 Love Me Tender.wav");
+    openfw_compute_title_strips(e, 2, "Beatles");
+    openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
+    openfw_format_entry_title(out1, (int)sizeof(out1), &e[1]);
+    assert(strcmp(out0, "Love Me Do") == 0 && strcmp(out1, "Love Me Tender") == 0);
+
+    /* 2. Preserve "Chapter 1" / "Chapter 2" (no bare digits!) */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "Chapter 1.wav");
+    strcpy(e[1].filename, "Chapter 2.wav");
+    openfw_compute_title_strips(e, 2, "Book");
+    openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
+    openfw_format_entry_title(out1, (int)sizeof(out1), &e[1]);
+    assert(strcmp(out0, "Chapter 1") == 0 && strcmp(out1, "Chapter 2") == 0);
+
+    /* 3. Preserve "01_Intro" / "02_Intro" (collision guard) */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "01_Intro.wav");
+    strcpy(e[1].filename, "02_Intro.wav");
+    openfw_compute_title_strips(e, 2, "Album");
+    openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
+    openfw_format_entry_title(out1, (int)sizeof(out1), &e[1]);
+    assert(strcmp(out0, "01 Intro") == 0 && strcmp(out1, "02 Intro") == 0);
+
+    /* 4. Strip pre-number <ParentName> prefix in "Jekyll_Hyde_01_Story" */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "Jekyll_Hyde_01_Story.wav");
+    strcpy(e[1].filename, "Jekyll_Hyde_02_Search.wav");
+    openfw_compute_title_strips(e, 2, "Jekyll Hyde");
+    openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
+    openfw_format_entry_title(out1, (int)sizeof(out1), &e[1]);
+    assert(strcmp(out0, "Story") == 0 && strcmp(out1, "Search") == 0);
+
+    /* 5. Strip number + explicit delimiter in "01 - Jekyll Hyde - Story" */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "01 - Jekyll Hyde - Story.wav");
+    strcpy(e[1].filename, "02 - Jekyll Hyde - Search.wav");
+    openfw_compute_title_strips(e, 2, "Jekyll Hyde");
+    openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
+    openfw_format_entry_title(out1, (int)sizeof(out1), &e[1]);
+    assert(strcmp(out0, "Story") == 0 && strcmp(out1, "Search") == 0);
+
+    /* 6. Empty guard on "01.wav" */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "01.wav");
+    strcpy(e[1].filename, "02.wav");
+    openfw_compute_title_strips(e, 2, "Test");
+    openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
+    assert(strcmp(out0, "01") == 0);
+
+    printf("  [PASS] M2 natcmp, UTF-8 clean copy, safe title stripping\n");
+}
+
+static void init_big_exfat(uint8_t *disk, uint32_t total_secs)
+{
+    memset(disk, 0, (size_t)total_secs * 512u);
+    disk[510] = 0x55u;
+    disk[511] = 0xAAu;
+    disk[0x1BEu + 4u] = 0x07u;
+    put_le32(&disk[0x1BEu + 8u], 4u);
+    put_le32(&disk[0x1BEu + 12u], total_secs - 4u);
+
+    /* LBA 4: VBR (4 KiB clusters = 8 sectors/cluster; Heap @ LBA 32) */
+    uint8_t *vbr = &disk[4u * 512u];
+    memcpy(&vbr[3], "EXFAT   ", 8u);
+    put_le64(&vbr[0x40], 4u);
+    put_le64(&vbr[0x48], total_secs - 4u);
+    put_le32(&vbr[0x50], 12u); /* FatOffset -> LBA 16 */
+    put_le32(&vbr[0x54], 16u); /* FatLength = 16 sectors (2048 FAT entries) */
+    put_le32(&vbr[0x58], 28u); /* ClusterHeapOffset -> LBA 32 */
+    put_le32(&vbr[0x5C], (total_secs - 32u) / 8u);
+    put_le32(&vbr[0x60], 2u);  /* RootDirCluster = Cluster 2 */
+    vbr[0x6C] = 9u;
+    vbr[0x6D] = 3u;            /* 8 sectors/cluster */
+    vbr[0x6E] = 1u;
+    vbr[510]  = 0x55u;
+    vbr[511]  = 0xAAu;
+
+    uint8_t *fat = &disk[16u * 512u];
+    put_le32(fat + 0u * 4u, 0xFFFFFFF8u);
+    put_le32(fat + 1u * 4u, 0xFFFFFFFFu);
+    put_le32(fat + 2u * 4u, 0xFFFFFFFFu); /* root */
+    put_le32(fat + 3u * 4u, 0xFFFFFFFFu); /* bitmap */
+
+    uint8_t *root0 = &disk[32u * 512u];
+    root0[0] = 0x81u;
+    put_le32(root0 + 20u, 3u);
+    put_le64(root0 + 24u, 64u);
+    disk[(32u + 8u) * 512u] = 0x03u; /* clusters 2 & 3 used */
+}
+
+static int test_mkdir_in(exfat_vol_t *vol, const char *parent_dir, const char *name)
+{
+    exfat_writer_t w;
+    if (exfat_create_file(vol, parent_dir, name, &w) != 0) return -1;
+    uint32_t lba = w.dir_lba;
+    uint8_t slot = w.dir_slot;
+    uint8_t ents = w.total_ents;
+    uint8_t zeros[512];
+    memset(zeros, 0, sizeof(zeros));
+    for (uint32_t wrote = 0u; wrote < vol->cluster_size; ) {
+        uint32_t chunk = vol->cluster_size - wrote;
+        if (chunk > sizeof(zeros)) chunk = sizeof(zeros);
+        if (exfat_write(&w, zeros, chunk) != 0) return -1;
+        wrote += chunk;
+    }
+    if (exfat_close_file(&w) != 0) return -1;
+    uint8_t sec[512];
+    if (vol->dev->read_sectors(vol->dev->ctx, lba, 1u, sec) != 0) return -1;
+    uint8_t *dst = &sec[(uint32_t)slot * 32u];
+    dst[4] = 0x10u; /* EXFAT_ATTR_DIR */
+    dst[5] = 0x00u;
+    uint16_t sum = 0u;
+    uint32_t n = (uint32_t)ents * 32u;
+    for (uint32_t i = 0u; i < n; i++) {
+        if (i == 2u || i == 3u) continue;
+        sum = (uint16_t)(((sum & 1u) ? 0x8000u : 0u) + (sum >> 1) + (uint16_t)dst[i]);
+    }
+    dst[2] = (uint8_t)(sum & 0xFFu);
+    dst[3] = (uint8_t)(sum >> 8);
+    return vol->dev->write_sectors(vol->dev->ctx, lba, 1u, sec);
+}
+
+static void create_dummy_file_ts(exfat_vol_t *vol, const char *dir, const char *name,
+                                 const rtc_datetime_t *dt, uint32_t bytes)
+{
+    uint32_t yr = (dt->year >= 1980u) ? (uint32_t)(dt->year - 1980u) : 0u;
+    uint32_t dos = (yr << 25) | ((uint32_t)dt->month << 21) | ((uint32_t)dt->day << 16) |
+                   ((uint32_t)dt->hour << 11) | ((uint32_t)dt->minute << 5) | ((uint32_t)dt->second >> 1);
+    exfat_set_timestamp(vol, dos);
+    exfat_writer_t w;
+    assert(exfat_create_file(vol, dir, name, &w) == 0);
+    if (bytes > 0u) {
+        uint8_t buf[64];
+        memset(buf, 0x55u, sizeof(buf));
+        while (bytes > 0u) {
+            uint32_t c = (bytes > sizeof(buf)) ? (uint32_t)sizeof(buf) : bytes;
+            assert(exfat_write(&w, buf, c) == 0);
+            bytes -= c;
+        }
+    }
+    assert(exfat_close_file(&w) == 0);
+}
+
+static void test_m2_2level_scan_and_merged_files(void)
+{
+    enum { SECS = 4096u };
+    uint8_t *disk = (uint8_t *)calloc(SECS, 512u);
+    assert(disk != NULL);
+    init_big_exfat(disk, SECS);
+
+    stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+    blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    assert(exfat_mkdir(&vol, "/cassini") == 0);
+    assert(exfat_mkdir(&vol, "/record") == 0);
+    assert(exfat_mkdir(&vol, "/record-ns") == 0);
+    assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+    assert(exfat_mkdir(&vol, "/music") == 0);
+
+    /* 1. /cassini contains audio-like file that MUST NEVER be listed */
+    rtc_datetime_t dt_cas = { 2026, 11, 30, 6, 23, 59, 59 };
+    create_dummy_file_ts(&vol, "/cassini", "INTERNAL_TRAP.wav", &dt_cas, 128u);
+
+    /* 2. Merged /record + /record-ns (> 160 items -> retains 160 newest sorted dt desc) */
+    assert(test_mkdir_in(&vol, "/record", "SubIgnored") == 0);
+    rtc_datetime_t dt_sub = { 2026, 11, 30, 6, 23, 0, 0 };
+    create_dummy_file_ts(&vol, "/record/SubIgnored", "SUB_TRAP.wav", &dt_sub, 128u);
+
+    for (int i = 0; i < 85; i++) {
+        char fn[32], cn[32];
+        rtc_datetime_t dt_r = { 2026, 11, (uint8_t)(1 + (i % 28)), 0, (uint8_t)(i / 60), (uint8_t)(i % 60), 0 };
+        snprintf(fn, sizeof(fn), "REC_%04d.wav", i);
+        create_dummy_file_ts(&vol, "/record", fn, &dt_r, 128u);
+        if (i == 84) {
+            snprintf(cn, sizeof(cn), "REC_%04d.cwx", i);
+            create_dummy_file_ts(&vol, "/record", cn, &dt_r, 32u);
+        }
+    }
+    for (int i = 0; i < 85; i++) {
+        char fn[32];
+        rtc_datetime_t dt_ns = { 2026, 11, (uint8_t)(1 + (i % 28)), 0, (uint8_t)(i / 60), (uint8_t)(i % 60), 30 };
+        snprintf(fn, sizeof(fn), "EXT_%04d.wav", i);
+        create_dummy_file_ts(&vol, "/record-ns", fn, &dt_ns, 128u);
+    }
+
+    static ui_file_entry_t items[OPENFW_MENU_MAX_FILES];
+    static openfw_wav_loc_t locs[OPENFW_MENU_MAX_FILES];
+    static uint64_t cwx_h[OPENFW_MENU_MAX_CWX];
+    int cwx_cnt = 0, cwx_ovf = 0;
+    int mcnt = openfw_scan_merged_files(&vol, items, locs, OPENFW_MENU_MAX_FILES,
+                                        cwx_h, OPENFW_MENU_MAX_CWX, &cwx_cnt, &cwx_ovf, NULL);
+    assert(mcnt == 160);
+    for (int i = 0; i < mcnt; i++) {
+        assert(items[i].is_dir == 0u);
+        assert(strcmp(items[i].filename, "INTERNAL_TRAP.wav") != 0);
+        assert(strcmp(items[i].filename, "SUB_TRAP.wav") != 0);
+        if (i > 0) {
+            assert(openfw_files_entry_cmp_desc(&items[i - 1], &items[i]) <= 0);
+        }
+    }
+    /* Newest item has day 28, second 30 (from /record-ns) */
+    assert(items[0].dt.day == 28u && items[0].dt.second == 30u &&
+           items[0].in_record_dir == 0u && items[0].in_record_ns == 1u);
+    {
+        int saw_rec = 0, saw_ns = 0;
+        for (int i = 0; i < mcnt; i++) {
+            if (strncmp(items[i].filename, "REC_", 4) == 0) {
+                assert(items[i].in_record_dir == 1u && items[i].in_record_ns == 0u);
+                saw_rec = 1;
+            } else if (strncmp(items[i].filename, "EXT_", 4) == 0) {
+                assert(items[i].in_record_dir == 0u && items[i].in_record_ns == 1u);
+                saw_ns = 1;
+            }
+        }
+        assert(saw_rec && saw_ns);
+    }
+    /* Verify oldest 10 (days 1..3, earlier times) were evicted */
+    assert(items[159].dt.day >= 2u);
+
+    /* 3. /audiobooks 2-level scan (Other, empty/.html ignore, >=160 B skip, 0-read vs 1-read apmem) */
+    assert(test_mkdir_in(&vol, "/audiobooks", "Stevenson") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks/Stevenson", "Treasure_Island") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks/Stevenson", "Jekyll_Hyde") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks", "Austen") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks/Austen", "Emma") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks", "EmptyAuthor") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks/EmptyAuthor", "Sub") == 0);
+    assert(test_mkdir_in(&vol, "/audiobooks", "Flat_Book") == 0);
+    /* Overlong author+book path >= 160 B: 11 ("/audiobooks") + 1 + 60 + 1 + 60 + 1 + 30? Wait: */
+    /* EXFAT_MAX_NAME = 64 (max 63 chars), so "/audiobooks/" (12) + 55 + "/" (1) + 55 = 123; */
+    /* Wait: let's test >= 160 B by making d1=60 + d2=60? 12+60+1+60 = 133 < 160. */
+    /* Wait: EXFAT_MAX_NAME is 64, so root(11)+1+63+1+63 = 139 < 160! Good: test with max_path_cap check or 160 B! */
+    create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Treasure_Island", "01.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Treasure_Island", "02.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Jekyll_Hyde", "01.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Jekyll_Hyde", "02.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/audiobooks/Austen/Emma", "01.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/audiobooks/EmptyAuthor", "README.html", &dt_sub, 64u);
+    create_dummy_file_ts(&vol, "/audiobooks/EmptyAuthor/Sub", "README.html", &dt_sub, 64u);
+    create_dummy_file_ts(&vol, "/audiobooks/Flat_Book", "01.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/audiobooks", "Short_Tale.wav", &dt_sub, 128u);
+
+    uint16_t b_works = 0u, b_auth = 0u, b_tr = 0u;
+    openfw_scan_library_stats(&vol, "/audiobooks", 0, &b_works, &b_auth, &b_tr, NULL, NULL, 0u, NULL, NULL);
+    assert(b_auth == 2u && b_works == 5u && b_tr == 7u);
+
+    /* Measure read count when NO .autoplay.state exists */
+    sd.read_calls = 0u;
+    int bc0 = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs, OPENFW_MENU_MAX_FILES,
+                                       0u, test_m2_book_sum_cb, NULL);
+    uint32_t reads_no_apmem = sd.read_calls;
+    assert(bc0 == 8); /* Austen, Emma, Stevenson, Jekyll_Hyde, Treasure_Island, Other, Flat_Book, Short_Tale.wav */
+    assert(items[0].is_header && strcmp(items[0].filename, "Austen") == 0);
+    assert(!items[1].is_header && strcmp(items[1].filename, "Emma") == 0 && items[1].parent_hdr_idx == 0u);
+    assert(items[2].is_header && strcmp(items[2].filename, "Stevenson") == 0);
+    assert(!items[3].is_header && strcmp(items[3].filename, "Jekyll_Hyde") == 0 && items[3].parent_hdr_idx == 2u);
+    assert(!items[4].is_header && strcmp(items[4].filename, "Treasure_Island") == 0 && items[4].parent_hdr_idx == 2u);
+    assert(items[5].is_header && strcmp(items[5].filename, "Other") == 0);
+    assert(items[6].is_dir && strcmp(items[6].filename, "Flat_Book") == 0 && items[6].parent_hdr_idx == 0xFFu);
+    assert(!items[7].is_dir && items[7].loose_root && strcmp(items[7].filename, "Short_Tale.wav") == 0);
+
+    /* Add .autoplay.state to Jekyll_Hyde and verify exact 1 A/B pair read + summary fields */
+    apmem_book_summary_t bsum = { 10u, 3u, 4u };
+    assert(apmem_save_book_summary(&vol, "/audiobooks/Stevenson/Jekyll_Hyde", &bsum) == 0);
+    sd.read_calls = 0u;
+    int bc1 = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs, OPENFW_MENU_MAX_FILES,
+                                       0u, test_m2_book_sum_cb, NULL);
+    uint32_t reads_with_apmem = sd.read_calls;
+    assert(bc1 == 8);
+    assert(reads_with_apmem > reads_no_apmem && (reads_with_apmem - reads_no_apmem) <= 4u);
+    assert(items[3].mark == UI_MARK_PLAY && items[3].resume_sec == 4u && items[3].duration_sec == 2u);
+
+    /* Done book summary -> UI_MARK_DONE */
+    apmem_book_summary_t bdone = { 2u, 2u, 2u };
+    assert(apmem_save_book_summary(&vol, "/audiobooks/Stevenson/Treasure_Island", &bdone) == 0);
+    int bc2 = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs, OPENFW_MENU_MAX_FILES,
+                                       0u, test_m2_book_sum_cb, NULL);
+    assert(bc2 == 8);
+    assert(items[4].mark == UI_MARK_DONE && items[4].unplayed == 0u);
+
+    /* 4. /music 2-level scan (Shuffle all at row 0, Artists A-Z, Other + Loose tracks last) */
+    assert(test_mkdir_in(&vol, "/music", "Nina_Simone") == 0);
+    assert(test_mkdir_in(&vol, "/music/Nina_Simone", "Pastel_Blues") == 0);
+    assert(test_mkdir_in(&vol, "/music", "Bach") == 0);
+    assert(test_mkdir_in(&vol, "/music/Bach", "Goldberg") == 0);
+    assert(test_mkdir_in(&vol, "/music", "Singles") == 0);
+    assert(test_mkdir_in(&vol, "/music", "DocsOnly") == 0);
+    create_dummy_file_ts(&vol, "/music/Nina_Simone/Pastel_Blues", "01 Sinnerman.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Nina_Simone/Pastel_Blues", "02 Trouble.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Nina_Simone/Pastel_Blues", "03 Mood.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Bach/Goldberg", "01 Aria.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Bach/Goldberg", "02 Var1.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Singles", "Hit.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/DocsOnly", "README.html", &dt_sub, 64u);
+    create_dummy_file_ts(&vol, "/music", "Jam1.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music", "Jam2.wav", &dt_sub, 128u);
+
+    uint16_t m_alb = 0u, m_art = 0u, m_trk = 0u, alb_cnt = 0u;
+    uint32_t alb_loc[OPENFW_MUSIC_ALBUM_CAP];
+    uint16_t alb_n[OPENFW_MUSIC_ALBUM_CAP];
+    openfw_scan_library_stats(&vol, "/music", 1, &m_alb, &m_art, &m_trk,
+                              alb_loc, alb_n, OPENFW_MUSIC_ALBUM_CAP, &alb_cnt, NULL);
+    assert(m_art == 2u && m_alb == 4u && m_trk == 8u && alb_cnt == 4u);
+
+    int mc = openfw_scan_library_root(&vol, "/music", 1, items, locs, OPENFW_MENU_MAX_FILES,
+                                      m_trk, NULL, NULL);
+    assert(mc == 8);
+    assert(items[0].mark == UI_MARK_SHUFFLE && strcmp(items[0].filename, "Shuffle all") == 0 && items[0].duration_sec == 8u);
+    assert(items[1].is_header && strcmp(items[1].filename, "Bach") == 0);
+    assert(strcmp(items[2].filename, "Goldberg") == 0 && items[2].parent_hdr_idx == 1u);
+    assert(items[3].is_header && strcmp(items[3].filename, "Nina_Simone") == 0);
+    assert(strcmp(items[4].filename, "Pastel_Blues") == 0 && items[4].parent_hdr_idx == 3u);
+    assert(items[5].is_header && strcmp(items[5].filename, "Other") == 0);
+    assert(strcmp(items[6].filename, "Singles") == 0 && items[6].parent_hdr_idx == 0xFFu);
+    assert(items[7].loose_root && strcmp(items[7].filename, "Loose tracks") == 0);
+
+    free(disk);
+    printf("  [PASS] M2 2-level scan (/audiobooks, /music, Other, Loose tracks, apmem 0-read/1-read, /record+/record-ns merge, /cassini exclusion)\n");
+}
+
+static void test_m2_navigation_and_debounce(void)
+{
+    /* Grouped Music root: 0=Shuffle, 1=HdrA, 2=A1, 3=A2, 4=HdrB, 5=B1, 6=Other, 7=O1 */
+    ui_file_entry_t g[8];
+    memset(g, 0, sizeof(g));
+    g[0].mark = UI_MARK_SHUFFLE;
+    g[1].is_header = 1u;
+    g[2].is_dir = 1u;
+    g[3].is_dir = 1u;
+    g[4].is_header = 1u;
+    g[5].is_dir = 1u;
+    g[6].is_header = 1u;
+    g[7].is_dir = 1u;
+
+    /* PREV/NEXT skips headers */
+    assert(openfw_list_step_item(g, 8, 0, 1) == 2);
+    assert(openfw_list_step_item(g, 8, 2, 1) == 3);
+    assert(openfw_list_step_item(g, 8, 3, 1) == 5);
+    assert(openfw_list_step_item(g, 8, 5, 1) == 7);
+    assert(openfw_list_step_item(g, 8, 7, 1) == 7);
+    assert(openfw_list_step_item(g, 8, 7, -1) == 5);
+    assert(openfw_list_step_item(g, 8, 5, -1) == 3);
+    assert(openfw_list_step_item(g, 8, 2, -1) == 0);
+    assert(openfw_list_step_item(g, 8, 0, -1) == 0);
+
+    /* VOL+/VOL- grouped root jumps Artist-to-Artist with Shuffle all top stop */
+    assert(openfw_list_jump_fast(g, 8, 0, 1, 1) == 2);
+    assert(openfw_list_jump_fast(g, 8, 2, 1, 1) == 5);
+    assert(openfw_list_jump_fast(g, 8, 3, 1, 1) == 5);
+    assert(openfw_list_jump_fast(g, 8, 5, 1, 1) == 7);
+    assert(openfw_list_jump_fast(g, 8, 7, 1, 1) == 7);
+    assert(openfw_list_jump_fast(g, 8, 7, -1, 1) == 5);
+    assert(openfw_list_jump_fast(g, 8, 5, -1, 1) == 2);
+    assert(openfw_list_jump_fast(g, 8, 2, -1, 1) == 0);
+
+    /* Header-first framing (Books & Music root symmetry, incl. Shuffle all & Other) */
+    assert(openfw_list_frame_sel(g, 8, 0, 0, 3, 1) == 0);
+    assert(openfw_list_frame_sel(g, 8, 2, 0, 3, 1) == 1);
+    assert(openfw_list_frame_sel(g, 8, 5, 0, 3, 1) == 4);
+    assert(openfw_list_frame_sel(g, 8, 7, 0, 3, 1) == 6); /* final 1-work group keeps header visible */
+    assert(openfw_list_frame_sel(g, 8, 7, 0, 3, 0) == 5); /* clamped to count-3 when header_first==0 */
+    assert(openfw_list_frame_sel(g, 8, 2, 6, 3, 0) == 1); /* PREV onto first item under header */
+
+    /* Ungrouped +/-5 jump */
+    ui_file_entry_t flat[12];
+    memset(flat, 0, sizeof(flat));
+    assert(openfw_list_jump_fast(flat, 12, 0, 1, 0) == 5);
+    assert(openfw_list_jump_fast(flat, 12, 5, 1, 0) == 10);
+    assert(openfw_list_jump_fast(flat, 12, 10, 1, 0) == 11);
+    assert(openfw_list_jump_fast(flat, 12, 11, -1, 0) == 6);
+    assert(openfw_list_jump_fast(flat, 12, 2, -1, 0) == 0);
+
+    /* Wrap-safe 80 ms WAV header debounce across UINT32_MAX rollover */
+    uint32_t t0 = 0xFFFFFFF0u;
+    uint32_t dl = t0 + OPENFW_WAV_DEBOUNCE_MS; /* 0x00000040 */
+    assert(openfw_wav_probe_due(0, dl, dl) == 0);
+    assert(openfw_wav_probe_due(1, 0xFFFFFFF5u, dl) == 0);
+    assert(openfw_wav_probe_due(1, 0x0000003Fu, dl) == 0);
+    assert(openfw_wav_probe_due(1, 0x00000040u, dl) == 1);
+    assert(openfw_wav_probe_due(1, 0x00000050u, dl) == 1);
+
+    printf("  [PASS] M2 navigation (header-skip, VOL+/- jumps, header-first framing, 80 ms wrap-safe debounce)\n");
+}
+
+static void test_m2_feistel_shuffle(void)
+{
+    static const uint16_t sizes[] = { 1u, 2u, 3u, 4u, 5u, 16u, 17u, 248u, 500u };
+    uint8_t seen[500];
+    uint16_t order[500];
+
+    for (size_t si = 0u; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+        uint16_t n = sizes[si];
+        music_shuffle_t sh;
+        openfw_shuffle_init(&sh, n, 0x12345678u + (uint32_t)si * 97u);
+        memset(seen, 0, n);
+        for (uint16_t k = 0u; k < n; k++) {
+            assert(sh.cursor == k);
+            uint16_t idx = openfw_shuffle_current(&sh);
+            assert(idx < n);
+            assert(seen[idx] == 0u);
+            seen[idx] = 1u;
+            order[k] = idx;
+            if (k + 1u < n) {
+                openfw_shuffle_next(&sh);
+            }
+        }
+        /* Deterministic PREV walks backwards in exact reverse order */
+        for (uint16_t k = n; k > 1u; k--) {
+            assert(openfw_shuffle_prev(&sh) == 1);
+            assert(sh.cursor == (uint16_t)(k - 2u));
+            assert(openfw_shuffle_current(&sh) == order[k - 2u]);
+        }
+        assert(openfw_shuffle_prev(&sh) == 0);
+
+        /* Wrap re-seeds */
+        uint32_t old_seed = sh.seed;
+        sh.cursor = (uint16_t)(n - 1u);
+        openfw_shuffle_next(&sh);
+        assert(sh.cursor == 0u && sh.seed != old_seed);
+    }
+
+    /* Album/track resolution across 3 albums */
+    static const uint16_t albs[3] = { 3u, 5u, 2u };
+    uint16_t a = 0u, t = 0u;
+    assert(openfw_shuffle_resolve_album(albs, 3u, 0u, &a, &t) == 1 && a == 0u && t == 0u);
+    assert(openfw_shuffle_resolve_album(albs, 3u, 3u, &a, &t) == 1 && a == 1u && t == 0u);
+    assert(openfw_shuffle_resolve_album(albs, 3u, 7u, &a, &t) == 1 && a == 1u && t == 4u);
+    assert(openfw_shuffle_resolve_album(albs, 3u, 9u, &a, &t) == 1 && a == 2u && t == 1u);
+    assert(openfw_shuffle_resolve_album(albs, 3u, 10u, &a, &t) == 0);
+
+    printf("  [PASS] M2 12-byte Feistel shuffle (bijection N=1..500, deterministic PREV, wrap re-seed, album resolve)\n");
+}
+
+static int test_is_valid_utf8(const char *s)
+{
+    const uint8_t *p = (const uint8_t *)s;
+    while (*p != 0u) {
+        uint8_t c = *p;
+        if (c < 0x80u) {
+            p += 1;
+        } else if ((c & 0xE0u) == 0xC0u) {
+            if (c < 0xC2u || (p[1] & 0xC0u) != 0x80u) return 0;
+            p += 2;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            if ((p[1] & 0xC0u) != 0x80u || (p[2] & 0xC0u) != 0x80u) return 0;
+            p += 3;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            if (c > 0xF4u || (p[1] & 0xC0u) != 0x80u ||
+                (p[2] & 0xC0u) != 0x80u || (p[3] & 0xC0u) != 0x80u) return 0;
+            p += 4;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int test_other_gt(const ui_file_entry_t *a, const ui_file_entry_t *b)
+{
+    return ((a->loose_root && !b->loose_root) ||
+            (a->loose_root == b->loose_root && openfw_str_natcmp_ci(a->filename, b->filename) > 0))
+               ? 1
+               : 0;
+}
+
+static void test_m2_remediation_regressions(void)
+{
+    /* 1. UTF-8 copy clean with mid-codepoint max_bytes (2/3/4-byte UTF-8) */
+    {
+        char buf[32];
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "ab\xC3\xA9", 3);
+        assert(strcmp(buf, "ab") == 0 && test_is_valid_utf8(buf));
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "ab\xC3\xA9", 4);
+        assert(strcmp(buf, "ab\xC3\xA9") == 0 && test_is_valid_utf8(buf));
+
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xE2\x82\xACz", 2);
+        assert(strcmp(buf, "a") == 0 && test_is_valid_utf8(buf));
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xE2\x82\xACz", 3);
+        assert(strcmp(buf, "a") == 0 && test_is_valid_utf8(buf));
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xE2\x82\xACz", 4);
+        assert(strcmp(buf, "a\xE2\x82\xAC") == 0 && test_is_valid_utf8(buf));
+
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xF0\x9F\x98\x80z", 2);
+        assert(strcmp(buf, "a") == 0 && test_is_valid_utf8(buf));
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xF0\x9F\x98\x80z", 3);
+        assert(strcmp(buf, "a") == 0 && test_is_valid_utf8(buf));
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xF0\x9F\x98\x80z", 4);
+        assert(strcmp(buf, "a") == 0 && test_is_valid_utf8(buf));
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "a\xF0\x9F\x98\x80z", 5);
+        assert(strcmp(buf, "a\xF0\x9F\x98\x80") == 0 && test_is_valid_utf8(buf));
+
+        openfw_utf8_copy_clean(buf, (int)sizeof(buf), "ab_\xC3\xA9", 4);
+        assert(strcmp(buf, "ab") == 0 && test_is_valid_utf8(buf));
+    }
+
+    /* 2. Strict weak ordering of Other comparator across mixed loose_root / is_dir items */
+    {
+        static const struct {
+            const char *name;
+            uint8_t     is_dir;
+            uint8_t     loose_root;
+        } cases[] = {
+            { "2_Dir",       1u, 0u },
+            { "10_Dir",      1u, 0u },
+            { "A_Dir",       1u, 0u },
+            { "Z_Dir",       1u, 0u },
+            { "2_Loose.wav", 0u, 1u },
+            { "10_Loose.wav",0u, 1u },
+            { "A_Loose.wav", 0u, 1u },
+            { "Z_Loose.wav", 0u, 1u },
+            { "Loose tracks",1u, 1u },
+        };
+        enum { NC = (int)(sizeof(cases) / sizeof(cases[0])) };
+        ui_file_entry_t vec[NC];
+        for (int i = 0; i < NC; i++) {
+            memset(&vec[i], 0, sizeof(vec[i]));
+            strcpy(vec[i].filename, cases[i].name);
+            vec[i].is_dir     = cases[i].is_dir;
+            vec[i].loose_root = cases[i].loose_root;
+        }
+        for (int i = 0; i < NC; i++) {
+            assert(test_other_gt(&vec[i], &vec[i]) == 0);
+            for (int j = 0; j < NC; j++) {
+                if (test_other_gt(&vec[i], &vec[j])) {
+                    assert(test_other_gt(&vec[j], &vec[i]) == 0);
+                    for (int k = 0; k < NC; k++) {
+                        if (test_other_gt(&vec[j], &vec[k])) {
+                            assert(test_other_gt(&vec[i], &vec[k]) == 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    enum { SECS = 4096u };
+    uint8_t *disk = (uint8_t *)calloc(SECS, 512u);
+    assert(disk != NULL);
+    rtc_datetime_t dt_fix = { 2026, 11, 30, 6, 12, 0, 0 };
+    static ui_file_entry_t items[OPENFW_MENU_MAX_FILES];
+    static openfw_wav_loc_t locs[OPENFW_MENU_MAX_FILES];
+
+    /* 3. > 128 albums (130 x 2 tracks): indexed shuffle resolves 100% with 0 failures */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/music") == 0);
+
+        for (int a = 0; a < 130; a++) {
+            char aname[16], apath[32];
+            snprintf(aname, sizeof(aname), "Alb_%03d", a);
+            snprintf(apath, sizeof(apath), "/music/%s", aname);
+            assert(test_mkdir_in(&vol, "/music", aname) == 0);
+            create_dummy_file_ts(&vol, apath, "01.wav", &dt_fix, 64u);
+            create_dummy_file_ts(&vol, apath, "02.wav", &dt_fix, 64u);
+        }
+
+        uint16_t m_alb = 0u, m_art = 0u, m_trk = 0u, alb_cnt = 0u;
+        uint32_t alb_loc[OPENFW_MUSIC_ALBUM_CAP];
+        uint16_t alb_n[OPENFW_MUSIC_ALBUM_CAP];
+        openfw_scan_library_stats(&vol, "/music", 1, &m_alb, &m_art, &m_trk,
+                                  alb_loc, alb_n, OPENFW_MUSIC_ALBUM_CAP, &alb_cnt, NULL);
+        assert(m_alb == 130u && m_trk == 260u && alb_cnt == OPENFW_MUSIC_ALBUM_CAP);
+
+        uint16_t indexed_total = openfw_shuffle_indexed_total(alb_n, alb_cnt);
+        assert(indexed_total == 256u);
+        uint16_t shuf_total = m_trk;
+        assert(shuf_total == 260u);
+
+        music_shuffle_t sh;
+        openfw_shuffle_init(&sh, shuf_total, 0xCAFEBABEu);
+        uint8_t seen[260];
+        uint16_t seq[260];
+        memset(seen, 0, sizeof(seen));
+        int saw_overflow = 0;
+        for (uint16_t k = 0u; k < shuf_total; k++) {
+            uint16_t g = openfw_shuffle_current(&sh);
+            assert(g < shuf_total && seen[g] == 0u);
+            seen[g] = 1u;
+            seq[k]  = g;
+            uint16_t ai = 0u, ti = 0u;
+            if (g < indexed_total) {
+                assert(openfw_shuffle_resolve_album(alb_n, alb_cnt, g, &ai, &ti) == 1);
+                assert(ai < alb_cnt && ti < alb_n[ai]);
+            } else {
+                uint16_t atr = 0u;
+                int lrt = -1;
+                char adir[OPENFW_MENU_DIR_CAP], cart[24];
+                exfat_entry_t dent = {0};
+                assert(openfw_shuffle_resolve_overflow(&vol, alb_cnt, (uint32_t)(g - indexed_total),
+                                                        &ai, &ti, &atr, &lrt, adir, (int)sizeof(adir),
+                                                        cart, (int)sizeof(cart), &dent, NULL) == 1);
+                assert(ai >= alb_cnt && ai < m_alb && atr == 2u && ti < atr && lrt == 0);
+                saw_overflow++;
+            }
+            if (k + 1u < shuf_total) {
+                openfw_shuffle_next(&sh);
+            }
+        }
+        assert(saw_overflow == 4);
+        /* Deterministic PREV across the full 260-track range (including 255/256 boundary) */
+        for (int k = (int)shuf_total - 2; k >= 0; k--) {
+            assert(openfw_shuffle_prev(&sh) == 1);
+            assert(openfw_shuffle_current(&sh) == seq[k]);
+        }
+        assert(openfw_shuffle_prev(&sh) == 0);
+    }
+
+    /* 4a. openfw_scan_library_root at max_items==160 with other_count==16 (>=2) */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+
+        for (int a = 0; a < 9; a++) {
+            char aname[16], apath[32];
+            snprintf(aname, sizeof(aname), "Author_%02d", a);
+            snprintf(apath, sizeof(apath), "/audiobooks/%s", aname);
+            assert(test_mkdir_in(&vol, "/audiobooks", aname) == 0);
+            for (int b = 0; b < 15; b++) {
+                char bname[16], bpath[64];
+                snprintf(bname, sizeof(bname), "Book_%02d", b);
+                snprintf(bpath, sizeof(bpath), "%s/%s", apath, bname);
+                assert(test_mkdir_in(&vol, apath, bname) == 0);
+                create_dummy_file_ts(&vol, bpath, "01.wav", &dt_fix, 64u);
+            }
+        }
+        for (int o = 0; o < 16; o++) {
+            char oname[16], opath[64];
+            snprintf(oname, sizeof(oname), "Z_Other_%02d", o);
+            snprintf(opath, sizeof(opath), "/audiobooks/%s", oname);
+            assert(test_mkdir_in(&vol, "/audiobooks", oname) == 0);
+            create_dummy_file_ts(&vol, opath, "01.wav", &dt_fix, 64u);
+        }
+
+        int cnt = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs,
+                                           OPENFW_MENU_MAX_FILES, 0u, test_m2_book_sum_cb, NULL);
+        assert(cnt == 160);
+        assert(items[144].is_header == 1u && strcmp(items[144].filename, "Other") == 0);
+        assert(items[144].duration_sec == 15u);
+        for (int i = 145; i < 160; i++) {
+            assert(items[i].is_header == 0u && items[i].parent_hdr_idx == 0xFFu);
+            assert(strncmp(items[i].filename, "Z_Other_", 8) == 0);
+        }
+    }
+
+    /* 4b. openfw_scan_library_root at max_items==160 with other_start == max_items - 1 (other_count==1) */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+
+        for (int a = 0; a < 10; a++) {
+            char aname[16], apath[32];
+            snprintf(aname, sizeof(aname), "Author_%02d", a);
+            snprintf(apath, sizeof(apath), "/audiobooks/%s", aname);
+            assert(test_mkdir_in(&vol, "/audiobooks", aname) == 0);
+            int nb = (a < 9) ? 15 : 14;
+            for (int b = 0; b < nb; b++) {
+                char bname[16], bpath[64];
+                snprintf(bname, sizeof(bname), "Book_%02d", b);
+                snprintf(bpath, sizeof(bpath), "%s/%s", apath, bname);
+                assert(test_mkdir_in(&vol, apath, bname) == 0);
+                create_dummy_file_ts(&vol, bpath, "01.wav", &dt_fix, 64u);
+            }
+        }
+        assert(test_mkdir_in(&vol, "/audiobooks", "Z_Single_Other") == 0);
+        create_dummy_file_ts(&vol, "/audiobooks/Z_Single_Other", "01.wav", &dt_fix, 64u);
+
+        int cnt = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs,
+                                           OPENFW_MENU_MAX_FILES, 0u, test_m2_book_sum_cb, NULL);
+        assert(cnt == 159);
+        for (int i = 0; i < cnt; i++) {
+            assert(strcmp(items[i].filename, "Z_Single_Other") != 0);
+            assert(strcmp(items[i].filename, "Other") != 0);
+        }
+    }
+
+    /* 4c. openfw_scan_library_root mixed Other sorting when loose_root WAVs + flat dirs coexist */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+
+        create_dummy_file_ts(&vol, "/audiobooks", "Z_Loose.wav", &dt_fix, 64u);
+        create_dummy_file_ts(&vol, "/audiobooks", "10_Loose.wav", &dt_fix, 64u);
+        create_dummy_file_ts(&vol, "/audiobooks", "2_Loose.wav", &dt_fix, 64u);
+        assert(test_mkdir_in(&vol, "/audiobooks", "10_Book") == 0);
+        create_dummy_file_ts(&vol, "/audiobooks/10_Book", "01.wav", &dt_fix, 64u);
+        assert(test_mkdir_in(&vol, "/audiobooks", "2_Book") == 0);
+        create_dummy_file_ts(&vol, "/audiobooks/2_Book", "01.wav", &dt_fix, 64u);
+
+        int cnt = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs,
+                                           OPENFW_MENU_MAX_FILES, 0u, test_m2_book_sum_cb, NULL);
+        assert(cnt == 6);
+        assert(items[0].is_header && strcmp(items[0].filename, "Other") == 0 && items[0].duration_sec == 5u);
+        assert(items[1].is_dir && !items[1].loose_root && strcmp(items[1].filename, "2_Book") == 0);
+        assert(items[2].is_dir && !items[2].loose_root && strcmp(items[2].filename, "10_Book") == 0);
+        assert(!items[3].is_dir && items[3].loose_root && strcmp(items[3].filename, "2_Loose.wav") == 0);
+        assert(!items[4].is_dir && items[4].loose_root && strcmp(items[4].filename, "10_Loose.wav") == 0);
+        assert(!items[5].is_dir && items[5].loose_root && strcmp(items[5].filename, "Z_Loose.wav") == 0);
+    }
+
+    free(disk);
+    printf("  [PASS] M2 remediation regressions (>128 albums shuffle, 160-cap Other header, UTF-8 max_bytes, Other strict weak order)\n");
+}
+
+static void test_m4_remediations(void)
+{
+    enum { SECS = 4096u };
+    uint8_t *disk = (uint8_t *)calloc(SECS, 512u);
+    assert(disk != NULL);
+    static ui_file_entry_t items[OPENFW_MENU_MAX_FILES];
+    static openfw_wav_loc_t locs[OPENFW_MENU_MAX_FILES];
+    static uint64_t cwx_h[OPENFW_MENU_MAX_CWX];
+    rtc_datetime_t dt_fix = { .year = 2026, .month = 11, .day = 30, .hour = 12 };
+
+    /* 1. T2-F06-04 repro: 193 .cwx files (R_001..R_193) + R_193.wav in /record */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        assert(exfat_mkdir(&vol, "/record-ns") == 0);
+
+        for (int i = 1; i <= 193; i++) {
+            char cn[32];
+            snprintf(cn, sizeof(cn), "R_%03d.cwx", i);
+            create_dummy_file_ts(&vol, "/record", cn, &dt_fix, 32u);
+        }
+        create_dummy_file_ts(&vol, "/record", "R_193.wav", &dt_fix, 64u);
+
+        int cwx_cnt = 0, cwx_ovf = 0;
+        int mcnt = openfw_scan_merged_files(&vol, items, locs, OPENFW_MENU_MAX_FILES,
+                                            cwx_h, OPENFW_MENU_MAX_CWX, &cwx_cnt, &cwx_ovf, NULL);
+        assert(mcnt == 1);
+        assert(cwx_ovf == 1);
+        assert(strcmp(items[0].filename, "R_193.wav") == 0);
+        assert(items[0].has_transcript == 1u);
+    }
+
+    /* 2. 200 .wav+.cwx pairs across /record (older) + /record-ns (newer) + 1 un-transcribed .wav */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        assert(exfat_mkdir(&vol, "/record-ns") == 0);
+
+        for (int i = 0; i < 100; i++) {
+            char wn[32], cn[32];
+            rtc_datetime_t d = {
+                .year = 2026, .month = 11, .day = (uint8_t)(1 + (i / 4)), .hour = (uint8_t)(i % 24)
+            };
+            snprintf(wn, sizeof(wn), "REC_%03d.wav", i);
+            snprintf(cn, sizeof(cn), "rec_%03d.cwx", i);
+            create_dummy_file_ts(&vol, "/record", wn, &d, 64u);
+            create_dummy_file_ts(&vol, "/record", cn, &d, 0u);
+        }
+        for (int i = 0; i < 100; i++) {
+            char wn[32], cn[32];
+            rtc_datetime_t d = {
+                .year = 2026, .month = 12, .day = (uint8_t)(1 + (i / 4)), .hour = (uint8_t)(i % 24)
+            };
+            snprintf(wn, sizeof(wn), "EXT_%03d.wav", i);
+            snprintf(cn, sizeof(cn), "EXT_%03d.CWX", i);
+            create_dummy_file_ts(&vol, "/record-ns", wn, &d, 64u);
+            create_dummy_file_ts(&vol, "/record-ns", cn, &d, 0u);
+        }
+        rtc_datetime_t d_bare = { .year = 2026, .month = 12, .day = 28, .hour = 23, .minute = 59 };
+        create_dummy_file_ts(&vol, "/record-ns", "NO_CWX.wav", &d_bare, 64u);
+
+        int cwx_cnt = 0, cwx_ovf = 0;
+        int mcnt = openfw_scan_merged_files(&vol, items, locs, OPENFW_MENU_MAX_FILES,
+                                            cwx_h, OPENFW_MENU_MAX_CWX, &cwx_cnt, &cwx_ovf, NULL);
+        assert(mcnt == 160);
+        assert(cwx_ovf == 1);
+        assert(strcmp(items[0].filename, "NO_CWX.wav") == 0 && items[0].has_transcript == 0u);
+        for (int i = 1; i < mcnt; i++) {
+            assert(items[i].has_transcript == 1u);
+        }
+    }
+
+    /* 3. Single-dir 170 .wav+.cwx pairs + 1 bare .wav via openfw_match_dir_cwx() */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+        assert(test_mkdir_in(&vol, "/audiobooks", "BigBook") == 0);
+
+        for (int i = 0; i < 170; i++) {
+            char wn[32], cn[32];
+            snprintf(wn, sizeof(wn), "CH_%03d.wav", i);
+            snprintf(cn, sizeof(cn), "CH_%03d.cwx", i);
+            create_dummy_file_ts(&vol, "/audiobooks/BigBook", wn, &dt_fix, 64u);
+            create_dummy_file_ts(&vol, "/audiobooks/BigBook", cn, &dt_fix, 0u);
+        }
+        create_dummy_file_ts(&vol, "/audiobooks/BigBook", "CH_999_NOCWX.wav", &dt_fix, 64u);
+
+        memset(items, 0, sizeof(items));
+        for (int i = 0; i < 159; i++) {
+            snprintf(items[i].filename, sizeof(items[i].filename), "CH_%03d.wav", i + 11);
+        }
+        snprintf(items[159].filename, sizeof(items[159].filename), "CH_999_NOCWX.wav");
+
+        exfat_entry_t dir_ent;
+        assert(exfat_find_path(&vol, "/audiobooks/BigBook", &dir_ent) == 0 && dir_ent.is_dir);
+        openfw_match_dir_cwx(&vol, &dir_ent, "/audiobooks/BigBook", items, 160, cwx_h, -1, NULL);
+        for (int i = 0; i < 159; i++) {
+            assert(items[i].has_transcript == 1u);
+        }
+        assert(items[159].has_transcript == 0u);
+    }
+
+    /* 4. apmem_store_pos EOF ended=1 vs ended=0 via apmem_save_pos/apmem_load_pos */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+        assert(test_mkdir_in(&vol, "/audiobooks", "BookA") == 0);
+        create_dummy_file_ts(&vol, "/audiobooks/BookA", "01.wav", &dt_fix, 1024u);
+
+        uint32_t tag = 0u;
+        assert(apmem_file_tag(&vol, "/audiobooks/BookA", "01.wav", &tag) == 0);
+
+        uint32_t p_done = apmem_store_pos(0u, 120u, 1);
+        assert(p_done == APMEM_POS_DONE);
+        assert(apmem_save_pos(&vol, "/audiobooks/BookA", "01.wav", tag, p_done) == 0);
+
+        uint32_t loaded = 0u;
+        assert(apmem_load_pos(&vol, "/audiobooks/BookA", "01.wav", tag, &loaded) == 0);
+        assert(loaded == APMEM_POS_DONE);
+
+        /* Contrasting with ended=0 clears the slot (apmem_load_pos returns -1) */
+        uint32_t p_clr = apmem_store_pos(0u, 120u, 0);
+        assert(p_clr == 0u);
+        assert(apmem_save_pos(&vol, "/audiobooks/BookA", "01.wav", tag, p_clr) == 0);
+        loaded = 999u;
+        assert(apmem_load_pos(&vol, "/audiobooks/BookA", "01.wav", tag, &loaded) != 0);
+    }
+
+    free(disk);
+    printf("  [PASS] M4 remediations (aliased entry_dir, T2-F06-04 193 .cwx, 200 merged .wav+.cwx, 170 single-dir .cwx, apmem EOF ended=1)\n");
+}
+
+static void test_book_entry_focus_resolution(void)
+{
+    ui_file_entry_t ch[10];
+    memset(ch, 0, sizeof(ch));
+    for (int i = 0; i < 10; i++) {
+        snprintf(ch[i].filename, sizeof(ch[i].filename), "%02d.wav", i + 1);
+    }
+
+    /* Boundary: NULL / empty */
+    assert(openfw_resolve_book_entry_focus(NULL, 3, "", 1u, NULL) == 0);
+    assert(openfw_resolve_book_entry_focus(ch, 0, "", 1u, NULL) == 0);
+
+    /* Setup A: 01.wav DONE, 02.wav PLAY, 03.wav NONE */
+    ch[0].mark = UI_MARK_DONE;
+    ch[1].mark = UI_MARK_PLAY;
+    ch[2].mark = UI_MARK_NONE;
+
+    /* Case 1 (T3-02): empty focus + cur=2 (PLAY) + no loc -> 1 (02.wav) */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "", 2u, NULL) == 1);
+    /* Case 2: explicit PLAY focus -> 1 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "02.wav", 2u, "02.wav") == 1);
+    assert(openfw_resolve_book_entry_focus(ch, 3, "02.WAV", 2u, NULL) == 1);
+    /* Case 3: stale DONE focus -> 1 (sum cur=2 PLAY) */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "01.wav", 2u, "01.wav") == 1);
+    /* Case 4: explicit non-DONE focus ("03.wav" NONE) beats cur=2 & loc="02.wav" -> 2 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "03.wav", 2u, "02.wav") == 2);
+    /* Case 11: cur=0 or cur=99 with empty focus -> first UI_MARK_PLAY (1) */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "", 0u, NULL) == 1);
+    assert(openfw_resolve_book_entry_focus(ch, 3, "", 99u, NULL) == 1);
+    /* Case 12: deleted/renamed focus -> 1 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "deleted.wav", 2u, "03.wav") == 1);
+    assert(openfw_resolve_book_entry_focus(ch, 3, "deleted.wav", 0u, NULL) == 1);
+    assert(openfw_resolve_book_entry_focus(ch, 3, "deleted.wav", 0u, "01.wav") == 1);
+    /* Stale DONE focus with cur=0 -> first PLAY beats non-DONE loc */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "01.wav", 0u, "03.wav") == 1);
+
+    /* Case 5 (T1-F04-05): 01..02 DONE, 03..10 NONE, empty focus, cur=3, no loc -> 0 */
+    ch[0].mark = UI_MARK_DONE;
+    ch[1].mark = UI_MARK_DONE;
+    for (int i = 2; i < 10; i++) ch[i].mark = UI_MARK_NONE;
+    assert(openfw_resolve_book_entry_focus(ch, 10, "", 3u, NULL) == 0);
+
+    /* Setup B: 01.wav DONE, 02.wav NONE, 03.wav NONE */
+    ch[1].mark = UI_MARK_NONE;
+    /* Case 6: explicit NONE focus "02.wav" -> 1 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "02.wav", 2u, "02.wav") == 1);
+    /* Case 7: empty focus, cur=2 (NONE), loc="02.wav" -> 1 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "", 2u, "02.wav") == 1);
+    /* Case 8: stale DONE focus "01.wav", cur=1 (DONE), loc="01.wav" (DONE) -> 0 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "01.wav", 1u, "01.wav") == 0);
+    /* Stale DONE focus "01.wav", cur=0, no PLAY, loc="03.wav" (NONE) -> 2 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "01.wav", 0u, "03.wav") == 2);
+
+    /* Setup C: All DONE */
+    ch[0].mark = UI_MARK_DONE;
+    ch[1].mark = UI_MARK_DONE;
+    ch[2].mark = UI_MARK_DONE;
+    /* Case 9: explicit focus on DONE "03.wav" -> 2 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "03.wav", 3u, "03.wav") == 2);
+    /* Case 10: all DONE, empty focus, no loc -> 0 */
+    assert(openfw_resolve_book_entry_focus(ch, 3, "", 3u, NULL) == 0);
+
+    /* Case 13 (T4-11): fresh book (all NONE, no .autoplay.state), loc="03.wav" -> 2 */
+    ch[0].mark = UI_MARK_NONE;
+    ch[1].mark = UI_MARK_NONE;
+    ch[2].mark = UI_MARK_NONE;
+    assert(openfw_resolve_book_entry_focus(ch, 3, "", 0u, "03.wav") == 2);
+
+    printf("  [PASS] book entry focus resolution (13-case matrix + boundaries)\n");
+}
+
+typedef struct {
+    stats_disk_t *base;
+    uint32_t      fail_after_reads;
+} err_read_disk_t;
+
+static int err_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    err_read_disk_t *ed = (err_read_disk_t *)ctx;
+    if (ed->base->read_calls >= ed->fail_after_reads) {
+        return -1;
+    }
+    return stats_read_sectors(ed->base, lba, count, buf);
+}
+
+typedef struct {
+    uint8_t  sec[32][512];
+    int      fail_lba3_reads;
+    int      fail_lba3_writes;
+} fat_boundary_disk_t;
+
+static int fat_boundary_rd(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    fat_boundary_disk_t *d = (fat_boundary_disk_t *)ctx;
+    if (lba == 3u && d->fail_lba3_reads > 0) {
+        d->fail_lba3_reads--;
+        return -1;
+    }
+    if (lba + count > 32u) return -1;
+    memcpy(buf, d->sec[lba], (size_t)count * 512u);
+    return 0;
+}
+
+static int fat_boundary_wr(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    fat_boundary_disk_t *d = (fat_boundary_disk_t *)ctx;
+    if (lba == 3u && d->fail_lba3_writes > 0) {
+        d->fail_lba3_writes--;
+        return -1;
+    }
+    if (lba + count > 32u) return -1;
+    memcpy(d->sec[lba], buf, (size_t)count * 512u);
+    return 0;
+}
+
+typedef struct {
+    uint8_t *disk;
+    uint32_t sectors;
+    uint32_t fail_data_lba_min;
+    uint32_t dir_lba;
+    int      fail_next_data;
+    int      data_failed;
+    int      fail_fat_after_data;
+} rollback_disk_t;
+
+static int rollback_rd(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    rollback_disk_t *d = (rollback_disk_t *)ctx;
+    if (lba + count > d->sectors) return -1;
+    memcpy(buf, d->disk + lba * 512u, (size_t)count * 512u);
+    return 0;
+}
+
+static int rollback_wr(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    rollback_disk_t *d = (rollback_disk_t *)ctx;
+    if (lba + count > d->sectors) return -1;
+    if (d->fail_next_data > 0 && lba >= d->fail_data_lba_min && lba != d->dir_lba) {
+        d->fail_next_data--;
+        d->data_failed = 1;
+        return -1;
+    }
+    if (d->data_failed && d->fail_fat_after_data > 0 && lba >= 16u && lba < 20u) {
+        d->fail_fat_after_data--;
+        return -1;
+    }
+    memcpy(d->disk + lba * 512u, buf, (size_t)count * 512u);
+    return 0;
+}
+
+static void test_record_unsynced_count(void)
+{
+    enum { SECS = 8192u };
+    uint8_t *disk = (uint8_t *)calloc(SECS, 512u);
+    assert(disk != NULL);
+    static uint64_t scratch[OPENFW_MENU_MAX_CWX];
+    rtc_datetime_t dt_fix = { .year = 2026, .month = 11, .day = 30, .hour = 12 };
+
+    /* 1. Missing /record -> 0 */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL) == 0u);
+        assert(openfw_count_record_unsynced(NULL, scratch, OPENFW_MENU_MAX_CWX, NULL) < 0);
+        assert(openfw_count_record_unsynced(&vol, NULL, OPENFW_MENU_MAX_CWX, NULL) < 0);
+        assert(openfw_count_record_unsynced(&vol, scratch, 0, NULL) < 0);
+    }
+
+    /* 2. Empty /record (0 .wavs; ignores dotfiles, subdirs, non-.wav) + <= 160 .cwx */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        assert(test_mkdir_in(&vol, "/record", "sub") == 0);
+        create_dummy_file_ts(&vol, "/record/sub", "nested.wav", &dt_fix, 0u);
+        create_dummy_file_ts(&vol, "/record", ".hidden.wav", &dt_fix, 0u);
+        create_dummy_file_ts(&vol, "/record", "note.txt", &dt_fix, 0u);
+        assert(openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL) == 0u);
+
+        for (int i = 0; i < 5; i++) {
+            char cn[32];
+            snprintf(cn, sizeof(cn), "REC_%03d.cwx", i);
+            create_dummy_file_ts(&vol, "/record", cn, &dt_fix, 0u);
+        }
+        for (int i = 0; i < 3; i++) {
+            char wn[32];
+            snprintf(wn, sizeof(wn), "rec_%03d.WAV", i);
+            create_dummy_file_ts(&vol, "/record", wn, &dt_fix, 0u);
+        }
+        create_dummy_file_ts(&vol, "/record", "BARE_01.wav", &dt_fix, 0u);
+        create_dummy_file_ts(&vol, "/record", "BARE_02.wav", &dt_fix, 0u);
+        assert(openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL) == 2u);
+    }
+
+    /* 3. 193 .cwx (> 160 overflow) + 1 matched .wav + 1 bare .wav -> 1 */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        for (int i = 1; i <= 193; i++) {
+            char cn[32];
+            snprintf(cn, sizeof(cn), "R_%03d.cwx", i);
+            create_dummy_file_ts(&vol, "/record", cn, &dt_fix, 0u);
+        }
+        create_dummy_file_ts(&vol, "/record", "R_193.wav", &dt_fix, 0u);
+        create_dummy_file_ts(&vol, "/record", "BARE.wav", &dt_fix, 0u);
+        assert(openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL) == 1u);
+    }
+
+    /* 4. 250 .wav + 250 .cwx (multi-batch exfat_list_dir_resume) with linear read-count bound */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        for (int i = 0; i < 250; i++) {
+            char wn[32], cn[32];
+            snprintf(wn, sizeof(wn), "F_%03d.wav", i);
+            snprintf(cn, sizeof(cn), "f_%03d.cwx", (i < 248) ? i : (i + 100));
+            create_dummy_file_ts(&vol, "/record", wn, &dt_fix, 0u);
+            create_dummy_file_ts(&vol, "/record", cn, &dt_fix, 0u);
+        }
+        sd.read_calls = 0u;
+        uint8_t u = openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL);
+        assert(u == 2u);
+        /* 5 linear directory scans over ~12 clusters << O(N^2) (which would be > 4000 read_calls) */
+        assert(sd.read_calls > 0u && sd.read_calls < 400u);
+
+        /* Also verify read error returns < 0 cleanly */
+        err_read_disk_t ed = { &sd, 2u };
+        blkdev_t edev = { err_read_sectors, stats_write_sectors, SECS, &ed };
+        exfat_vol_t evol = vol;
+        evol.dev = &edev;
+        sd.read_calls = 0u;
+        assert(openfw_count_record_unsynced(&evol, scratch, OPENFW_MENU_MAX_CWX, NULL) < 0);
+    }
+
+    /* 5. > 99 cap (both 0-.cwx fast path and > 160-.cwx batched path) */
+    {
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        for (int i = 0; i < 110; i++) {
+            char wn[32];
+            snprintf(wn, sizeof(wn), "U_%03d.wav", i);
+            create_dummy_file_ts(&vol, "/record", wn, &dt_fix, 0u);
+        }
+        assert(openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL) == 99u);
+        for (int i = 0; i < 170; i++) {
+            char cn[32];
+            snprintf(cn, sizeof(cn), "OTHER_%03d.cwx", i);
+            create_dummy_file_ts(&vol, "/record", cn, &dt_fix, 0u);
+        }
+        assert(openfw_count_record_unsynced(&vol, scratch, OPENFW_MENU_MAX_CWX, NULL) == 99u);
+    }
+
+    free(disk);
+    printf("  [PASS] /record unsynced counter (0, <=160, 193 .cwx, 250+250 O(N) batched, >99 cap, read error)\n");
+}
+
+static void test_m6_phase3_regressions(void)
+{
+    /* 1. F-06 & F-15/R4-16: apmem_load_pos / apmem_load_book_summary / apmem_load_book_batch
+     *    distinguish -2 (I/O error) from -1 (missing slot) and batch-read slot sectors. */
+    {
+        enum { SECS = 148u };
+        static uint8_t disk[SECS * 512u];
+        init_tiny_exfat(disk, SECS);
+        put_le64(&disk[20u * 512u] + 24u, 16u);
+        fault_disk_t fd = { disk, SECS, -1, 0 };
+        blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/book") == 0);
+        apmem_make_file(&vol, "/book", "ch01.wav", 1000u);
+        apmem_make_file(&vol, "/book", "ch02.wav", 2000u);
+        assert(apmem_save_pos(&vol, "/book", "ch01.wav", 1000u, 123u) == 0);
+        apmem_book_summary_t sum = { 2u, 0u, 1u };
+        assert(apmem_save_book_summary(&vol, "/book", &sum) == 0);
+
+        const char *names[2] = { "ch01.wav", "ch02.wav" };
+        uint32_t    tags[2]  = { 1000u, 2000u };
+        uint32_t    pos[2]   = { 0u, 0u };
+        assert(apmem_load_book_batch(&vol, "/book", names, tags, 2u, pos) == 0);
+        assert(pos[0] == 123u && pos[1] == 0u);
+        uint32_t dummy = 0u;
+        assert(apmem_load_pos(&vol, "/book", "ch02.wav", 2000u, &dummy) == -1);
+
+        /* Warm state cache on evol, then inject read failure on pair read -> -2 */
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        err_read_disk_t ed = { &sd, 100u };
+        blkdev_t edev = { err_read_sectors, stats_write_sectors, SECS, &ed };
+        exfat_vol_t evol = vol;
+        evol.dev = &edev;
+        assert(apmem_load_pos(&evol, "/book", "ch01.wav", 1000u, &dummy) == 0 && dummy == 123u);
+        ed.fail_after_reads = sd.read_calls;
+        assert(apmem_load_pos(&evol, "/book", "ch01.wav", 1000u, &dummy) == -2);
+
+        ed.fail_after_reads = sd.read_calls + 100u;
+        assert(apmem_load_pos(&evol, "/book", "ch01.wav", 1000u, &dummy) == 0);
+        ed.fail_after_reads = sd.read_calls;
+        assert(apmem_load_book_summary(&evol, "/book", &sum) == -2);
+
+        ed.fail_after_reads = sd.read_calls + 100u;
+        assert(apmem_load_pos(&evol, "/book", "ch01.wav", 1000u, &dummy) == 0);
+        ed.fail_after_reads = sd.read_calls;
+        assert(apmem_load_book_batch(&evol, "/book", names, tags, 2u, pos) == -2);
+        apmem_invalidate_cache();
+    }
+
+    /* 2. F-07: Surrogate lossy name ("__.wav") never aliases literal "__.wav" on delete/find_path */
+    {
+        enum { SECS = 128u };
+        static uint8_t disk[SECS * 512u];
+        init_tiny_exfat(disk, SECS);
+        put_le64(&disk[20u * 512u] + 24u, 16u);
+        fault_disk_t fd = { disk, SECS, -1, 0 };
+        blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/record") == 0);
+        exfat_entry_t rdir;
+        assert(exfat_find_path(&vol, "/record", &rdir) == 0);
+        static const uint16_t u16_book[] = { 0xD83Du, 0xDCD6u, '.', 'w', 'a', 'v' }; /* 📖.wav */
+        write_u16le_entry_in_dir(&vol, &rdir, u16_book, 6u, 0u, 0u, 0u);
+        exfat_entry_t ent;
+        assert(exfat_find_path(&vol, "/record/__.wav", &ent) != 0);
+        assert(exfat_delete_file(&vol, "/record", "__.wav") != 0);
+
+        /* Add literal "__.wav" after 📖.wav: merged Files lists ONLY literal "__.wav",
+         * deleting "__.wav" removes ONLY literal "__.wav", and lossy entry is hidden from Files delete */
+        exfat_writer_t w;
+        assert(exfat_create_file(&vol, "/record", "__.wav", &w) == 0);
+        assert(exfat_write(&w, "LIT", 3u) == 0);
+        assert(exfat_close_file(&w) == 0);
+        ui_file_entry_t mitems[4];
+        openfw_wav_loc_t mlocs[4];
+        uint64_t mcwx[4];
+        int mcwx_cnt = 0, mcwx_ovf = 0;
+        assert(openfw_scan_merged_files(&vol, mitems, mlocs, 4, mcwx, 4, &mcwx_cnt, &mcwx_ovf, NULL) == 1);
+        assert(strcmp(mitems[0].filename, "__.wav") == 0);
+        assert(exfat_find_path(&vol, "/record/__.wav", &ent) == 0 && ent.size == 3u);
+        assert(exfat_delete_file(&vol, "/record", "__.wav") == 0);
+        assert(openfw_scan_merged_files(&vol, mitems, mlocs, 4, mcwx, 4, &mcwx_cnt, &mcwx_ovf, NULL) == 0);
+        assert(exfat_find_path(&vol, "/record/__.wav", &ent) != 0);
+        exfat_dir_pos_t pos = {0};
+        assert(exfat_find_in_dir_resume(&vol, &rdir, "__.wav", &pos, NULL, NULL, &ent) == 0);
+    }
+
+    /* 3. F-12 & R4-11: persist.c rejects /cassini, "..", and separators in filename;
+     *    round-trips 24-bit shuffle_seed & shuffle_cursor preserving 236 B / 720 B & resume_sec == 0 */
+    {
+        enum { SECS = 128u };
+        static uint8_t disk[SECS * 512u];
+        init_tiny_exfat(disk, SECS);
+        put_le64(&disk[20u * 512u] + 24u, 16u);
+        fault_disk_t fd = { disk, SECS, -1, 0 };
+        blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+
+        openfw_persist_loc_v2_t bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.active_lib = OPENFW_LIB_FILES;
+        strcpy(bad.lib[0].dir, "/cassini");
+        strcpy(bad.lib[0].filename, "last_loc.bin");
+        bad.lib[0].valid = 1u;
+        strcpy(bad.lib[1].dir, "/audiobooks/A");
+        strcpy(bad.lib[1].filename, "sub/ch01.wav");
+        bad.lib[1].valid = 1u;
+        strcpy(bad.lib[2].dir, "/music/Album");
+        strcpy(bad.lib[2].filename, "01.wav");
+        bad.lib[2].valid      = 1u;
+        bad.lib[2].resume_sec = 999u;
+        bad.lib[2].shuffle    = 1u;
+        bad.lib[2].reserved   = 42u;
+        bad.reserved0         = 0xABu;
+        bad.reserved1         = 0xCDEFu;
+        assert(ui_persist_save_loc_v2(&vol, &bad) == 0);
+
+        openfw_persist_loc_v2_t got;
+        memset(&got, 0, sizeof(got));
+        assert(ui_persist_load_loc_v2(&vol, &got) == 0);
+        assert(got.lib[0].valid == 0u); /* /cassini rejected */
+        assert(got.lib[1].valid == 0u); /* '/' inside filename rejected */
+        assert(got.lib[2].valid == 1u && got.lib[2].resume_sec == 0u && got.lib[2].shuffle == 1u);
+        assert(got.lib[2].reserved == 42u);
+        assert(got.reserved0 == 0xABu && got.reserved1 == 0xCDEFu);
+
+        /* Double-slash bypass rejection (//cassini, //music in Files) */
+        memset(&bad, 0, sizeof(bad));
+        bad.active_lib = OPENFW_LIB_FILES;
+        strcpy(bad.lib[0].dir, "//cassini");
+        strcpy(bad.lib[0].filename, "secret.wav");
+        bad.lib[0].valid = 1u;
+        strcpy(bad.lib[1].dir, "/audiobooks");
+        strcpy(bad.lib[1].filename, "ok.wav");
+        bad.lib[1].valid = 1u;
+        assert(ui_persist_save_loc_v2(&vol, &bad) == 0);
+        assert(ui_persist_load_loc_v2(&vol, &got) == 0);
+        assert(got.lib[0].valid == 0u);
+        assert(got.lib[1].valid == 1u);
+        strcpy(bad.lib[0].dir, "//music/Album");
+        assert(ui_persist_save_loc_v2(&vol, &bad) == 0);
+        assert(ui_persist_load_loc_v2(&vol, &got) == 0);
+        assert(got.lib[0].valid == 0u);
+
+        /* v1 migration rejects /cassini too */
+        openfw_persist_loc_t v1;
+        memset(&v1, 0, sizeof(v1));
+        v1.magic = OPENFW_PERSIST_LOC_MAGIC_V1;
+        v1.version = OPENFW_PERSIST_LOC_VERSION_V1;
+        v1.has_last = 1u;
+        strcpy(v1.last_dir, "/cassini");
+        strcpy(v1.last_filename, "secret.wav");
+        v1.crc16 = openfw_crc16_ccitt_false((const uint8_t *)&v1,
+                                            (uint32_t)offsetof(openfw_persist_loc_t, crc16));
+        assert(exfat_delete_file(&vol, "/cassini", "last_loc.bin") == 0);
+        exfat_writer_t vw;
+        assert(exfat_create_file(&vol, "/cassini", "last_loc.bin", &vw) == 0);
+        assert(exfat_write(&vw, &v1, sizeof(v1)) == 0);
+        assert(exfat_close_file(&vw) == 0);
+        assert(ui_persist_load_loc_v2(&vol, &got) == 0);
+        assert(got.lib[0].valid == 0u);
+    }
+
+    /* 4. F-13 & F-16: corrupt NoFatChain bounds check on delete + truncated bitmap check */
+    {
+        enum { SECS = 128u };
+        static uint8_t disk[SECS * 512u];
+        init_tiny_exfat(disk, SECS);
+        put_le64(&disk[20u * 512u] + 24u, 16u);
+        fault_disk_t fd = { disk, SECS, -1, 0 };
+        blkdev_t dev = { fault_read_sectors, fault_write_sectors, SECS, &fd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        exfat_writer_t w;
+        assert(exfat_create_file(&vol, "/", "HUGE.WAV", &w) == 0);
+        assert(exfat_write(&w, "DATA", 4u) == 0);
+        assert(exfat_close_file(&w) == 0);
+        uint32_t free_before = 0u;
+        assert(exfat_count_free_scan(&vol, &free_before) == 0);
+
+        /* Corrupt HUGE.WAV's 0xC0 stream extension size to UINT64_MAX directly in root dir */
+        uint32_t root_lba = 20u + (vol.root_dir_cluster - 2u) * vol.sectors_per_cluster;
+        uint8_t *rsec = &disk[root_lba * 512u];
+        int patched = 0;
+        for (uint32_t s = 0u; s + 2u < 16u; s++) {
+            uint8_t *e = rsec + s * 32u;
+            if (e[0] == 0x85u && e[32] == 0xC0u && e[64] == 0xC1u && e[66] == 'H') {
+                uint8_t *se = e + 32u;
+                se[1] |= 0x02u; /* NoFatChain */
+                put_le64(se + 8u, UINT64_MAX);
+                put_le64(se + 24u, UINT64_MAX);
+                patched = 1;
+                break;
+            }
+        }
+        assert(patched == 1);
+        assert(exfat_delete_file(&vol, "/", "HUGE.WAV") == -1);
+        uint32_t free_after = 0u;
+        assert(exfat_count_free_scan(&vol, &free_after) == 0 && free_after == free_before);
+        exfat_entry_t he;
+        assert(exfat_find_path(&vol, "/HUGE.WAV", &he) == 0);
+
+        /* F-16: short bitmap_bytes rejected */
+        exfat_vol_t bvol = vol;
+        bvol.bitmap_bytes = 1u;
+        assert(exfat_count_free_scan(&bvol, &free_after) == -1);
+    }
+
+    /* 5. F-09, F-19, F-20, R3-2: >160 album tracks un-clamped, modified_timestamp preferred,
+     *    per-row number strip, raw stem fallback on "___.wav", and openfw_list_sel_counts() */
+    {
+        enum { SECS = 8192u };
+        uint8_t *disk = (uint8_t *)malloc((size_t)SECS * 512u);
+        assert(disk != NULL);
+        init_big_exfat(disk, SECS);
+        stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+        blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "/music") == 0);
+        assert(test_mkdir_in(&vol, "/music", "BigAlbum") == 0);
+        rtc_datetime_t dt_fix = { 2026u, 5u, 1u, 12u, 0u, 0u, 0u };
+        for (int i = 0; i < 165; i++) {
+            char nm[32];
+            snprintf(nm, sizeof(nm), "T_%03d.wav", i);
+            create_dummy_file_ts(&vol, "/music/BigAlbum", nm, &dt_fix, 0u);
+        }
+        uint16_t works = 0u, auth = 0u, trk = 0u, acnt = 0u;
+        uint32_t alocs[4] = {0};
+        uint16_t anum[4]  = {0};
+        openfw_scan_library_stats(&vol, "/music", 1, &works, &auth, &trk, alocs, anum, 4u, &acnt, NULL);
+        assert(acnt == 1u && anum[0] == 165u && trk == 165u);
+        free(disk);
+
+        /* F-19 */
+        exfat_entry_t ts_ent = {0};
+        ts_ent.created_timestamp  = ((2025u - 1980u) << 25) | (1u << 21) | (1u << 16);
+        ts_ent.modified_timestamp = ((2026u - 1980u) << 25) | (8u << 21) | (15u << 16) | (9u << 11);
+        rtc_datetime_t got_dt = openfw_entry_datetime(&ts_ent);
+        assert(got_dt.year == 2026u && got_dt.month == 8u && got_dt.day == 15u && got_dt.hour == 9u);
+
+        /* F-20 */
+        ui_file_entry_t rows[5];
+        memset(rows, 0, sizeof(rows));
+        strcpy(rows[0].filename, "01 Intro.wav");
+        strcpy(rows[1].filename, "02 Intro.wav");
+        strcpy(rows[2].filename, "03 Finale.wav");
+        strcpy(rows[3].filename, "___.wav");
+        rows[4].is_header = 1u;
+        strcpy(rows[4].filename, "Header");
+        openfw_compute_title_strips(rows, 4, "Artist");
+        char buf[64];
+        openfw_format_entry_title(buf, sizeof(buf), &rows[0]);
+        assert(strcmp(buf, "01 Intro") == 0);
+        openfw_format_entry_title(buf, sizeof(buf), &rows[1]);
+        assert(strcmp(buf, "02 Intro") == 0);
+        openfw_format_entry_title(buf, sizeof(buf), &rows[2]);
+        assert(strcmp(buf, "Finale") == 0);
+        openfw_format_entry_title(buf, sizeof(buf), &rows[3]);
+        assert(strcmp(buf, "___") == 0);
+
+        /* R3-2 */
+        int ord = 0, tot = 0;
+        ui_file_entry_t g[4];
+        memset(g, 0, sizeof(g));
+        g[0].is_header = 1u;
+        g[2].is_header = 1u;
+        openfw_list_sel_counts(g, 4, 3, &ord, &tot);
+        assert(ord == 2 && tot == 2);
+
+        /* Library scan error propagation (transient read fault returns -1 instead of caching empty/partial) */
+        {
+            enum { SECS = 148u };
+            static uint8_t sdisk[SECS * 512u];
+            init_tiny_exfat(sdisk, SECS);
+            put_le64(&sdisk[20u * 512u] + 24u, 16u);
+            stats_disk_t ssd = { sdisk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+            blkdev_t sdev = { stats_read_sectors, stats_write_sectors, SECS, &ssd };
+            exfat_vol_t svol;
+            assert(exfat_mount(&svol, &sdev) == 0);
+            assert(exfat_mkdir(&svol, "/music") == 0);
+            assert(test_mkdir_in(&svol, "/music", "Artist") == 0);
+            assert(test_mkdir_in(&svol, "/music/Artist", "Album") == 0);
+            exfat_writer_t sw;
+            assert(exfat_create_file(&svol, "/music/Artist/Album", "t.wav", &sw) == 0);
+            assert(exfat_write(&sw, "RIFF", 4u) == 0);
+            assert(exfat_close_file(&sw) == 0);
+
+            err_read_disk_t sed = { &ssd, 10000u };
+            blkdev_t edev = { err_read_sectors, stats_write_sectors, SECS, &sed };
+            svol.dev = &edev;
+            uint16_t ow = 0u, oa = 0u, ot = 0u, oac = 0u;
+            uint32_t alocs[4] = {0};
+            uint16_t an[4] = {0};
+            assert(openfw_scan_library_stats(&svol, "/music", 1, &ow, &oa, &ot, alocs, an, 4u, &oac, NULL) == 0);
+            assert(ow == 1u && oa == 1u && ot == 1u && oac == 1u);
+
+            ui_file_entry_t m_items[4];
+            openfw_wav_loc_t m_locs[4];
+            int m_cnt = openfw_scan_library_root(&svol, "/music", 1, m_items, m_locs, 4, 1u, NULL, NULL);
+            assert(m_cnt > 0);
+            for (int k = 0; k < m_cnt; k++) {
+                assert(m_items[k].in_record_dir == 0u && m_items[k].in_record_ns == 0u);
+            }
+
+            sed.fail_after_reads = ssd.read_calls + 2u; /* fail mid-scan inside subdirectories */
+            assert(openfw_scan_library_stats(&svol, "/music", 1, &ow, &oa, &ot, alocs, an, 4u, &oac, NULL) < 0);
+        }
+
+        /* Iteration 8 Findings 4, 5, PM1 policy/identity regressions */
+        {
+            /* Finding 4: coalesced RECSTOP+PUTEND(cwx)+DEL(cwx) (recstop_reloaded == 1) and PUTEND+DEL (fs_delta == 2) */
+            assert(openfw_bt_bg_can_fast_apply_cwx(0, 1u, 1u, 0) == 1);
+            assert(openfw_bt_bg_can_fast_apply_cwx(1, 1u, 1u, 0) == 0);
+            assert(openfw_bt_bg_can_fast_apply_cwx(1, 1u, 0u, 0) == 0);
+            assert(openfw_bt_bg_can_fast_apply_cwx(0, 1u, 2u, 0) == 0);
+            assert(openfw_bt_bg_can_fast_apply_cwx(0, 1u, 1u, 1) == 0);
+
+            /* Finding 5: non-stop fs_seq change during UI_SCR_DELETE defers reload */
+            assert(openfw_bt_bg_fs_action(5u, 5u, 0, 0) == OPENFW_BT_FS_NONE);
+            assert(openfw_bt_bg_fs_action(6u, 5u, 1, 0) == OPENFW_BT_FS_NONE);
+            assert(openfw_bt_bg_fs_action(6u, 5u, 0, 0) == OPENFW_BT_FS_RELOAD);
+            assert(openfw_bt_bg_fs_action(6u, 5u, 0, 1) == OPENFW_BT_FS_DEFER);
+
+            /* PM1: delete identity rejects replaced REC_NNNN.wav with same name */
+            exfat_entry_t disk = {0};
+            disk.size = 4096u;
+            disk.first_cluster = 12u;
+            disk.modified_timestamp = ((2026u - 1980u) << 25) | (12u << 21) | (1u << 16) | (10u << 11) | (5u << 5);
+            ui_file_entry_t uent = {0};
+            uent.dt = openfw_entry_datetime(&disk);
+            openfw_wav_loc_t loc = {0};
+            openfw_wav_loc_pack(&loc, &disk);
+            assert(openfw_entry_matches_identity(&disk, &uent, &loc) == 1);
+            disk.first_cluster = 13u; /* replaced file on same filename */
+            assert(openfw_entry_matches_identity(&disk, &uent, &loc) == 0);
+            disk.first_cluster = 12u;
+            disk.size = 8192u;
+            assert(openfw_entry_matches_identity(&disk, &uent, &loc) == 0);
+            disk.size = 4096u;
+            disk.modified_timestamp += 1u; /* 2 seconds later */
+            assert(openfw_entry_matches_identity(&disk, &uent, &loc) == 0);
+            disk.modified_timestamp -= 1u;
+            disk.is_dir = 1u;
+            assert(openfw_entry_matches_identity(&disk, &uent, &loc) == 0);
+
+            /* Iteration 9 Finding 2: openfw_delete_allowed() blocks stale bg_fs_dirty and active recording */
+            assert(openfw_delete_allowed(0u, "/record", "REC_0001.wav", 0, "REC_0001.wav") == 1);
+            assert(openfw_delete_allowed(1u, "/record", "REC_0001.wav", 0, "") == 0);
+            assert(openfw_delete_allowed(1u, "/record-ns", "EXT_0001.wav", 0, "") == 0);
+            assert(openfw_delete_allowed(0u, "/record", "REC_0001.wav", 1, "rec_0001.wav") == 0);
+            assert(openfw_delete_allowed(0u, "/record-ns", "REC_0001.wav", 1, "REC_0001.wav") == 1);
+            assert(openfw_delete_allowed(0u, "/record", "REC_0002.wav", 1, "REC_0001.wav") == 1);
+        }
+
+        /* Iteration 9 Finding 3: writer_write_sectors() rollback preserves bitmap bit if prev_cluster unlink fails */
+        {
+            enum { SECS = 64u };
+            static uint8_t rdisk[SECS * 512u];
+            init_tiny_exfat(rdisk, SECS);
+            rollback_disk_t rd = { rdisk, SECS, 23u, 0u, 0, 0, 0 };
+            blkdev_t rdev = { rollback_rd, rollback_wr, SECS, &rd };
+            exfat_vol_t rvol;
+            assert(exfat_mount(&rvol, &rdev) == 0);
+            assert(exfat_mkdir(&rvol, "/record") == 0);
+            exfat_entry_t rec_ent;
+            assert(exfat_find_path(&rvol, "/record", &rec_ent) == 0);
+            rd.dir_lba = 20u + (rec_ent.first_cluster - 2u);
+            rd.fail_data_lba_min = rd.dir_lba + 1u;
+
+            uint8_t secA[512], secB[512];
+            memset(secA, 0xA5, sizeof(secA));
+            memset(secB, 0x5Au, sizeof(secB));
+
+            exfat_writer_t wa;
+            assert(exfat_create_file(&rvol, "/record", "A.wav", &wa) == 0);
+            assert(exfat_write(&wa, secA, sizeof(secA)) == 0);
+            uint32_t c0 = wa.first_cluster;
+            assert(c0 >= 2u);
+
+            /* Case 1: dev_write() fails AND fat_set_entry(c0, EOC) fails -> c1 must stay bitmap-allocated */
+            rd.fail_next_data = 1;
+            rd.data_failed = 0;
+            rd.fail_fat_after_data = 1;
+            assert(exfat_write(&wa, secA, sizeof(secA)) == -1);
+            uint32_t c1 = rd.disk[16u * 512u + c0 * 4u] |
+                          ((uint32_t)rd.disk[16u * 512u + c0 * 4u + 1u] << 8) |
+                          ((uint32_t)rd.disk[16u * 512u + c0 * 4u + 2u] << 16) |
+                          ((uint32_t)rd.disk[16u * 512u + c0 * 4u + 3u] << 24);
+            assert(c1 >= 2u && c1 != c0);
+            assert(get_le32(rd.disk + 16u * 512u + c1 * 4u) == 0xFFFFFFFFu);
+            assert((rd.disk[21u * 512u + ((c1 - 2u) >> 3)] & (1u << ((c1 - 2u) & 7u))) != 0u);
+            /* Retry write must land directly in c1 (offset 512) without skipping a cluster */
+            assert(exfat_write(&wa, secB, sizeof(secB)) == 0);
+            assert(wa.cur_cluster == c1);
+            assert(exfat_close_file(&wa) == 0);
+            {
+                exfat_entry_t ea;
+                uint8_t gotA[512];
+                uint32_t got_a = 0u;
+                assert(exfat_find_path(&rvol, "/record/A.wav", &ea) == 0 && ea.size == 1024u);
+                assert(exfat_read_file(&rvol, &ea, 512u, gotA, sizeof(gotA), &got_a) == 0 && got_a == 512u);
+                assert(memcmp(gotA, secB, sizeof(secB)) == 0);
+            }
+
+            /* Create B.wav: must NOT allocate c1 */
+            exfat_writer_t wb;
+            assert(exfat_create_file(&rvol, "/record", "B.wav", &wb) == 0);
+            assert(exfat_write(&wb, secB, sizeof(secB)) == 0);
+            uint32_t c2 = wb.first_cluster;
+            assert(c2 >= 2u && c2 != c0 && c2 != c1);
+            assert(exfat_close_file(&wb) == 0);
+
+            /* Delete A.wav: frees c0 & c1 cleanly while keeping B.wav (c2) intact */
+            assert(exfat_delete_file(&rvol, "/record", "A.wav") == 0);
+            assert((rd.disk[21u * 512u + ((c0 - 2u) >> 3)] & (1u << ((c0 - 2u) & 7u))) == 0u);
+            assert((rd.disk[21u * 512u + ((c1 - 2u) >> 3)] & (1u << ((c1 - 2u) & 7u))) == 0u);
+            assert((rd.disk[21u * 512u + ((c2 - 2u) >> 3)] & (1u << ((c2 - 2u) & 7u))) != 0u);
+            exfat_entry_t eb;
+            assert(exfat_find_path(&rvol, "/record/B.wav", &eb) == 0 && eb.size == sizeof(secB));
+            uint8_t gotB[512];
+            uint32_t got_len = 0u;
+            assert(exfat_read_file(&rvol, &eb, 0u, gotB, sizeof(gotB), &got_len) == 0 && got_len == sizeof(secB));
+            assert(memcmp(gotB, secB, sizeof(secB)) == 0);
+
+            /* Case 2: dev_write() fails and fat_set_entry(c2, EOC) succeeds -> new cluster is unlinked and freed */
+            exfat_writer_t wc;
+            assert(exfat_create_file(&rvol, "/record", "C.wav", &wc) == 0);
+            assert(exfat_write(&wc, secA, sizeof(secA)) == 0);
+            uint32_t cc0 = wc.first_cluster;
+            rd.fail_next_data = 1;
+            rd.data_failed = 0;
+            rd.fail_fat_after_data = 0;
+            assert(exfat_write(&wc, secA, sizeof(secA)) == -1);
+            uint32_t cc1 = cc0 + 1u;
+            assert(get_le32(rd.disk + 16u * 512u + cc0 * 4u) == 0xFFFFFFFFu);
+            assert(get_le32(rd.disk + 16u * 512u + cc1 * 4u) == 0u);
+            assert((rd.disk[21u * 512u + ((cc1 - 2u) >> 3)] & (1u << ((cc1 - 2u) & 7u))) == 0u);
+            assert(exfat_close_file(&wc) == 0);
+        }
+
+        /* Cross-FAT-sector (127 -> 128 -> 129) abort retry with FAT sector 1 read fault & Pass-2 write fault */
+        {
+            static fat_boundary_disk_t fbd;
+            memset(&fbd, 0, sizeof(fbd));
+            fbd.fail_lba3_reads = 1;
+            blkdev_t fdev = { fat_boundary_rd, fat_boundary_wr, 32u, &fbd };
+            exfat_vol_t fvol = {
+                .dev                 = &fdev,
+                .sectors_per_cluster = 1u,
+                .spc_shift           = 0u,
+                .cluster_size        = 512u,
+                .cluster_count       = 250u,
+                .fat_lba             = 2u,
+                .fat_sectors         = 2u,
+                .heap_lba            = 10u,
+                .bitmap_cluster      = 2u,
+                .bitmap_bytes        = 32u,
+            };
+            exfat_writer_t fw = {
+                .vol           = &fvol,
+                .active        = 1u,
+                .dir_lba       = 1u,
+                .dir_slot      = 0u,
+                .first_cluster = 127u,
+                .cur_cluster   = 129u,
+            };
+            fbd.sec[1][0]  = 0x85u;
+            fbd.sec[1][32] = 0xC0u;
+            put_le32(fbd.sec[2] + (127u * 4u), 128u);
+            put_le32(fbd.sec[3] + ((128u - 128u) * 4u), 129u);
+            put_le32(fbd.sec[3] + ((129u - 128u) * 4u), 0xFFFFFFFFu);
+            for (uint32_t c = 127u; c <= 129u; c++) {
+                fbd.sec[10][(c - 2u) >> 3] |= (uint8_t)(1u << ((c - 2u) & 7u));
+            }
+            assert(exfat_abort_writer(&fw) == -1);
+            assert(fw.active == 1u);
+            /* Now inject a Pass-2 FAT sector 1 (LBA 3) write fault: Pass 1 still frees all 3 bitmap bits */
+            fbd.fail_lba3_writes = 1;
+            assert(exfat_abort_writer(&fw) == -1);
+            assert(fw.active == 1u);
+            for (uint32_t c = 127u; c <= 129u; c++) {
+                assert((fbd.sec[10][(c - 2u) >> 3] & (1u << ((c - 2u) & 7u))) == 0u);
+            }
+            /* Retry succeeds cleanly with 0 leaked bitmap bits */
+            assert(exfat_abort_writer(&fw) == 0);
+            assert(fw.active == 0u);
+            for (uint32_t c = 127u; c <= 129u; c++) {
+                assert((fbd.sec[10][(c - 2u) >> 3] & (1u << ((c - 2u) & 7u))) == 0u);
+            }
+            assert(get_le32(fbd.sec[2] + (127u * 4u)) == 0u);
+        }
+    }
+
+    printf("  [PASS] M6 Phase 3 regressions (F-06/F-07/F-09/F-12/F-13/F-16/F-19/F-20/R3-2/R4-11/F4/F5/PM1)\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -4054,6 +6297,8 @@ int main(int argc, char **argv)
     test_exfat_checkpoint_fault_injection();
     test_exfat_replace_fault_injection();
     test_exfat_hardening_and_batching();
+    test_exfat_utf8();
+    test_persist_loc_v2();
     test_apmem_format();
     test_apmem_policy();
     test_apmem_storage();
@@ -4067,6 +6312,16 @@ int main(int argc, char **argv)
     test_auto_poweroff_policy();
     test_completed_sync_idle();
     test_browse_filter();
+    test_m2_structs_and_entry_dir();
+    test_m2_natcmp_title_strip_and_utf8();
+    test_m2_2level_scan_and_merged_files();
+    test_m2_navigation_and_debounce();
+    test_m2_feistel_shuffle();
+    test_m2_remediation_regressions();
+    test_m4_remediations();
+    test_book_entry_focus_resolution();
+    test_record_unsynced_count();
+    test_m6_phase3_regressions();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

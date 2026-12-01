@@ -9,6 +9,8 @@
 #include "openfw_wav.h"
 #include "openfw_cwx.h"
 #include "openfw_player.h"
+#include "openfw_browse_filter.h"
+#include "openfw_mode_scratch.h"
 #include "audio_out.h"
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID && !(defined(OPENFW_HCI_PROBE) && OPENFW_HCI_PROBE)
 /* BT=1 headphones hooks (docs/BT_A2DP_DESIGN.md §3.1 R-14, §6.6, §6.7): PA off and jack edges ignored while the
@@ -21,15 +23,27 @@ int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = b
 /* With absolute volume the headset sets its own level: its PCM gain stays at unity (31), the DAC (output mode BOTH:
  * speaker or wired jack) keeps the player's volume. */
 #define PLAYER_SET_VOL(v) aout_set_volume_split((v), (aout_is_bt() && bt_hp_abs_vol()) ? 31u : (v), 0x1FFu)
-/* A headset event that pauses the player in this loop pass also drops a play/pause or speed-dial key of the same
- * pass, which would otherwise un-pause onto the dead or suspended link (merge review r3 #2). */
-#define PLAYER_DROP_RESUME_KEY(a) do { if ((a) == PLAYER_ACT_PLAY_PAUSE || (a) == PLAYER_ACT_SEEK_FWD || \
-                                          (a) == PLAYER_ACT_SEEK_BACK) (a) = PLAYER_ACT_NONE; } while (0)
 #else
 #define PLAYER_BT 0
 #define PA_SET(on) audio_pa_set(on)
 #define PLAYER_SET_VOL(v) aout_set_volume((v), 0x1FFu)
 #endif
+
+/* A headset/unplug or BT disconnect/suspend event that pauses the player in this loop pass also drops a
+ * play/pause, speed-dial, or track-change key of the same pass AND disarms any held release-edge key
+ * (LEFT/RIGHT or CWX OK) so releasing that pre-unplug press cannot skip tracks or unpause onto the speaker. */
+static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
+{
+    if (*act == PLAYER_ACT_PLAY_PAUSE || *act == PLAYER_ACT_SEEK_FWD ||
+        *act == PLAYER_ACT_SEEK_BACK || *act == PLAYER_ACT_TRACK_PREV ||
+        *act == PLAYER_ACT_TRACK_NEXT) {
+        *act = PLAYER_ACT_NONE;
+    }
+    if (keys->held == KEY_LEFT || keys->held == KEY_RIGHT ||
+        (keys->has_cwx && keys->held == KEY_ENTER)) {
+        keys->ignore = 1u;
+    }
+}
 
 #define PLAYER_DAC_CHUNK_FRAMES 1024u
 
@@ -40,9 +54,17 @@ int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = b
  *                block_align=2048 for both mono (4089) and stereo (2041) frames
  *   g_mono_tx  : 4096 B (1024 stereo frames) mono->stereo expansion staging
  */
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+#define g_file_buf (g_openfw_mode_scratch.player.file_buf)
+#define g_dec_pcm  (g_openfw_mode_scratch.player.dec_pcm)
+#define g_mono_tx  (g_openfw_mode_scratch.player.mono_tx)
+_Static_assert(sizeof(g_mono_tx) == PLAYER_DAC_CHUNK_FRAMES * 2u * sizeof(int16_t),
+               "player scratch mono_tx size mismatch");
+#else
 static uint8_t  g_file_buf[4096] __attribute__((aligned(4)));
 static int16_t  g_dec_pcm[4096]  __attribute__((aligned(4)));
 static int16_t  g_mono_tx[PLAYER_DAC_CHUNK_FRAMES * 2u] __attribute__((aligned(4)));
+#endif
 
 /* 1-sector alignment cache for sequential WAV reads so unaligned data chunks (e.g. data_offset=60
  * in IMA-ADPCM audiobooks) never trigger unaligned SD reads or duplicate tail-sector CMD17s. */
@@ -270,7 +292,7 @@ int player_dir_has_autoplay(exfat_vol_t *vol, const char *dir_path)
     }
     /* exFAT lookups compare names ASCII case-insensitively, so ".AUTOPLAY"
      * or ".Autoplay" created on another OS match too. */
-    char path[EXFAT_MAX_NAME + 64];
+    char path[OPENFW_MENU_DIR_CAP + EXFAT_MAX_NAME];
     build_path(path, (int)sizeof(path), dir_path, PLAYER_AUTOPLAY_MARKER);
     exfat_entry_t ent;
     return (exfat_find_path(vol, path, &ent) == 0 && !ent.is_dir) ? 1 : 0;
@@ -367,6 +389,33 @@ void player_keys_init(player_keys_t *s, key_id_t initial, uint32_t now_ms)
     s->next_repeat = now_ms;
     s->ignore      = (initial != KEY_NONE) ? 1u : 0u;
     s->repeat      = 0u;
+    s->track_first = 0u;
+    s->has_cwx     = 0u;
+    s->hold_fired  = 0u;
+}
+
+void player_keys_set_mode(player_keys_t *s, uint8_t track_first, uint8_t has_cwx)
+{
+    if (!s) {
+        return;
+    }
+    uint8_t tf = track_first ? 1u : 0u;
+    uint8_t cw = has_cwx ? 1u : 0u;
+    if (s->track_first != tf || s->has_cwx != cw) {
+        key_id_t held = s->held;
+        player_keys_init(s, held, s->held_since);
+        s->track_first = tf;
+        s->has_cwx     = cw;
+    }
+}
+
+static void player_keys_resync(player_keys_t *s, key_id_t initial, uint32_t now_ms)
+{
+    uint8_t tf = s->track_first;
+    uint8_t cw = s->has_cwx;
+    player_keys_init(s, initial, now_ms);
+    s->track_first = tf;
+    s->has_cwx     = cw;
 }
 
 static int time_reached(uint32_t now_ms, uint32_t when_ms)
@@ -389,10 +438,25 @@ player_action_t player_keys_tick(player_keys_t *s, uint32_t now_ms)
         return (s->held == KEY_VOL_UP) ? PLAYER_ACT_VOL_UP : PLAYER_ACT_VOL_DOWN;
     }
     if (s->held == KEY_LEFT || s->held == KEY_RIGHT) {
+        if (s->track_first) {
+            if (!s->hold_fired) {
+                s->hold_fired = 1u;
+                s->repeat     = 0u;
+            } else {
+                s->repeat     = 1u;
+            }
+            s->next_repeat += PLAYER_TRACK_REPEAT_MS;
+            if (time_reached(now_ms, s->next_repeat)) s->next_repeat = now_ms + PLAYER_TRACK_REPEAT_MS;
+            return seek_action(s->held);
+        }
         s->next_repeat += PLAYER_KEY_STEP_MS;
         if (time_reached(now_ms, s->next_repeat)) s->next_repeat = now_ms + PLAYER_KEY_STEP_MS;
         s->repeat = 1u;
         return seek_action(s->held);
+    }
+    if (s->held == KEY_ENTER && s->has_cwx && !s->hold_fired) {
+        s->hold_fired = 1u;
+        return PLAYER_ACT_TOGGLE_CWX;
     }
     return PLAYER_ACT_NONE;
 }
@@ -403,29 +467,54 @@ player_action_t player_keys_edge(player_keys_t *s, key_id_t key, uint32_t now_ms
         return PLAYER_ACT_NONE;
     }
 
+    key_id_t prev_held       = s->held;
+    uint8_t  prev_ignore     = s->ignore;
+    uint8_t  prev_hold_fired = s->hold_fired;
+
+    player_action_t rel_act = PLAYER_ACT_NONE;
+    if (!prev_ignore) {
+        if (s->track_first && (prev_held == KEY_LEFT || prev_held == KEY_RIGHT)) {
+            rel_act = prev_hold_fired
+                    ? PLAYER_ACT_SEEK_STOP
+                    : ((prev_held == KEY_RIGHT) ? PLAYER_ACT_TRACK_NEXT : PLAYER_ACT_TRACK_PREV);
+        } else if (s->has_cwx && prev_held == KEY_ENTER && !prev_hold_fired) {
+            rel_act = PLAYER_ACT_PLAY_PAUSE;
+        }
+    }
+
     s->held       = key;
     s->held_since = now_ms;
     s->ignore     = 0u;
+    s->hold_fired = 0u;
+    s->repeat     = 0u;
 
     switch (key) {
     case KEY_NONE:
-        return PLAYER_ACT_NONE;
+        return rel_act;
     case KEY_ENTER:
-        return PLAYER_ACT_PLAY_PAUSE;
+        if (s->has_cwx) {
+            s->next_repeat = now_ms + PLAYER_OK_HOLD_MS;
+            return rel_act;
+        }
+        return (rel_act != PLAYER_ACT_NONE) ? rel_act : PLAYER_ACT_PLAY_PAUSE;
     case KEY_BACK:
-        return PLAYER_ACT_BACK;
+        return (rel_act != PLAYER_ACT_NONE) ? rel_act : PLAYER_ACT_BACK;
     case KEY_VOL_UP:
     case KEY_VOL_DOWN:
         s->next_repeat = now_ms + PLAYER_KEY_REPEAT_DELAY_MS;
-        return (key == KEY_VOL_UP) ? PLAYER_ACT_VOL_UP : PLAYER_ACT_VOL_DOWN;
+        return (rel_act != PLAYER_ACT_NONE) ? rel_act
+             : ((key == KEY_VOL_UP) ? PLAYER_ACT_VOL_UP : PLAYER_ACT_VOL_DOWN);
     case KEY_LEFT:
     case KEY_RIGHT:
+        if (s->track_first) {
+            s->next_repeat = now_ms + PLAYER_TRACK_HOLD_MS;
+            return rel_act;
+        }
         s->next_repeat = now_ms + PLAYER_KEY_STEP_MS;
-        s->repeat      = 0u;
-        return seek_action(key);
+        return (rel_act != PLAYER_ACT_NONE) ? rel_act : seek_action(key);
     default:
         s->ignore = 1u;
-        return PLAYER_ACT_NONE;
+        return rel_act;
     }
 }
 
@@ -444,6 +533,12 @@ player_action_t player_keys_step(player_keys_t *s, key_id_t raw, uint32_t now_ms
 
     if (raw == s->held) {
         return player_keys_tick(s, now_ms);
+    }
+    if (raw != KEY_NONE && s->held != KEY_NONE) {
+        player_action_t rel = player_keys_edge(s, KEY_NONE, now_ms);
+        if (rel != PLAYER_ACT_NONE) {
+            return rel;
+        }
     }
     return player_keys_edge(s, raw, now_ms);
 }
@@ -522,6 +617,7 @@ typedef struct {
     int cont_speed;          /* speed of the grain that set cont */
     int prime;               /* seed the overlap with the 1x audio still queued */
     int finished;
+    int read_error;
 } scrub_t;
 
 static int scrub_silent(int speed)
@@ -648,10 +744,16 @@ static int scrub_load(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
     uint32_t len = w->data_bytes - (uint32_t)off;
     if (len > blocks * w->block_align) len = blocks * w->block_align;
     uint32_t got = 0;
-    if (exfat_read_file(vol, file, w->data_offset + off, g_file_buf, len, &got) || got != len)
+    if (exfat_read_file(vol, file, w->data_offset + off, g_file_buf, len, &got) || got != len) {
+        s->read_error = 1;
         return 0;
+    }
     s->cache_frames = w->format_tag == WAV_FMT_PCM ? len / w->block_align : decode_blocks(w, len);
-    return frame - s->cache_start < s->cache_frames;
+    if (s->cache_frames == 0u || (frame - s->cache_start) >= s->cache_frames) {
+        s->read_error = 1;
+        return 0;
+    }
+    return 1;
 }
 
 /* Copy at the original sample rate, preserving stereo pairs in reverse. */
@@ -783,12 +885,16 @@ static void scrub_queue(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
                 if (s->next + tail <= (int64_t)w->total_samples &&
                     scrub_copy(s, vol, file, w, pcm, s->next, 1, g_scrub_tail, tail)) {
                     s->overlap = tail;
+                } else if (s->read_error) {
+                    break;
                 } else {
                     s->fade_in = 1;
                 }
             }
             if (s->finished || !scrub_grain(s, vol, file, w, pcm)) {
-                s->finished = 1; /* End of this directional pass, or SD read error. */
+                if (!s->read_error) {
+                    s->finished = 1; /* End of this directional pass. */
+                }
                 break;
             }
             if (s->fade == 1u) {
@@ -837,13 +943,56 @@ static void player_pause_rewind(const wav_stream_info_t *winfo,
 }
 
 static cwx_stream_t g_player_cwx;
+static uint8_t s_player_audio_started = 0u;
+static uint8_t s_player_last_user_exit = 0u;
+
+int openfw_player_audio_started(void)
+{
+    return (int)s_player_audio_started;
+}
+
+int openfw_player_last_user_exit(void)
+{
+    return (int)s_player_last_user_exit;
+}
+
+static inline uint32_t player_toast_deadline(uint32_t now, uint32_t ms)
+{
+    uint32_t d = now + ms;
+    return d ? d : 1u;
+}
+
+__attribute__((weak)) int keys_take_resync(key_id_t *out_held)
+{
+    if (out_held) {
+        *out_held = KEY_NONE;
+    }
+    return 0;
+}
+
+__attribute__((weak)) int recorder_is_active(void)
+{
+    return 0;
+}
 
 int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_name,
                         ui_model_t *m)
 {
-    if (!vol || !wav_name || wav_name[0] == '\0') {
+    s_player_audio_started  = 0u;
+    s_player_last_user_exit = 0u;
+    uint32_t init_resume_sec = m ? m->play_file.resume_sec : 0u;
+    if (m) {
+        m->play_state            = 0u;
+        m->play_file.filename[0] = '\0';
+        m->play_file.resume_sec  = 0u;
+    }
+    if (!vol || !wav_name || wav_name[0] == '\0' || recorder_is_active()) {
         return 0;
     }
+
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    openfw_mode_scratch_zero(&g_openfw_mode_scratch.player, (uint32_t)sizeof(g_openfw_mode_scratch.player));
+#endif
 
     player_keys_t keys;
     player_keys_init(&keys, keys_flush_events(), millis());
@@ -856,8 +1005,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         ui_settings_defaults(&local_m.cfg);
         m = &local_m;
     }
+    m->play_state            = 0u;
+    m->play_file.filename[0] = '\0';
+    m->play_file.resume_sec  = 0u;
 
-    char wav_path[128];
+    char wav_path[OPENFW_MENU_DIR_CAP + EXFAT_MAX_NAME];
     build_path(wav_path, (int)sizeof(wav_path), dir_path, wav_name);
 
     exfat_entry_t wav_ent;
@@ -909,28 +1061,41 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
     }
 
-    /* Clamp data_bytes to actual file size so truncated WAV headers never read past EOF */
+    /* Clamp data_bytes and total_samples to actual file/data bounds so truncated or overstated headers
+     * never seek or read past real audio data. */
     uint64_t avail_bytes = wav_ent.size - (uint64_t)winfo.data_offset;
     if ((uint64_t)winfo.data_bytes > avail_bytes) {
         winfo.data_bytes = (avail_bytes > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)avail_bytes;
+    }
+    {
         uint64_t max_samples;
         if (winfo.format_tag == WAV_FMT_PCM) {
             max_samples = (uint64_t)(winfo.data_bytes / winfo.block_align);
         } else {
             uint32_t full_blocks = winfo.data_bytes / winfo.block_align;
-            max_samples = (uint64_t)full_blocks * (uint64_t)winfo.samples_per_block;
+            uint32_t rem         = winfo.data_bytes % winfo.block_align;
+            uint32_t hdr_bytes   = (uint32_t)winfo.channels * 4u;
+            uint32_t tail        = (rem >= hdr_bytes)
+                                 ? (((rem - hdr_bytes) * 2u) / (uint32_t)winfo.channels + 1u)
+                                 : 0u;
+            max_samples = (uint64_t)full_blocks * (uint64_t)winfo.samples_per_block + (uint64_t)tail;
         }
         if ((uint64_t)winfo.total_samples > max_samples) {
             winfo.total_samples = (max_samples > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)max_samples;
+            winfo.duration_ms = frames_to_ms(winfo.total_samples, winfo.sample_rate);
         }
-        winfo.duration_ms = frames_to_ms(winfo.total_samples, winfo.sample_rate);
+    }
+    if (winfo.total_samples == 0u || winfo.data_bytes == 0u ||
+        (winfo.format_tag == WAV_FMT_PCM && winfo.data_bytes < (uint32_t)winfo.block_align) ||
+        (winfo.format_tag == WAV_FMT_IMA_ADPCM && winfo.data_bytes < (uint32_t)winfo.channels * 4u)) {
+        return 0;
     }
 
     /* Optional companion Cassini timed-word sidecar (.cwx) */
     int has_cwx = 0;
     exfat_entry_t cwx_ent;
     exfat_cwx_io_t cwx_io = { .vol = vol, .ent = &cwx_ent };
-    char cwx_path[128];
+    char cwx_path[OPENFW_MENU_DIR_CAP + EXFAT_MAX_NAME];
     if (make_cwx_path(cwx_path, (int)sizeof(cwx_path), dir_path, wav_name) == 0 &&
         exfat_find_path(vol, cwx_path, &cwx_ent) == 0 && !cwx_ent.is_dir &&
         cwx_ent.size <= 0xFFFFFFFFu &&
@@ -955,7 +1120,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     if (aout_start(winfo.sample_rate, volume) != 0) {
 #if PLAYER_BT
         if (aout_get_mode() == AOUT_MODE_HEADPHONES) {
-            str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt(UI_BT_STR_HP_NOT_CONNECTED));
+            str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_NOT_CONNECTED));
             m->toast_col = UI_COL_AMBER;
         }
 #endif
@@ -991,12 +1156,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     /* Panel is already configured for 160x80 landscape at boot; avoid touching LCDC
      * directly from CPU0 while CPU1 owns the display controller. */
 
-    uint32_t dur_ms = (has_cwx && g_player_cwx.duration_ms > 0u) ? g_player_cwx.duration_ms : winfo.duration_ms;
+    uint32_t wav_dur_ms = winfo.duration_ms;
+    uint32_t dur_ms = (wav_dur_ms > 0u) ? wav_dur_ms
+                    : ((has_cwx && g_player_cwx.duration_ms > 0u) ? g_player_cwx.duration_ms : 0u);
     str_copy_cap(m->play_file.filename, (int)sizeof(m->play_file.filename), wav_name);
-    m->play_file.duration_sec   = (dur_ms + 500u) / 1000u;
+    m->play_file.duration_sec   = (wav_dur_ms + 500u) / 1000u;
     m->play_file.has_transcript = (uint8_t)has_cwx;
     m->play_file.channels       = (uint8_t)winfo.channels;
     m->play_has_transcript      = has_cwx;
+    player_keys_set_mode(&keys, (m->player_track_first || m->cfg.skip_mode == UI_SKIP_TRACK) ? 1u : 0u,
+                         has_cwx != 0);
     m->play_vol_hi              = 0u;
 #if PLAYER_BT
     m->play_bt_audio            = aout_is_bt() ? 1u : 0u;
@@ -1008,6 +1177,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     m->play_vu_l                = 0u;
     m->play_vu_r                = 0u;
     /* Live position for a power-off mid-track (refreshed on every UI tick) */
+    m->play_file.resume_sec     = init_resume_sec;
     m->play_pos_sec             = m->play_file.resume_sec;
     m->play_state               = 0u;
 
@@ -1040,22 +1210,28 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     uint32_t toast_until     = 0u;
 #if PLAYER_BT
     if (spk_only_toast) {
-        str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt(UI_BT_STR_HP_SPK_ONLY));
+        str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_SPK_ONLY));
         m->toast_col = UI_COL_AMBER;
-        toast_until  = millis() + 2000u;
+        toast_until  = player_toast_deadline(millis(), 2000u);
     }
 #endif
     int      hp_cand          = hp_in;
     uint32_t hp_cand_since    = millis();
     int      prev_show_player = 1;
-    int      ui_dirty         = 1;
-    int      ret_code         = 0;
+    int      ui_dirty            = 1;
+    int      ret_code            = 0;
+    int      any_audio_decoded   = 0;
+    int      any_audio_submitted = 0;
+    uint32_t seek_stop_at        = 0u;
+    uint8_t  seek_stop_pending   = 0u;
+    uint8_t  ok_from_scrub       = 0u;
 
 
     while (1) {
         wdt_feed();
         if (keys_read_rec_switch()) {
             ret_code = 2;
+            s_player_last_user_exit = 1u;
             break;
         }
 
@@ -1071,31 +1247,80 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             ui_dirty        = 1;
         }
         player_action_t act = PLAYER_ACT_NONE;
+        uint32_t act_t_ms = now;
+        if (seek_stop_pending && (uint32_t)(now - seek_stop_at) > 120u) {
+            seek_stop_pending = 0u;
+        }
         if (!show_player) {
             /* Screen is off (or power-off hold active): button presses are no-ops. */
+            if (keys.track_first && scrub.speed && scrub.target != 1) {
+                scrub_set_speed(&scrub, 1);
+                ui_dirty = 1;
+            }
+            seek_stop_pending = 0u;
+            ok_from_scrub     = 0u;
             key_id_t held_now = keys_flush_events();
-            player_keys_init(&keys, held_now, now);
+            player_keys_resync(&keys, held_now, now);
         } else {
             key_event_t ev;
             while (keys_peek_event(&ev)) {
                 act = player_keys_tick(&keys, ev.t_ms);
                 if (act != PLAYER_ACT_NONE) {
+                    act_t_ms = ev.t_ms;
                     break;
                 }
+                if (ev.pressed && keys.held != KEY_NONE && ev.key != keys.held) {
+                    act = player_keys_edge(&keys, KEY_NONE, ev.t_ms);
+                    if (act != PLAYER_ACT_NONE) {
+                        act_t_ms = ev.t_ms;
+                        break;
+                    }
+                }
                 if (!keys_pop_event(&ev)) break;
+                if (ev.pressed) {
+                    if (ev.key == KEY_ENTER && seek_stop_pending &&
+                        (uint32_t)(ev.t_ms - seek_stop_at) <= 120u) {
+                        ok_from_scrub     = 1u;
+                        seek_stop_pending = 0u;
+                    } else if (ev.key != KEY_ENTER) {
+                        seek_stop_pending = 0u;
+                        ok_from_scrub     = 0u;
+                    }
+                }
                 act = player_keys_edge(&keys, ev.pressed ? ev.key : KEY_NONE, ev.t_ms);
                 if (act != PLAYER_ACT_NONE) {
+                    act_t_ms = ev.t_ms;
                     break;
                 }
             }
             if (act == PLAYER_ACT_NONE) {
-                /* Queue overflow suppresses the physical key until release. Cancel
-                 * any stale hold before it can generate another timed action. */
-                key_id_t stable = keys_state(NULL);
-                if (stable != keys.held && !keys_event_pending()) {
-                    player_keys_init(&keys, stable, now);
+                key_id_t stable = KEY_NONE;
+                if (keys_take_resync(&stable)) {
+                    player_keys_resync(&keys, stable, now);
+                    if (keys.track_first && scrub.speed && scrub.target != 1) {
+                        scrub_set_speed(&scrub, 1);
+                        ui_dirty = 1;
+                    }
+                    seek_stop_pending = 0u;
+                    ok_from_scrub     = 0u;
+                } else {
+                    stable = keys_state(NULL);
+                    if (stable != keys.held && !keys_event_pending()) {
+                        if (stable == KEY_NONE) {
+                            act = player_keys_edge(&keys, KEY_NONE, now);
+                        } else {
+                            if (stable == KEY_ENTER && seek_stop_pending &&
+                                (uint32_t)(now - seek_stop_at) <= 120u) {
+                                ok_from_scrub     = 1u;
+                                seek_stop_pending = 0u;
+                            }
+                            player_keys_resync(&keys, stable, now);
+                        }
+                    }
                 }
-                act = player_keys_tick(&keys, now);
+                if (act == PLAYER_ACT_NONE) {
+                    act = player_keys_tick(&keys, now);
+                }
             }
         }
         int raw_hp = keys_read_hp_detect();
@@ -1104,6 +1329,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             hp_cand_since = now;
         }
         int cur_hp = ((uint32_t)(now - hp_cand_since) >= 30u) ? hp_cand : hp_in;
+        int prot_paused = 0;
+        (void)prot_paused;
 #if PLAYER_BT
         if (bt_only) {
             cur_hp = hp_in;
@@ -1123,59 +1350,26 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             PLAYER_SET_VOL(volume);
             ui_dirty = 1;
         }
-        if (act == PLAYER_ACT_NONE && aout_is_bt()) {
-            /* AVRCP keys (design §6.6): past the screen-off gate (a headset button in a pocket still works) */
-            switch (bt_hp_take_key()) {
-            case BT_HP_KEY_PLAY:     act = (paused || eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE; break;
-            case BT_HP_KEY_PAUSE:
-                if (scrub.speed) {
-                    /* STOP during the speed dial: leave it at the heard position, then pause as at 1x (OK on the
-                     * device would only return to 1x) */
-                    scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
-                }
-                act = (!paused && !eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE;
-                break;
-            case BT_HP_KEY_TOGGLE:   act = PLAYER_ACT_PLAY_PAUSE; break;   /* = OK: at another speed, back to 1x */
-            /* FORWARD / BACKWARD = one fresh RIGHT / LEFT press (never a hold repeat): per the skip setting a speed
-             * dial step ("Speed") or the next / previous file ("Track", or RIGHT at the end) */
-            case BT_HP_KEY_NEXT:     act = PLAYER_ACT_SEEK_FWD; keys.repeat = 0u; break;
-            case BT_HP_KEY_PREV:     act = PLAYER_ACT_SEEK_BACK; keys.repeat = 0u; break;
-            case BT_HP_KEY_VOL_UP:   act = PLAYER_ACT_VOL_UP; break;
-            case BT_HP_KEY_VOL_DOWN: act = PLAYER_ACT_VOL_DOWN; break;
-            default: break;
-            }
-        }
-        if (((act == PLAYER_ACT_PLAY_PAUSE && paused) ||
-             /* the speed dial unpauses too (audible speeds write to the ring) */
-             ((act == PLAYER_ACT_SEEK_FWD || act == PLAYER_ACT_SEEK_BACK) && !scrub.speed && (paused || eof_reached) &&
-              !(!has_cwx && m->cfg.skip_mode == UI_SKIP_TRACK) && !(eof_reached && act == PLAYER_ACT_SEEK_FWD))) &&
-            ((aout_is_bt() && !bt_hp_stream_ready()) || aout_route() == AOUT_ROUTE_NONE)) {
-            /* nothing would drain the ring: stay paused (NONE: the session detached under a headphones-only file,
-             * STEP10 C15; reopening the file picks a route again) */
-            act = PLAYER_ACT_NONE;
-            str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt(UI_BT_STR_HP_NOT_CONNECTED));
-            m->toast_col = UI_COL_AMBER;
-            toast_until  = now + 1500u;
-            ui_dirty     = 1;
-        }
         if (bt_route && !aout_is_bt()) {
             bt_route = 0;                            /* headphones mode stopped under the file: hold it */
             volume   = hp_in ? m->cfg.hp_vol : m->cfg.spk_vol;
             abs_on   = 0;
             PLAYER_SET_VOL(volume);
             if (!paused && !eof_reached) {
-                PLAYER_DROP_RESUME_KEY(act);
+                player_drop_resume_key(&act, &keys);
                 if (scrub.speed) {
                     scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
                 }
-                paused = 1;
+                paused      = 1;
+                prot_paused = 1;
                 PA_SET(0);
                 aout_set_mute(1);
                 player_pause_rewind(&winfo, &data_off, &played_frames, &buf_pos, &buf_frames, &skip_frames);
                 str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
-                             ui_tr_bt(lowbatt_stop ? UI_BT_STR_LOWBATT_BT_OFF : UI_BT_STR_HP_DISCONNECTED));
+                             ui_tr_bt_lang(m->cfg.lang,
+                                           lowbatt_stop ? UI_BT_STR_LOWBATT_BT_OFF : UI_BT_STR_HP_DISCONNECTED));
                 m->toast_col = UI_COL_AMBER;
-                toast_until  = now + 2000u;
+                toast_until  = player_toast_deadline(now, 2000u);
                 ui_dirty     = 1;
             }
         }
@@ -1189,17 +1383,19 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 if (scrub.speed) {
                     scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
                 }
-                PLAYER_DROP_RESUME_KEY(act);
-                paused = 1;
+                player_drop_resume_key(&act, &keys);
+                paused      = 1;
+                prot_paused = 1;
                 PA_SET(0);
                 aout_set_mute(1);
                 player_pause_rewind(&winfo, &data_off, &played_frames, &buf_pos, &buf_frames, &skip_frames);
                 str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
-                             ui_tr_bt((pev & BT_HP_PEV_REMOTE_SUSPEND) ? UI_BT_STR_HP_PAUSED :
-                                      (pev & BT_HP_PEV_START_FAILED) ? UI_BT_STR_HP_NOT_READY :
-                                                                       UI_BT_STR_HP_DISCONNECTED));
+                             ui_tr_bt_lang(m->cfg.lang,
+                                           (pev & BT_HP_PEV_REMOTE_SUSPEND) ? UI_BT_STR_HP_PAUSED :
+                                           (pev & BT_HP_PEV_START_FAILED) ? UI_BT_STR_HP_NOT_READY :
+                                                                            UI_BT_STR_HP_DISCONNECTED));
                 m->toast_col = UI_COL_AMBER;
-                toast_until  = now + 2000u;
+                toast_until  = player_toast_deadline(now, 2000u);
                 ui_dirty     = 1;
             }
         }
@@ -1221,7 +1417,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
 #endif
             PLAYER_SET_VOL(volume);
             if (was_hp && !hp_in && !paused && !eof_reached) {
-                paused = 1;
+                player_drop_resume_key(&act, &keys);
+                paused      = 1;
+                prot_paused = 1;
                 PA_SET(0);
                 aout_set_mute(1);
                 player_pause_rewind(&winfo, &data_off, &played_frames,
@@ -1229,21 +1427,83 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
                              ui_tr_lang(m->cfg.lang, UI_STR_TOAST_HP_PAUSED));
                 m->toast_col = UI_COL_AMBER;
-                toast_until  = now + 1500u;
+                toast_until  = player_toast_deadline(now, 1500u);
             } else {
                 PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
             }
             ui_dirty = 1;
         }
+#if PLAYER_BT
+        if (act == PLAYER_ACT_NONE && aout_is_bt()) {
+            if (prot_paused) {
+                (void)bt_hp_take_key();
+            } else {
+                /* AVRCP keys (design §6.6): past the screen-off gate (a headset button in a pocket still works) */
+                switch (bt_hp_take_key()) {
+                case BT_HP_KEY_PLAY:     act = (paused || eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE; break;
+                case BT_HP_KEY_PAUSE:
+                    if (scrub.speed) {
+                        /* STOP during the speed dial: leave it at the heard position, then pause as at 1x (OK on the
+                         * device would only return to 1x) */
+                        scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
+                    }
+                    act = (!paused && !eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE;
+                    break;
+                case BT_HP_KEY_TOGGLE:   act = PLAYER_ACT_PLAY_PAUSE; break;   /* = OK: at another speed, back to 1x */
+                /* FORWARD / BACKWARD = track skip when track_first, otherwise a speed dial step */
+                case BT_HP_KEY_NEXT:     act = keys.track_first ? PLAYER_ACT_TRACK_NEXT : PLAYER_ACT_SEEK_FWD; keys.repeat = 0u; break;
+                case BT_HP_KEY_PREV:     act = keys.track_first ? PLAYER_ACT_TRACK_PREV : PLAYER_ACT_SEEK_BACK; keys.repeat = 0u; break;
+                case BT_HP_KEY_VOL_UP:   act = PLAYER_ACT_VOL_UP; break;
+                case BT_HP_KEY_VOL_DOWN: act = PLAYER_ACT_VOL_DOWN; break;
+                default: break;
+                }
+            }
+        }
+        if (prot_paused) {
+            player_drop_resume_key(&act, &keys);
+        } else {
+            int track_prev_restart = 0;
+            if (act == PLAYER_ACT_TRACK_PREV && (paused || eof_reached)) {
+                uint32_t heard_now = scrub.speed ? scrub_heard(&scrub, winfo.total_samples)
+                                                 : (eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames));
+                if (frames_to_ms(heard_now, winfo.sample_rate) / 1000u >= 3u) {
+                    track_prev_restart = 1;
+                }
+            }
+            if (((act == PLAYER_ACT_PLAY_PAUSE && (paused || eof_reached)) ||
+                 track_prev_restart ||
+                 /* the speed dial unpauses too (audible speeds write to the ring) */
+                 ((act == PLAYER_ACT_SEEK_FWD || act == PLAYER_ACT_SEEK_BACK) && !scrub.speed && (paused || eof_reached) &&
+                  !(!keys.track_first && !has_cwx && m->cfg.skip_mode == UI_SKIP_TRACK) &&
+                  !(eof_reached && act == PLAYER_ACT_SEEK_FWD))) &&
+                ((aout_is_bt() && !bt_hp_stream_ready()) || aout_route() == AOUT_ROUTE_NONE)) {
+                /* nothing would drain the ring: stay paused (NONE: the session detached under a headphones-only file,
+                 * STEP10 C15; reopening the file picks a route again) */
+                act = PLAYER_ACT_NONE;
+                str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_NOT_CONNECTED));
+                m->toast_col = UI_COL_AMBER;
+                toast_until  = player_toast_deadline(now, 1500u);
+                ui_dirty     = 1;
+            }
+        }
+#endif
 
         int file_dir = 0; /* -1: previous file, +1: next file */
         if (act == PLAYER_ACT_BACK) {
             ret_code = 0;
+            s_player_last_user_exit = 1u;
             break;
-        } else if (act == PLAYER_ACT_PLAY_PAUSE && scrub.speed && scrub.target != 1) {
-            /* Any speed other than 1x: OK returns to 1x. The queued grains play
-             * out and 1x grains hand over to normal playback without a flush. */
-            scrub_set_speed(&scrub, 1);
+        } else if (act == PLAYER_ACT_PLAY_PAUSE &&
+                   ((scrub.speed && scrub.target != 1) || ok_from_scrub)) {
+            /* Any speed other than 1x (or OK immediately following track_first SEEK_STOP):
+             * snap to 1x playing without pausing. */
+            ok_from_scrub = 0u;
+            if (scrub.speed && scrub.target != 1) {
+                scrub_set_speed(&scrub, 1);
+            }
+            paused = 0;
+            aout_set_mute(0);
+            PA_SET((!hp_in && !eof_reached) ? 1 : 0);
             ui_dirty = 1;
         } else if (act == PLAYER_ACT_PLAY_PAUSE) {
             if (scrub.speed) {
@@ -1251,13 +1511,18 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
             }
             if (eof_reached) {
-                data_off      = 0u;
-                played_frames = 0u;
-                buf_pos       = 0u;
-                buf_frames    = 0u;
-                skip_frames   = 0u;
-                eof_reached   = 0;
-                paused        = 0;
+                data_off            = 0u;
+                played_frames       = 0u;
+                buf_pos             = 0u;
+                buf_frames          = 0u;
+                skip_frames         = 0u;
+                eof_reached         = 0;
+                paused              = 0;
+                last_tr_sig         = 0u;
+                m->play_pos_sec     = 0u;
+                m->play_pos_ms      = 0u;
+                m->play_state       = 0u;
+                m->play_scrub_speed = 0;
                 aout_flush();
             } else {
                 paused ^= 1;
@@ -1290,14 +1555,60 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             PLAYER_SET_VOL(volume);
             last_vol_ms = now ? now : 1u;
             ui_dirty    = 1;
+        } else if (act == PLAYER_ACT_TOGGLE_CWX) {
+            seek_stop_pending = 0u;
+            ok_from_scrub     = 0u;
+            if (has_cwx) {
+                m->player_hide_cwx ^= 1u;
+                if (!m->player_hide_cwx) {
+                    last_tr_sig = 0u;
+                }
+                ui_dirty = 1;
+            }
+        } else if (act == PLAYER_ACT_SEEK_STOP) {
+            if (scrub.speed && scrub.target != 1) {
+                scrub_set_speed(&scrub, 1);
+                seek_stop_at      = act_t_ms;
+                seek_stop_pending = 1u;
+                ui_dirty = 1;
+            }
+        } else if (act == PLAYER_ACT_TRACK_PREV) {
+            uint32_t heard_now = scrub.speed ? scrub_heard(&scrub, winfo.total_samples)
+                                             : (eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames));
+            uint32_t pos_sec_now = frames_to_ms(heard_now, winfo.sample_rate) / 1000u;
+            if (pos_sec_now >= 3u) {
+                if (scrub.speed) {
+                    scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
+                }
+                data_off            = 0u;
+                played_frames       = 0u;
+                buf_pos             = 0u;
+                buf_frames          = 0u;
+                skip_frames         = 0u;
+                eof_reached         = 0;
+                paused              = 0;
+                last_tr_sig         = 0u;
+                m->play_pos_sec     = 0u;
+                m->play_pos_ms      = 0u;
+                m->play_state       = 0u;
+                m->play_scrub_speed = 0;
+                aout_flush();
+                aout_set_mute(0);
+                PA_SET(!hp_in);
+                ui_dirty            = 1;
+            } else {
+                file_dir = -1;
+            }
+        } else if (act == PLAYER_ACT_TRACK_NEXT) {
+            file_dir = 1;
         } else if (act == PLAYER_ACT_SEEK_BACK || act == PLAYER_ACT_SEEK_FWD) {
             int fwd = act == PLAYER_ACT_SEEK_FWD;
             int cur = scrub.speed ? scrub.target : 1;
-            /* "Track" mode (without a transcript) changes file; so does a fresh RIGHT
-             * press at the end. A held RIGHT that reached the end stays there. */
-            if ((!has_cwx && m->cfg.skip_mode == UI_SKIP_TRACK) || (eof_reached && fwd && cur == 1)) {
-                if (!keys.repeat) file_dir = fwd ? 1 : -1;
-            } else if (!unplug && !(keys.repeat && cur == 1 && (paused || eof_reached))) {
+            /* In !track_first mode, a fresh RIGHT press at the end skips to the next file.
+             * In track_first mode, SEEK_BACK/SEEK_FWD only arrive on hold >= 350 ms and always scrub. */
+            if (!keys.track_first && eof_reached && fwd && cur == 1) {
+                if (!keys.repeat) file_dir = 1;
+            } else if (!unplug && !(eof_reached && fwd && cur == 1) && !(keys.repeat && cur == 1 && (paused || eof_reached))) {
                 /* (A held key that ran into 0:00 or the end stays stopped there.) */
                 int want = ui_speed_step(cur, fwd ? 1 : -1);
                 if (!scrub.speed) {
@@ -1329,7 +1640,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
                          ui_tr_lang(m->cfg.lang, (file_dir > 0) ? UI_STR_TOAST_END_LIST : UI_STR_TOAST_START_LIST));
             m->toast_col = UI_COL_AMBER;
-            toast_until  = now + 1500u;
+            toast_until  = player_toast_deadline(now, 1500u);
             ui_dirty     = 1;
         }
 
@@ -1337,6 +1648,13 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         int eof_before_refill = eof_reached;
         if (scrub.speed) {
             scrub_queue(&scrub, vol, &wav_ent, &winfo, pcm_buf, millis());
+            if (scrub.submitted > 0u) {
+                any_audio_decoded   = 1;
+                any_audio_submitted = 1;
+            }
+            if (scrub.read_error) {
+                goto playback_done;
+            }
             if (scrub_at_1x(&scrub)) {
                 /* Normal playback continues sample-exactly after the last 1x grain. */
                 player_seek_to_frame(&winfo, (uint64_t)scrub.cont, &data_off, &played_frames);
@@ -1390,7 +1708,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         chunk = (uint32_t)sizeof(g_file_buf);
                     }
                     if (chunk > rem) chunk = rem;
-                    chunk -= chunk % winfo.block_align;
+                    if (winfo.format_tag == WAV_FMT_PCM || chunk >= winfo.block_align) {
+                        chunk -= chunk % winfo.block_align;
+                    } else if (chunk < (uint32_t)winfo.channels * 4u) {
+                        chunk = 0u;
+                    }
                     if (!chunk) {
                         data_off = winfo.data_bytes;
                         if (!aout_is_busy()) {
@@ -1411,11 +1733,14 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         goto playback_done;
                     }
                     data_off += chunk;
+                    any_audio_decoded = 1;
 
                     uint32_t decoded_frames = 0u;
                     if (winfo.format_tag == WAV_FMT_IMA_ADPCM) {
                         decoded_frames = decode_blocks(&winfo, chunk);
-                        if (!decoded_frames) data_off = winfo.data_bytes;
+                        if (!decoded_frames) {
+                            goto playback_done;
+                        }
                     } else {
                         decoded_frames = chunk / (uint32_t)winfo.block_align;
                     }
@@ -1479,6 +1804,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     if (sent <= 0) {
                         break;
                     }
+                    any_audio_submitted = 1;
                     buf_pos       += (uint32_t)sent;
                     played_frames += (uint32_t)sent;
                 }
@@ -1502,7 +1828,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         /* Fast zero-I/O transcript word tracking (~33 Hz from RAM pager cache) */
         int tr_populated = 0;
         uint32_t tr_pos_ms = 0u;
-        if (show_player && has_cwx == 1 && !ui_dirty && (uint32_t)(now - last_tr_poll_ms) >= 30u) {
+        if (show_player && has_cwx == 1 && !m->player_hide_cwx && !ui_dirty &&
+            (uint32_t)(now - last_tr_poll_ms) >= 30u) {
             last_tr_poll_ms = now;
             uint32_t heard = eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames);
             if (scrub.speed) heard = scrub_heard(&scrub, winfo.total_samples);
@@ -1510,7 +1837,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             if (tr_pos_ms > dur_ms && dur_ms > 0u) {
                 tr_pos_ms = dur_ms;
             }
-            uint32_t sig = populate_transcript_lines(m, &g_tr_pager, tr_pos_ms, paused && !scrub.speed);
+            uint32_t cwx_ms = tr_pos_ms;
+            if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
+                cwx_ms = g_player_cwx.duration_ms;
+            }
+            uint32_t sig = populate_transcript_lines(m, &g_tr_pager, cwx_ms, paused && !scrub.speed);
             tr_populated = 1;
             if (sig != last_tr_sig) {
                 last_tr_sig = sig;
@@ -1559,9 +1890,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             m->play_vu_l        = (paused || eof_reached || scrub.speed) ? 0u : peak_l_pct;
             m->play_vu_r        = (paused || eof_reached || scrub.speed) ? 0u : peak_r_pct;
 
-            if (show_player && has_cwx == 1 && !tr_populated) {
-                last_tr_sig     = populate_transcript_lines(m, &g_tr_pager, pos_ms, paused && !scrub.speed);
+            if (show_player && has_cwx == 1 && !m->player_hide_cwx && !tr_populated) {
+                uint32_t cwx_ms = pos_ms;
+                if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
+                    cwx_ms = g_player_cwx.duration_ms;
+                }
+                last_tr_sig     = populate_transcript_lines(m, &g_tr_pager, cwx_ms, paused && !scrub.speed);
                 last_tr_poll_ms = now;
+            }
+            if (any_audio_decoded && any_audio_submitted) {
+                s_player_audio_started = 1u;
             }
             if (show_player) {
                 ui_render_screen(UI_SCR_PLAYER, m);
@@ -1572,8 +1910,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
 
         if (!keys_event_pending() &&
-            (scrub.speed || paused || eof_reached || (aout_is_busy() &&
-            (buf_pos < buf_frames || data_off >= winfo.data_bytes || played_frames >= winfo.total_samples)))) {
+            (scrub.speed || paused || eof_reached || buf_pos < buf_frames ||
+            (aout_is_busy() && (data_off >= winfo.data_bytes || played_frames >= winfo.total_samples)))) {
             OPENFW_TASK_WAIT();
         }
     }
@@ -1582,13 +1920,21 @@ playback_done:
     if (scrub.speed) {
         uint32_t heard = scrub_heard(&scrub, winfo.total_samples);
         m->play_pos_sec = frames_to_ms(heard, winfo.sample_rate) / 1000u;
-        eof_reached = heard == winfo.total_samples;
+        eof_reached = (!scrub.read_error && heard == winfo.total_samples);
     } else {
         uint32_t heard = player_heard_frames(played_frames, skip_frames);
         m->play_pos_sec = frames_to_ms(heard, winfo.sample_rate) / 1000u;
     }
     aout_stop();
-    m->play_file.resume_sec = eof_reached ? 0u : m->play_pos_sec;
+    if (!any_audio_decoded || !any_audio_submitted) {
+        m->play_file.filename[0] = '\0';
+        m->play_state            = 0u;
+        m->play_file.resume_sec  = 0u;
+    } else {
+        s_player_audio_started  = 1u;
+        m->play_state           = eof_reached ? 2u : (paused ? 1u : 0u);
+        m->play_file.resume_sec = eof_reached ? 0u : m->play_pos_sec;
+    }
 
     return ret_code;
 }

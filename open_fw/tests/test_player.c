@@ -6,7 +6,9 @@
 #include <strings.h>
 #include "openfw.h"
 #include "openfw_player.h"
+#include "openfw_browse_filter.h"
 #include "openfw_wav.h"
+#include "openfw_cwx.h"
 
 enum { FRAMES = 16017, SLOT_FRAMES = 1024 };
 static uint8_t recording[4096 + FRAMES * 4];
@@ -24,11 +26,19 @@ static unsigned flush_at[FLUSH_LOG], flush_ms[FLUSH_LOG];
 static int16_t slot_l[AUDIO_DAC_QUEUE_SLOTS][SLOT_FRAMES], slot_r[AUDIO_DAC_QUEUE_SLOTS][SLOT_FRAMES];
 static unsigned read_last_ms;
 static unsigned fail_read_after_frames;
+static int fail_payload_reads;
+static unsigned fail_payload_reads_after;
+static unsigned payload_reads_ok;
+static int fail_dac_writes;
+static uint64_t last_failed_read_offset;
 static unsigned win_from, win_to, win_writes, win_reads; /* activity inside [win_from, win_to) */
 static int16_t before_win_l;     /* last left sample submitted before win_from */
 static int max_scrub_speed;
+static int8_t last_scrub_speed;
 static uint8_t last_play_state;
 static uint32_t last_pos_ms;
+static const uint8_t *test_cwx_data;
+static uint32_t test_cwx_size;
 static unsigned slot_off[AUDIO_DAC_QUEUE_SLOTS];
 static unsigned unaligned_reads_after_first;
 static unsigned pcm_read_idx;
@@ -143,6 +153,8 @@ int audio_dac_start(uint32_t rate, uint8_t level)
 }
 int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
 {
+    if (fail_dac_writes < 0) return -1;
+    if (fail_dac_writes > 0) return 0;
     if (count == AUDIO_DAC_QUEUE_SLOTS) return 0;
     if (frames > SLOT_FRAMES) frames = SLOT_FRAMES;
     for (unsigned i = 0; strict && i < frames; i++) { /* in-order samples */
@@ -192,7 +204,9 @@ void audio_dac_set_volume(uint8_t level, uint16_t digital) { (void)level; (void)
 void audio_dac_set_mute(int mute) { (void)mute; }
 
 static const char *marker_path;   /* existing .autoplay file (exFAT: case-insensitive) */
-static char last_lookup[128];
+static const char *test_wav_path; /* overrides "/record/test.wav" when non-NULL */
+static const char *test_cwx_path; /* overrides "/record/test.cwx" when non-NULL */
+static char last_lookup[OPENFW_MENU_DIR_CAP + EXFAT_MAX_NAME];
 static uint8_t marker_is_dir;
 
 int exfat_find_path(const exfat_vol_t *vol, const char *path, exfat_entry_t *ent)
@@ -203,7 +217,13 @@ int exfat_find_path(const exfat_vol_t *vol, const char *path, exfat_entry_t *ent
         *ent = (exfat_entry_t){ .size = 0u, .is_dir = marker_is_dir };
         return 0;
     }
-    if (strcmp(path, "/record/test.wav")) return -1;
+    const char *want_cwx = test_cwx_path ? test_cwx_path : "/record/test.cwx";
+    const char *want_wav = test_wav_path ? test_wav_path : "/record/test.wav";
+    if (test_cwx_data && strcmp(path, want_cwx) == 0) {
+        *ent = (exfat_entry_t){ .size = test_cwx_size, .first_cluster = 0xCAFEBABEu };
+        return 0;
+    }
+    if (strcmp(path, want_wav) != 0) return -1;
     advance(lookup_delay);
     *ent = (exfat_entry_t){ .size = file_size };
     return 0;
@@ -212,7 +232,25 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent,
                     uint64_t offset, void *dst, uint32_t len, uint32_t *got)
 {
     (void)vol;
+    if (ent->first_cluster == 0xCAFEBABEu && test_cwx_data != NULL) {
+        uint32_t avail = (offset < test_cwx_size) ? (test_cwx_size - (uint32_t)offset) : 0u;
+        uint32_t take = (len < avail) ? len : avail;
+        memcpy(dst, test_cwx_data + offset, take);
+        *got = take;
+        return 0;
+    }
     assert(offset + len <= ent->size);
+    if (offset >= 44u) {
+        if (fail_payload_reads ||
+            (fail_payload_reads_after > 0u && payload_reads_ok >= fail_payload_reads_after)) {
+            last_failed_read_offset = offset;
+            *got = 0;
+            return -1;
+        }
+        if (fail_payload_reads_after > 0u) {
+            payload_reads_ok++;
+        }
+    }
     if (fail_read_after_frames && consumed >= fail_read_after_frames) {
         *got = 0;
         return -1;
@@ -246,6 +284,7 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent,
     return 0;
 }
 static int (*screen_awake_script)(unsigned ms);
+static int (*hp_detect_script)(unsigned ms);
 
 int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *m, uint32_t now)
 {
@@ -259,6 +298,7 @@ void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
     ended = m->play_state == 2;
     int spd = m->play_scrub_speed < 0 ? -m->play_scrub_speed : m->play_scrub_speed;
     if (spd > max_scrub_speed) max_scrub_speed = spd;
+    last_scrub_speed = m->play_scrub_speed;
     last_play_state = m->play_state;
     last_pos_ms = m->play_pos_ms;
     advance(strict ? 150u : 45u);
@@ -271,7 +311,7 @@ uint32_t millis(void) { return now_ms; }
 void wdt_feed(void) { }
 void mdelay(uint32_t ms) { advance(ms); }
 int keys_read_rec_switch(void) { return strict && ended; }
-int keys_read_hp_detect(void) { return 0; }
+int keys_read_hp_detect(void) { return hp_detect_script ? hp_detect_script(now_ms) : 0; }
 uint16_t keys_read_adc(void) { return 0; }
 key_id_t keys_decode(uint16_t raw) { (void)raw; return key_script ? key_script(now_ms) : KEY_NONE; }
 int keys_event_pending(void) { return stub_q_head != stub_q_tail; }
@@ -293,6 +333,11 @@ key_id_t keys_state(uint32_t *since_ms)
 {
     if (since_ms) *since_ms = stub_stable_since;
     return stub_stable;
+}
+int keys_take_resync(key_id_t *out_held)
+{
+    if (out_held) *out_held = stub_stable;
+    return 0;
 }
 void lcd_set_rotation(int rotation) { (void)rotation; }
 void pmu_poll_charge_manage(void) { }
@@ -438,6 +483,164 @@ static void test_key_gestures(void)
     puts("[OK] player key gestures (LEFT/RIGHT act on press, repeat while held, VOL repeat, debounce, held-at-start, edge+tick)");
 }
 
+static void test_track_first_and_cwx_key_gestures(void)
+{
+    player_keys_t k;
+    player_action_t acts[64];
+    unsigned n;
+
+    /* 1. track_first == 1: short tap (< 350 ms) emits TRACK_NEXT / TRACK_PREV on release */
+    player_keys_init(&k, KEY_NONE, 0);
+    player_keys_set_mode(&k, 1u, 0u);
+    n = 0;
+    feed(&k, KEY_RIGHT, 0, 200, acts, &n);
+    assert(n == 0); /* silent on press */
+    feed(&k, KEY_NONE, 200, 300, acts, &n);
+    assert(n == 1 && acts[0] == PLAYER_ACT_TRACK_NEXT);
+
+    n = 0;
+    feed(&k, KEY_LEFT, 300, 500, acts, &n);
+    assert(n == 0);
+    feed(&k, KEY_NONE, 500, 600, acts, &n);
+    assert(n == 1 && acts[0] == PLAYER_ACT_TRACK_PREV);
+
+    /* 2. track_first == 1: hold >= 350 ms -> SEEK_FWD (repeat==0), then 500 ms repeats (repeat==1), release -> SEEK_STOP */
+    player_keys_init(&k, KEY_NONE, 0);
+    player_keys_set_mode(&k, 1u, 0u);
+    assert(player_keys_edge(&k, KEY_RIGHT, 100u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS - 1u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS) == PLAYER_ACT_SEEK_FWD);
+    assert(k.repeat == 0u && k.hold_fired == 1u);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS + PLAYER_TRACK_REPEAT_MS - 1u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS + PLAYER_TRACK_REPEAT_MS) == PLAYER_ACT_SEEK_FWD);
+    assert(k.repeat == 1u);
+    assert(player_keys_edge(&k, KEY_NONE, 1000u) == PLAYER_ACT_SEEK_STOP);
+    assert(player_keys_tick(&k, 2000u) == PLAYER_ACT_NONE);
+
+    /* 3. track_first == 1: direct non-KEY_NONE transition in player_keys_step emits release first */
+    player_keys_init(&k, KEY_NONE, 0);
+    player_keys_set_mode(&k, 1u, 0u);
+    n = 0;
+    feed(&k, KEY_RIGHT, 0, 100, acts, &n);
+    assert(n == 0);
+    feed(&k, KEY_BACK, 100, 200, acts, &n);
+    assert(n == 2 && acts[0] == PLAYER_ACT_TRACK_NEXT && acts[1] == PLAYER_ACT_BACK);
+
+    /* 4. has_cwx == 1: OK < 500 ms emits PLAY_PAUSE on release; >= 500 ms emits TOGGLE_CWX once without PLAY_PAUSE */
+    player_keys_init(&k, KEY_NONE, 0);
+    player_keys_set_mode(&k, 0u, 1u);
+    assert(player_keys_edge(&k, KEY_ENTER, 100u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_OK_HOLD_MS - 1u) == PLAYER_ACT_NONE);
+    assert(player_keys_edge(&k, KEY_NONE, 500u) == PLAYER_ACT_PLAY_PAUSE);
+
+    assert(player_keys_edge(&k, KEY_ENTER, 600u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 600u + PLAYER_OK_HOLD_MS) == PLAYER_ACT_TOGGLE_CWX);
+    assert(player_keys_tick(&k, 600u + PLAYER_OK_HOLD_MS + 100u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 2000u) == PLAYER_ACT_NONE);
+    assert(player_keys_edge(&k, KEY_NONE, 2100u) == PLAYER_ACT_NONE);
+
+    /* Held-at-start KEY_ENTER with has_cwx == 1 is ignored until release */
+    player_keys_init(&k, KEY_ENTER, 0u);
+    player_keys_set_mode(&k, 0u, 1u);
+    assert(player_keys_tick(&k, 1000u) == PLAYER_ACT_NONE);
+    assert(player_keys_edge(&k, KEY_NONE, 1100u) == PLAYER_ACT_NONE);
+    assert(player_keys_edge(&k, KEY_ENTER, 1200u) == PLAYER_ACT_NONE);
+    assert(player_keys_edge(&k, KEY_NONE, 1300u) == PLAYER_ACT_PLAY_PAUSE);
+
+    /* 5. Timer wrap-around across 0xFFFFFF00u -> 0x00000200u for track_first (<350 ms & >=350 ms) and Hold OK */
+    /* 5a. track_first == 1 short taps (< 350 ms) both crossing 0xFFFFFFFF -> 0x00000000 */
+    uint32_t act_ts[64];
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u);
+    player_keys_set_mode(&k, 1u, 1u);
+    n = 0;
+    for (unsigned t = 0x60u; t < 0x120u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_RIGHT, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    for (unsigned t = 0x120u; t < 0x1A0u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_NONE, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    assert(n == 1 && acts[0] == PLAYER_ACT_TRACK_NEXT &&
+           act_ts[0] == 0xFFFFFF00u + 0x120u + PLAYER_KEY_DEBOUNCE_MS);
+
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u);
+    player_keys_set_mode(&k, 1u, 1u);
+    n = 0;
+    for (unsigned t = 0x60u; t < 0x120u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_LEFT, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    for (unsigned t = 0x120u; t < 0x1A0u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_NONE, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    assert(n == 1 && acts[0] == PLAYER_ACT_TRACK_PREV &&
+           act_ts[0] == 0xFFFFFF00u + 0x120u + PLAYER_KEY_DEBOUNCE_MS);
+
+    /* 5b. track_first == 1 hold (>= 350 ms) crossing 0xFFFFFFFF -> 0x00000000 */
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u);
+    player_keys_set_mode(&k, 1u, 1u);
+    n = 0;
+    for (unsigned t = 0; t < 1000; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_RIGHT, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    for (unsigned t = 1000; t < 1100; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_NONE, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    /* Debounced press at +30 ms -> 350 ms hold at +380 ms -> 500 ms repeat at +880 ms -> release SEEK_STOP at +1030 ms */
+    assert(n == 3 &&
+           acts[0] == PLAYER_ACT_SEEK_FWD &&
+           act_ts[0] == 0xFFFFFF00u + PLAYER_KEY_DEBOUNCE_MS + PLAYER_TRACK_HOLD_MS &&
+           acts[1] == PLAYER_ACT_SEEK_FWD &&
+           act_ts[1] == 0xFFFFFF00u + PLAYER_KEY_DEBOUNCE_MS + PLAYER_TRACK_HOLD_MS + PLAYER_TRACK_REPEAT_MS &&
+           acts[2] == PLAYER_ACT_SEEK_STOP &&
+           act_ts[2] == 0xFFFFFF00u + 1000u + PLAYER_KEY_DEBOUNCE_MS);
+
+    /* 5c. has_cwx == 1 Hold OK (500 ms) and short OK (< 500 ms) crossing 0xFFFFFFFF -> 0x00000000 */
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u);
+    player_keys_set_mode(&k, 1u, 1u);
+    n = 0;
+    for (unsigned t = 0; t < 0x280u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_ENTER, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    for (unsigned t = 0x280u; t < 0x300u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_NONE, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    assert(n == 1 && acts[0] == PLAYER_ACT_TOGGLE_CWX &&
+           act_ts[0] == 0xFFFFFF00u + PLAYER_KEY_DEBOUNCE_MS + PLAYER_OK_HOLD_MS);
+
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u);
+    player_keys_set_mode(&k, 1u, 1u);
+    n = 0;
+    for (unsigned t = 0x40u; t < 0x1A0u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_ENTER, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    for (unsigned t = 0x1A0u; t < 0x220u; t++) {
+        uint32_t ts = 0xFFFFFF00u + t;
+        player_action_t a = player_keys_step(&k, KEY_NONE, ts);
+        if (a != PLAYER_ACT_NONE) { assert(n < 64u); act_ts[n] = ts; acts[n++] = a; }
+    }
+    assert(n == 1 && acts[0] == PLAYER_ACT_PLAY_PAUSE &&
+           act_ts[0] == 0xFFFFFF00u + 0x1A0u + PLAYER_KEY_DEBOUNCE_MS);
+
+    puts("[OK] M4 player key gestures (track_first release/hold/snap, Hold OK .cwx toggle, wrap-safe)");
+}
+
 /* ---- playback loop with scripted keys --------------------------------------- */
 
 static key_id_t tap_right(unsigned ms)
@@ -507,11 +710,13 @@ static void reset_run(key_id_t (*script)(unsigned))
     win_from = win_to = win_writes = win_reads = 0;
     before_win_l = 0x7FFF;
     max_scrub_speed = 0;
+    last_scrub_speed = 0;
     ended = 0;
     strict = 0;
     track_pcm = 0;
     key_script = script;
     screen_awake_script = NULL;
+    hp_detect_script = NULL;
     stub_keys_reset();
 }
 
@@ -1061,14 +1266,14 @@ static void test_scripted_keys(void)
     exfat_vol_t vol = {0};
     channels = 2; /* the main() loop leaves the stereo fixture in place */
 
-    /* "Track" mode: one RIGHT press with a next file returns 1 right away */
+    /* "Track" mode: one short RIGHT tap (<350ms) with a next file returns 1 on release */
     memset(&m, 0, sizeof(m));
     m.cfg.spk_vol = 18;
     m.cfg.skip_mode = UI_SKIP_TRACK;
     m.play_has_next = 1;
     reset_run(tap_right);
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 1);
-    assert(now_ms < 400);
+    assert(now_ms < 500);
 
     /* "Speed" mode: the same press steps the dial instead and never changes file */
     memset(&m, 0, sizeof(m));
@@ -1268,10 +1473,964 @@ static void test_autoplay(void)
     puts("[OK] .autoplay: marker lookup (case-insensitive, file only), same-folder next-track order, EOF auto-advance only with marker and next track");
 }
 
+static uint8_t m4_saw_hide1_playing;
+static uint8_t m4_saw_hide0_after_toggle;
+static uint8_t m4_saw_paused_after_tap;
+static const ui_model_t *m4_obs_model;
+
+static void m4_cwx_tick_cb(uint32_t ms)
+{
+    if (!m4_obs_model) return;
+    if (ms >= 850u && ms < 1100u && m4_obs_model->player_hide_cwx == 1u && m4_obs_model->play_state == 0u) {
+        m4_saw_hide1_playing = 1u;
+    }
+    if (ms >= 1950u && ms < 2200u && m4_obs_model->player_hide_cwx == 0u && m4_obs_model->play_state == 0u) {
+        m4_saw_hide0_after_toggle = 1u;
+    }
+    if (ms >= 2600u && m4_obs_model->play_state == 1u) {
+        m4_saw_paused_after_tap = 1u;
+    }
+}
+
+static void test_m4_player_loop_behaviors(void)
+{
+    exfat_vol_t vol = {0};
+    synth_frames = 16000u * 30u;
+    file_size = 44u + synth_frames * 4u;
+    assert(!wav_build_header(recording, 16000u, 2u, 16u, synth_frames * 4u));
+    channels = 2u;
+    time_limit_ms = 8000u;
+
+    /* 1. track_first == 1: short tap (<350 ms) RIGHT -> returns 1; short tap LEFT at <3 s -> returns -1 */
+    {
+        static const press_t p_next[] = { { KEY_RIGHT, 100u, 200u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_next = 1u;
+        dial_presses = p_next;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 1);
+        assert(now_ms >= 200u && now_ms < 450u);
+
+        static const press_t p_prev[] = { { KEY_LEFT, 100u, 200u } };
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_prev = 1u;
+        m.play_file.resume_sec = 1u;
+        dial_presses = p_prev;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == -1);
+    }
+
+    /* 2. track_first == 1: short tap LEFT at >= 3 s restarts at 0:00 (even with play_has_prev == 0!) */
+    for (int has_prev = 0; has_prev <= 1; has_prev++) {
+        static const press_t p_restart[] = { { KEY_LEFT, 100u, 200u }, { KEY_BACK, 500u, 600u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_prev = (uint8_t)has_prev;
+        m.play_file.resume_sec = 8u;
+        dial_presses = p_restart;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(last_pos_ms < 2000u);
+        assert(m.toast_msg[0] == '\0');
+    }
+
+    /* 3. track_first == 1: hold RIGHT >= 350 ms enters speed dial, release snaps back to 1x WITHOUT skipping */
+    {
+        static const press_t p_hold_scrub[] = { { KEY_RIGHT, 100u, 1100u }, { KEY_BACK, 1700u, 1800u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_next = 1u;
+        dial_presses = p_hold_scrub;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(max_scrub_speed >= 2);
+        assert(last_scrub_speed == 0);
+        assert(now_ms >= 1700u);
+    }
+
+    /* 4. Hold OK (500 ms) toggles player_hide_cwx without pausing when .cwx is present; <500 ms pauses */
+    {
+        uint8_t cwx_buf[256];
+        memset(cwx_buf, 0, sizeof(cwx_buf));
+        uint32_t spk_off   = CWX_HEADER_SIZE;
+        uint32_t seek_off  = spk_off + CWX_SPEAKER_SIZE;
+        uint32_t words_off = seek_off + CWX_SEEK_SIZE;
+        uint32_t wp        = words_off;
+
+        /* Word 0 */
+        put_le32_t(&cwx_buf[wp + 0u], 100u);
+        put_le32_t(&cwx_buf[wp + 4u], 400u);
+        cwx_buf[wp + 8u]  = 0u;
+        cwx_buf[wp + 9u]  = CWX_FLAG_TURN_START;
+        cwx_buf[wp + 10u] = 5u;
+        memcpy(&cwx_buf[wp + 11u], "Hello", 5u);
+        wp += 16u;
+
+        memcpy(&cwx_buf[0], "CWX1", 4u);
+        put_le16_t(&cwx_buf[4], 1u);
+        put_le16_t(&cwx_buf[6], 1u);
+        put_le32_t(&cwx_buf[8], 30000u);
+        put_le32_t(&cwx_buf[12], 1u);
+        put_le32_t(&cwx_buf[16], spk_off);
+        put_le32_t(&cwx_buf[20], seek_off);
+        put_le32_t(&cwx_buf[24], 1u);
+        put_le32_t(&cwx_buf[28], words_off);
+        memcpy(&cwx_buf[32], "CWX Test", 8u);
+        put_le16_t(&cwx_buf[spk_off + 0u], 0x07FFu);
+        memcpy(&cwx_buf[spk_off + 4u], "A", 1u);
+        put_le32_t(&cwx_buf[seek_off + 0u], 0u);
+        put_le32_t(&cwx_buf[seek_off + 4u], 0u);
+
+        test_cwx_data = cwx_buf;
+        test_cwx_size = wp;
+
+        static const press_t p_cwx[] = {
+            { KEY_ENTER, 100u, 750u },   /* hold >= 500 ms -> hide_cwx = 1, still playing */
+            { KEY_ENTER, 1200u, 1850u }, /* hold >= 500 ms -> hide_cwx = 0, still playing */
+            { KEY_ENTER, 2300u, 2450u }, /* tap < 500 ms  -> pause (play_state == 1) */
+            { KEY_BACK,  2800u, 2900u },
+        };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_tick_cb = m4_cwx_tick_cb;
+        m4_obs_model = &m;
+        m4_saw_hide1_playing = m4_saw_hide0_after_toggle = m4_saw_paused_after_tap = 0u;
+        dial_presses = p_cwx;
+        dial_npress = 4u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(m.play_has_transcript == 1);
+        assert(m4_saw_hide1_playing == 1u);
+        assert(m4_saw_hide0_after_toggle == 1u);
+        assert(m4_saw_paused_after_tap == 1u);
+        assert(last_play_state == 1u);
+        assert(m.player_hide_cwx == 0u);
+
+        test_cwx_data = NULL;
+        test_cwx_size = 0u;
+        m4_obs_model = NULL;
+    }
+
+    /* 5. Without .cwx: OK pauses immediately on press, player_hide_cwx stays 0 */
+    {
+        static const press_t p_nocwx[] = { { KEY_ENTER, 100u, 750u }, { KEY_BACK, 1000u, 1100u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        dial_presses = p_nocwx;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(m.play_has_transcript == 0);
+        assert(m.player_hide_cwx == 0u);
+        assert(last_play_state == 1u);
+    }
+
+    /* 6. Short .cwx (2000 ms) with longer .wav (30 s): WAV duration and position are NOT clamped to .cwx */
+    {
+        uint8_t cwx_buf[256];
+        memset(cwx_buf, 0, sizeof(cwx_buf));
+        uint32_t spk_off   = CWX_HEADER_SIZE;
+        uint32_t seek_off  = spk_off + CWX_SPEAKER_SIZE;
+        uint32_t words_off = seek_off + CWX_SEEK_SIZE;
+        uint32_t wp        = words_off;
+        put_le32_t(&cwx_buf[wp + 0u], 100u);
+        put_le32_t(&cwx_buf[wp + 4u], 1800u);
+        cwx_buf[wp + 8u]  = 0u;
+        cwx_buf[wp + 9u]  = CWX_FLAG_TURN_START;
+        cwx_buf[wp + 10u] = 5u;
+        memcpy(&cwx_buf[wp + 11u], "Short", 5u);
+        wp += 16u;
+
+        memcpy(&cwx_buf[0], "CWX1", 4u);
+        put_le16_t(&cwx_buf[4], 1u);
+        put_le16_t(&cwx_buf[6], 1u);
+        put_le32_t(&cwx_buf[8], 2000u); /* short .cwx duration: 2 s vs 30 s WAV */
+        put_le32_t(&cwx_buf[12], 1u);
+        put_le32_t(&cwx_buf[16], spk_off);
+        put_le32_t(&cwx_buf[20], seek_off);
+        put_le32_t(&cwx_buf[24], 1u);
+        put_le32_t(&cwx_buf[28], words_off);
+        memcpy(&cwx_buf[32], "Short CWX", 9u);
+        put_le16_t(&cwx_buf[spk_off + 0u], 0x07FFu);
+        memcpy(&cwx_buf[spk_off + 4u], "A", 1u);
+        put_le32_t(&cwx_buf[seek_off + 0u], 0u);
+        put_le32_t(&cwx_buf[seek_off + 4u], 0u);
+
+        test_cwx_data = cwx_buf;
+        test_cwx_size = wp;
+
+        for (int hide = 0; hide <= 1; hide++) {
+            static const press_t p_short[] = { { KEY_BACK, 1500u, 1600u } };
+            ui_model_t m = {0};
+            m.cfg.spk_vol = 18u;
+            m.play_file.resume_sec = 5u;
+            m.player_hide_cwx = (uint8_t)hide;
+            dial_presses = p_short;
+            dial_npress = 1u;
+            reset_run(dial_script);
+            assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+            assert(m.play_has_transcript == 1);
+            assert(m.play_dur_ms == 30000u);
+            assert(m.play_pos_ms >= 6000u);
+            assert(m.play_pos_sec >= 6u);
+            assert(m.play_file.resume_sec >= 6u);
+        }
+
+        test_cwx_data = NULL;
+        test_cwx_size = 0u;
+    }
+
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] M4 playback loop: track_first tap/hold/snap, >=3s PREV restart, Hold OK .cwx toggle without pause");
+}
+
+static void test_m4_long_path_playback(void)
+{
+    exfat_vol_t vol = {0};
+    synth_frames = 16000u * 10u;
+    file_size = 44u + synth_frames * 4u;
+    assert(!wav_build_header(recording, 16000u, 2u, 16u, synth_frames * 4u));
+    channels = 2u;
+    time_limit_ms = 6000u;
+
+    uint8_t cwx_buf[256];
+    memset(cwx_buf, 0, sizeof(cwx_buf));
+    uint32_t spk_off   = CWX_HEADER_SIZE;
+    uint32_t seek_off  = spk_off + CWX_SPEAKER_SIZE;
+    uint32_t words_off = seek_off + CWX_SEEK_SIZE;
+    uint32_t wp        = words_off;
+    put_le32_t(&cwx_buf[wp + 0u], 100u);
+    put_le32_t(&cwx_buf[wp + 4u], 400u);
+    cwx_buf[wp + 8u]  = 0u;
+    cwx_buf[wp + 9u]  = CWX_FLAG_TURN_START;
+    cwx_buf[wp + 10u] = 7u;
+    memcpy(&cwx_buf[wp + 11u], "Chapter", 7u);
+    wp += 18u;
+    memcpy(&cwx_buf[0], "CWX1", 4u);
+    put_le16_t(&cwx_buf[4], 1u);
+    put_le16_t(&cwx_buf[6], 1u);
+    put_le32_t(&cwx_buf[8], 10000u);
+    put_le32_t(&cwx_buf[12], 1u);
+    put_le32_t(&cwx_buf[16], spk_off);
+    put_le32_t(&cwx_buf[20], seek_off);
+    put_le32_t(&cwx_buf[24], 1u);
+    put_le32_t(&cwx_buf[28], words_off);
+    memcpy(&cwx_buf[32], "Long Path", 9u);
+    put_le16_t(&cwx_buf[spk_off + 0u], 0x07FFu);
+    memcpy(&cwx_buf[spk_off + 4u], "A", 1u);
+    put_le32_t(&cwx_buf[seek_off + 0u], 0u);
+    put_le32_t(&cwx_buf[seek_off + 4u], 0u);
+
+    /* Case 1: >= 150 B Book path + .cwx + .autoplay + Hold OK toggle */
+    {
+        const char *book_dir =
+            "/audiobooks/Fyodor_Mikhailovich_Dostoevsky_Collection/The_Brothers_Karamazov_Unabridged_Volume_01";
+        const char *book_wav = "012_Book_Three_The_Sensualists_Part_Two_Chapter_04.wav";
+        const char *book_cwx = "012_Book_Three_The_Sensualists_Part_Two_Chapter_04.cwx";
+        char full_wav[256], full_cwx[256], full_auto[256];
+        snprintf(full_wav, sizeof(full_wav), "%s/%s", book_dir, book_wav);
+        snprintf(full_cwx, sizeof(full_cwx), "%s/%s", book_dir, book_cwx);
+        snprintf(full_auto, sizeof(full_auto), "%s/.autoplay", book_dir);
+        assert(strlen(book_dir) < OPENFW_MENU_DIR_CAP);
+        assert(strlen(book_wav) < EXFAT_MAX_NAME);
+        assert(strlen(full_wav) >= 150u && strlen(full_wav) <= 159u);
+
+        marker_path = full_auto;
+        assert(player_dir_has_autoplay(&vol, book_dir) == 1);
+        assert(strcmp(last_lookup, full_auto) == 0);
+        marker_path = NULL;
+
+        test_wav_path = full_wav;
+        test_cwx_path = full_cwx;
+        test_cwx_data = cwx_buf;
+        test_cwx_size = wp;
+
+        static const press_t p_hold_ok[] = {
+            { KEY_ENTER, 100u, 750u }, /* Hold OK >= 500 ms -> hide_cwx = 1 without pause */
+            { KEY_BACK,  1200u, 1300u },
+        };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_tick_cb = m4_cwx_tick_cb;
+        m4_obs_model = &m;
+        m4_saw_hide1_playing = m4_saw_hide0_after_toggle = m4_saw_paused_after_tap = 0u;
+        dial_presses = p_hold_ok;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, book_dir, book_wav, &m) == 0);
+        assert(m.play_has_transcript == 1);
+        assert(strcmp(m.play_file.filename, book_wav) == 0);
+        assert(m4_saw_hide1_playing == 1u);
+        assert(m.player_hide_cwx == 1u);
+        assert(last_play_state == 0u);
+        assert(consumed > 0u);
+    }
+
+    /* Case 2: near-max OPENFW_MENU_DIR_CAP (159 B) + EXFAT_MAX_NAME (63 B) = 211 B Music/Book path */
+    {
+        const char *music_dir =
+            "/music/Symphony_Orchestra_Philharmonic_Recordings_London/"
+            "Complete_Beethoven_Symphonies_Remastered_Edition_No_01_To_09_Studio_Master_Collection_Vol_1";
+        const char *music_wav = "09_Symphony_No_9_In_D_Minor_Op_125_IV_Presto_Allegro_Assai.wav";
+        const char *music_cwx = "09_Symphony_No_9_In_D_Minor_Op_125_IV_Presto_Allegro_Assai.cwx";
+        char full_wav[256], full_cwx[256], full_auto[256];
+        snprintf(full_wav, sizeof(full_wav), "%s/%s", music_dir, music_wav);
+        snprintf(full_cwx, sizeof(full_cwx), "%s/%s", music_dir, music_cwx);
+        snprintf(full_auto, sizeof(full_auto), "%s/.autoplay", music_dir);
+        assert(strlen(music_dir) < OPENFW_MENU_DIR_CAP);
+        assert(strlen(music_wav) < EXFAT_MAX_NAME);
+        assert(strlen(full_wav) > 200u && strlen(full_wav) < OPENFW_MENU_DIR_CAP + EXFAT_MAX_NAME);
+
+        marker_path = full_auto;
+        assert(player_dir_has_autoplay(&vol, music_dir) == 1);
+        assert(strcmp(last_lookup, full_auto) == 0);
+        marker_path = NULL;
+
+        test_wav_path = full_wav;
+        test_cwx_path = full_cwx;
+        static const press_t p_ok_toggle[] = {
+            { KEY_ENTER, 100u, 750u },
+            { KEY_BACK,  1200u, 1300u },
+        };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_tick_cb = m4_cwx_tick_cb;
+        m4_obs_model = &m;
+        m4_saw_hide1_playing = 0u;
+        dial_presses = p_ok_toggle;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, music_dir, music_wav, &m) == 0);
+        assert(m.play_has_transcript == 1);
+        assert(strcmp(m.play_file.filename, music_wav) == 0);
+        assert(m4_saw_hide1_playing == 1u);
+        assert(m.player_hide_cwx == 1u);
+        assert(last_play_state == 0u);
+        assert(consumed > 0u);
+    }
+
+    test_wav_path = NULL;
+    test_cwx_path = NULL;
+    test_cwx_data = NULL;
+    test_cwx_size = 0u;
+    m4_obs_model = NULL;
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] M4 long paths: >=150 B Book & >200 B Music paths play with .cwx, .autoplay, and Hold OK toggle");
+}
+
+static void test_zero_sample_and_first_block_error(void)
+{
+    exfat_vol_t vol = {0};
+    strict = 0;
+    track_pcm = 0;
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    test_wav_path = NULL;
+    test_cwx_path = NULL;
+    test_cwx_data = NULL;
+    test_cwx_size = 0u;
+
+    /* 1. 44-byte truncated WAV (header declares 32000 B data, file_size == 44 B on disk) */
+    assert(!wav_build_header(recording, 16000u, 1u, 16u, 32000u));
+    file_size = 44u;
+    consumed = submitted = head = count = 0u;
+    ended = 0;
+    ui_model_t m1 = {0};
+    m1.cfg.spk_vol = 18u;
+    m1.play_state = 2u; /* stale EOF state must not leak */
+    snprintf(m1.play_file.filename, sizeof(m1.play_file.filename), "%s", "stale.wav");
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m1) == 0);
+    assert(m1.play_file.filename[0] == '\0');
+    assert(m1.play_state == 0u);
+    assert(submitted == 0u && consumed == 0u);
+
+    /* 2. Immediate first-block payload read error (resume_sec == 0 and sought resume_sec == 1 on 2s WAV) */
+    assert(!wav_build_header(recording, 16000u, 1u, 16u, 32000u * 2u));
+    file_size = 44u + 32000u * 2u;
+    fail_payload_reads = 1;
+    last_failed_read_offset = 0u;
+    key_script = NULL;
+    stub_keys_reset();
+
+    ui_model_t m2 = {0};
+    m2.cfg.spk_vol = 18u;
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m2) == 0);
+    assert(m2.play_file.filename[0] == '\0');
+    assert(m2.play_state == 0u);
+    assert(last_failed_read_offset == 512u);
+
+    last_failed_read_offset = 0u;
+    ui_model_t m3 = {0};
+    m3.cfg.spk_vol = 18u;
+    m3.play_file.resume_sec = 1u;
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m3) == 0);
+    assert(m3.play_file.filename[0] == '\0');
+    assert(m3.play_state == 0u);
+    assert(m3.play_file.resume_sec == 0u);
+    assert(last_failed_read_offset >= 31744u);
+    assert(openfw_player_audio_started() == 0);
+    assert(openfw_player_last_user_exit() == 0);
+
+    fail_payload_reads = 0;
+    strict = 1;
+    puts("[OK] Zero-sample truncated WAV & immediate first-block read error clear filename/play_state");
+}
+
+static unsigned gating_tick_not_started;
+static unsigned gating_tick_started;
+static void gating_tick_cb(uint32_t ms)
+{
+    (void)ms;
+    if (openfw_player_audio_started()) {
+        gating_tick_started++;
+    } else {
+        gating_tick_not_started++;
+    }
+}
+
+static void test_pre_audio_exit_and_tick_gating(void)
+{
+    exfat_vol_t vol = {0};
+    strict = 0;
+    track_pcm = 0;
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    test_wav_path = NULL;
+    test_cwx_path = NULL;
+    test_cwx_data = NULL;
+    test_cwx_size = 0u;
+
+    assert(!wav_build_header(recording, 16000u, 1u, 16u, 32000u * 2u));
+    file_size = 44u + 32000u * 2u;
+    channels = 1u;
+
+    /* 1. aout_write() returns -1 on iter 1 while play_tick_cb runs -> audio_started stays 0 */
+    {
+        static const press_t p_back[] = { { KEY_BACK, 200u, 280u } };
+        fail_dac_writes = -1;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_back;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(gating_tick_not_started > 0u);
+        assert(gating_tick_started == 0u);
+        assert(m.play_file.filename[0] == '\0');
+        assert(m.play_state == 0u);
+        assert(m.play_file.resume_sec == 0u);
+        assert(openfw_player_audio_started() == 0);
+        assert(openfw_player_last_user_exit() == 1);
+    }
+
+    /* 2. aout_write() returns 0 on iter 1 with resume_sec=1 -> audio_started stays 0, resume_sec cleared */
+    {
+        static const press_t p_back[] = { { KEY_BACK, 200u, 280u } };
+        fail_dac_writes = 1;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_back;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 1u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(gating_tick_not_started > 0u);
+        assert(gating_tick_started == 0u);
+        assert(m.play_file.filename[0] == '\0');
+        assert(m.play_state == 0u);
+        assert(m.play_file.resume_sec == 0u);
+        assert(openfw_player_audio_started() == 0);
+        assert(openfw_player_last_user_exit() == 1);
+    }
+
+    /* 3. Early BACK before first audio decode (queued during lookup_delay) -> user_exit == 1, 0 frames decoded */
+    {
+        static const press_t p_early_back[] = { { KEY_BACK, 5u, 65u } };
+        fail_dac_writes = 0;
+        lookup_delay = 50u;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_early_back;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        lookup_delay = 0u;
+        assert(consumed == 0u && submitted == 0u);
+        assert(gating_tick_started == 0u);
+        assert(m.play_file.filename[0] == '\0');
+        assert(m.play_state == 0u);
+        assert(m.play_file.resume_sec == 0u);
+        assert(openfw_player_audio_started() == 0);
+        assert(openfw_player_last_user_exit() == 1);
+    }
+
+    /* 4. Normal playback -> play_tick_cb sees audio_started == 1 and user_exit == 1 on later BACK */
+    {
+        static const press_t p_late_back[] = { { KEY_BACK, 200u, 280u } };
+        fail_dac_writes = 0;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_late_back;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(gating_tick_started > 0u);
+        assert(strcmp(m.play_file.filename, "test.wav") == 0);
+        assert(openfw_player_audio_started() == 1);
+        assert(openfw_player_last_user_exit() == 1);
+    }
+
+    /* 5. Pause on iter 1 + first-grain scrub SD read failure -> read_error exits cleanly without EOF/started */
+    {
+        static const press_t p_scrub_err[] = {
+            { KEY_ENTER, 5u, 45u },
+            { KEY_RIGHT, 100u, 220u },
+        };
+        fail_dac_writes = 0;
+        fail_payload_reads = 1;
+        lookup_delay = 50u;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_scrub_err;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        fail_payload_reads = 0;
+        lookup_delay = 0u;
+        assert(gating_tick_started == 0u);
+        assert(m.play_file.filename[0] == '\0');
+        assert(m.play_state == 0u);
+        assert(m.play_file.resume_sec == 0u);
+        assert(openfw_player_audio_started() == 0);
+        assert(openfw_player_last_user_exit() == 0);
+    }
+
+    /* 6. Overstated IMA-ADPCM fact chunk (10s claimed, 2.56s data) + resume_sec=5 -> clamped, never false EOF */
+    {
+        uint16_t ba = 2048u, spb = 4089u;
+        uint32_t nblk = 10u, data_bytes = nblk * ba;
+        memset(recording, 0, 60u + data_bytes);
+        memcpy(&recording[0], "RIFF", 4u);
+        put_le32_t(&recording[4], 52u + data_bytes);
+        memcpy(&recording[8], "WAVEfmt ", 8u);
+        put_le32_t(&recording[16], 20u);
+        put_le16_t(&recording[20], WAV_FMT_IMA_ADPCM);
+        put_le16_t(&recording[22], 1u);
+        put_le32_t(&recording[24], 16000u);
+        put_le32_t(&recording[28], 16000u * ba / spb);
+        put_le16_t(&recording[32], ba);
+        put_le16_t(&recording[34], 4u);
+        put_le16_t(&recording[36], 2u);
+        put_le16_t(&recording[38], spb);
+        memcpy(&recording[40], "fact", 4u);
+        put_le32_t(&recording[44], 4u);
+        put_le32_t(&recording[48], 160000u); /* overstated 10s */
+        memcpy(&recording[52], "data", 4u);
+        put_le32_t(&recording[56], data_bytes);
+        file_size = 60u + data_bytes;
+        channels = 1u;
+
+        static const press_t p_back[] = { { KEY_BACK, 200u, 280u } };
+        fail_dac_writes = -1;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_back;
+        dial_npress = 1u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 5u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(gating_tick_started == 0u);
+        assert(m.play_file.filename[0] == '\0');
+        assert(m.play_state == 0u);
+        assert(m.play_file.resume_sec == 0u);
+        assert(openfw_player_audio_started() == 0);
+    }
+
+    /* 7. Pause on iter 1 + scrub_queue() submits >=1 grain before scrub.read_error -> audio_started == 1 & filename kept */
+    {
+        assert(!wav_build_header(recording, 16000u, 1u, 16u, 32000u * 4u));
+        file_size = 44u + 32000u * 4u;
+        channels = 1u;
+        static const press_t p_scrub_partial_err[] = {
+            { KEY_ENTER, 5u, 45u },
+            { KEY_RIGHT, 100u, 220u },
+        };
+        fail_dac_writes = 0;
+        fail_payload_reads = 0;
+        fail_payload_reads_after = 1u;
+        payload_reads_ok = 0u;
+        lookup_delay = 50u;
+        gating_tick_not_started = gating_tick_started = 0u;
+        dial_presses = p_scrub_partial_err;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_tick_cb = gating_tick_cb;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        fail_payload_reads_after = 0u;
+        payload_reads_ok = 0u;
+        lookup_delay = 0u;
+        assert(submitted > 0u);
+        assert(strcmp(m.play_file.filename, "test.wav") == 0);
+        assert(m.play_state == 0u);
+        assert(openfw_player_audio_started() == 1);
+        assert(openfw_player_last_user_exit() == 0);
+    }
+
+    fail_dac_writes = 0;
+    fail_payload_reads_after = 0u;
+    payload_reads_ok = 0u;
+    lookup_delay = 0u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] Pre-audio BACK vs read-error distinction & 0-frame play_tick_cb gating");
+}
+
+static int hp_unplug_at_200(unsigned ms)
+{
+    return (ms < 200u) ? 1 : 0;
+}
+
+static void test_unplug_disarms_release_edge_keys(void)
+{
+    exfat_vol_t vol = {0};
+    strict = 0;
+    track_pcm = 0;
+    synth_frames = 16000u * 20u;
+    file_size = 44u + synth_frames * 4u;
+    assert(!wav_build_header(recording, 16000u, 2u, 16u, synth_frames * 4u));
+    channels = 2u;
+    time_limit_ms = 6000u;
+
+    /* 1. track_first=1: holding KEY_RIGHT (<350 ms) across headphone unplug must NOT emit TRACK_NEXT on release */
+    {
+        static const press_t p_unplug_right[] = {
+            { KEY_RIGHT, 180u, 320u },
+            { KEY_BACK,  600u, 680u },
+        };
+        ui_model_t m = {0};
+        m.cfg.hp_vol = 18u;
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_next = 1u;
+        dial_presses = p_unplug_right;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        hp_detect_script = hp_unplug_at_200;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(last_play_state == 1u);
+        assert(now_ms >= 600u);
+    }
+
+    /* 2. track_first=1: holding KEY_LEFT (<350 ms) across unplug must NOT emit TRACK_PREV or restart/unpause */
+    {
+        static const press_t p_unplug_left[] = {
+            { KEY_LEFT, 180u, 320u },
+            { KEY_BACK, 600u, 680u },
+        };
+        ui_model_t m = {0};
+        m.cfg.hp_vol = 18u;
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_prev = 1u;
+        m.play_file.resume_sec = 5u;
+        dial_presses = p_unplug_left;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        hp_detect_script = hp_unplug_at_200;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(last_play_state == 1u);
+        assert(last_pos_ms >= 4000u);
+        assert(now_ms >= 600u);
+    }
+
+    /* 3. has_cwx=1: holding KEY_ENTER (<500 ms) across headphone unplug must NOT unpause on release */
+    {
+        uint8_t cwx_buf[256];
+        memset(cwx_buf, 0, sizeof(cwx_buf));
+        uint32_t spk_off   = CWX_HEADER_SIZE;
+        uint32_t seek_off  = spk_off + CWX_SPEAKER_SIZE;
+        uint32_t words_off = seek_off + CWX_SEEK_SIZE;
+        uint32_t wp        = words_off;
+        put_le32_t(&cwx_buf[wp + 0u], 100u);
+        put_le32_t(&cwx_buf[wp + 4u], 400u);
+        cwx_buf[wp + 8u]  = 0u;
+        cwx_buf[wp + 9u]  = CWX_FLAG_TURN_START;
+        cwx_buf[wp + 10u] = 5u;
+        memcpy(&cwx_buf[wp + 11u], "Hello", 5u);
+        wp += 16u;
+        memcpy(&cwx_buf[0], "CWX1", 4u);
+        put_le16_t(&cwx_buf[4], 1u);
+        put_le16_t(&cwx_buf[6], 1u);
+        put_le32_t(&cwx_buf[8], 20000u);
+        put_le32_t(&cwx_buf[12], 1u);
+        put_le32_t(&cwx_buf[16], spk_off);
+        put_le32_t(&cwx_buf[20], seek_off);
+        put_le32_t(&cwx_buf[24], 1u);
+        put_le32_t(&cwx_buf[28], words_off);
+        memcpy(&cwx_buf[32], "CWX Unplug", 10u);
+        put_le16_t(&cwx_buf[spk_off + 0u], 0x07FFu);
+        memcpy(&cwx_buf[spk_off + 4u], "A", 1u);
+        put_le32_t(&cwx_buf[seek_off + 0u], 0u);
+        put_le32_t(&cwx_buf[seek_off + 4u], 0u);
+
+        test_cwx_data = cwx_buf;
+        test_cwx_size = wp;
+
+        static const press_t p_unplug_enter[] = {
+            { KEY_ENTER, 180u, 320u },
+            { KEY_BACK,  600u, 680u },
+        };
+        ui_model_t m = {0};
+        m.cfg.hp_vol = 18u;
+        m.cfg.spk_vol = 18u;
+        dial_presses = p_unplug_enter;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        hp_detect_script = hp_unplug_at_200;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(m.play_has_transcript == 1);
+        assert(last_play_state == 1u);
+        assert(now_ms >= 600u);
+
+        test_cwx_data = NULL;
+        test_cwx_size = 0u;
+    }
+
+    /* 4. Fresh tap AFTER pre-unplug key is released still works normally */
+    {
+        static const press_t p_unplug_then_tap[] = {
+            { KEY_RIGHT, 180u, 320u }, /* ignored across unplug */
+            { KEY_RIGHT, 450u, 530u }, /* fresh tap after release -> TRACK_NEXT */
+        };
+        ui_model_t m = {0};
+        m.cfg.hp_vol = 18u;
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_next = 1u;
+        dial_presses = p_unplug_then_tap;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        hp_detect_script = hp_unplug_at_200;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 1);
+        assert(now_ms >= 450u);
+    }
+
+    hp_detect_script = NULL;
+    synth_frames = 0u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] Headphone unplug disarms held release-edge keys (track_first RIGHT/LEFT, CWX ENTER)");
+}
+
+static void test_m6_phase3_player_regressions(void)
+{
+    exfat_vol_t vol = {0};
+    strict = 0;
+    track_pcm = 0;
+    synth_frames = 0u;
+    test_wav_path = NULL;
+    test_cwx_path = NULL;
+    test_cwx_data = NULL;
+    test_cwx_size = 0u;
+    hp_detect_script = NULL;
+
+    /* 1. F-01 / R4-1: NULL vol or empty wav_name resets stale play_state / filename / resume_sec */
+    {
+        ui_model_t m = {0};
+        m.play_state = 2u;
+        m.play_file.resume_sec = 42u;
+        snprintf(m.play_file.filename, sizeof(m.play_file.filename), "%s", "prev.wav");
+        assert(openfw_play_file_ui(NULL, "/record", "test.wav", &m) == 0);
+        assert(m.play_state == 0u && m.play_file.filename[0] == '\0' && m.play_file.resume_sec == 0u);
+
+        m.play_state = 2u;
+        m.play_file.resume_sec = 99u;
+        snprintf(m.play_file.filename, sizeof(m.play_file.filename), "%s", "prev.wav");
+        assert(openfw_play_file_ui(&vol, "/record", "", &m) == 0);
+        assert(m.play_state == 0u && m.play_file.filename[0] == '\0' && m.play_file.resume_sec == 0u);
+    }
+
+    /* 2. R4-2: ADPCM decode_blocks() == 0 during scrub sets s->read_error instead of EOF/AUTO_NEXT */
+    {
+        /* 2ch stereo IMA-ADPCM, block_align=256 (249 frames/block), 16 blocks = 3984 frames,
+         * plus a 9-byte malformed trailing block ((9-8)&7 != 0) at chunk boundary frame 3984. */
+        uint32_t data_bytes = 16u * 256u + 9u;
+        assert(44u + data_bytes <= sizeof(recording));
+        memset(recording, 0, 44u + data_bytes);
+        memcpy(recording + 0u,  "RIFF", 4u);
+        put_le32_t(recording + 4u, 36u + data_bytes);
+        memcpy(recording + 8u,  "WAVE", 4u);
+        memcpy(recording + 12u, "fmt ", 4u);
+        put_le32_t(recording + 16u, 20u);
+        put_le16_t(recording + 20u, WAV_FMT_IMA_ADPCM);
+        put_le16_t(recording + 22u, 2u);
+        put_le32_t(recording + 24u, 16000u);
+        put_le32_t(recording + 28u, 16000u * 256u / 249u);
+        put_le16_t(recording + 32u, 256u);
+        put_le16_t(recording + 34u, 4u);
+        put_le16_t(recording + 36u, 2u);
+        put_le16_t(recording + 38u, 249u);
+        memcpy(recording + 40u, "data", 4u);
+        put_le32_t(recording + 44u, data_bytes);
+        /* Adjust test header size vs fact-less WAV_FMT_IMA_ADPCM (48 B header) */
+        memcpy(recording + 40u, "data", 4u);
+        put_le32_t(recording + 44u, data_bytes);
+        file_size = 48u + data_bytes;
+        /* Actually put "data" at offset 40? Wait: fmt chunk csize=20 ends at 12+8+20 = 40!
+         * So "data" header IS at 40..47, payload starts at 48. Correct! */
+        static const press_t p_scrub_corrupt[] = {
+            { KEY_RIGHT, 60u, 800u },
+            { KEY_BACK,  1200u, 1280u },
+        };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_autoplay = 1u;
+        m.play_has_next = 1u;
+        channels = 2u;
+        time_limit_ms = 6000u;
+        dial_presses = p_scrub_corrupt;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        int rc = openfw_play_file_ui(&vol, "/record", "test.wav", &m);
+        assert(rc == 0 && rc != PLAYER_RC_AUTO_NEXT);
+        assert(last_play_state != 2u);
+    }
+
+    /* 3. R4-3 & R4-4 & R4-18: WAV duration beats CWX duration, TRACK_PREV >=3s resets play_pos_sec,
+     *    and toast wrapping across UINT32_MAX -> 0 still expires */
+    {
+        synth_frames = 16000u * 10u; /* 10 s WAV */
+        file_size = 44u + synth_frames * 4u;
+        assert(!wav_build_header(recording, 16000u, 2u, 16u, synth_frames * 4u));
+        channels = 2u;
+        uint8_t cwx_buf[256];
+        memset(cwx_buf, 0, sizeof(cwx_buf));
+        uint32_t spk_off   = CWX_HEADER_SIZE;
+        uint32_t seek_off  = spk_off + CWX_SPEAKER_SIZE;
+        uint32_t words_off = seek_off + CWX_SEEK_SIZE;
+        uint32_t wp        = words_off;
+        put_le32_t(&cwx_buf[wp + 0u], 100u);
+        put_le32_t(&cwx_buf[wp + 4u], 400u);
+        cwx_buf[wp + 8u]  = 0u;
+        cwx_buf[wp + 9u]  = CWX_FLAG_TURN_START;
+        cwx_buf[wp + 10u] = 2u;
+        memcpy(&cwx_buf[wp + 11u], "Hi", 2u);
+        wp += 13u;
+        memcpy(&cwx_buf[0], "CWX1", 4u);
+        put_le16_t(&cwx_buf[4], 1u);
+        put_le16_t(&cwx_buf[6], 1u);
+        put_le32_t(&cwx_buf[8], 99000u); /* CWX claims 99 s, WAV is 10 s */
+        put_le32_t(&cwx_buf[12], 1u);
+        put_le32_t(&cwx_buf[16], spk_off);
+        put_le32_t(&cwx_buf[20], seek_off);
+        put_le32_t(&cwx_buf[24], 1u);
+        put_le32_t(&cwx_buf[28], words_off);
+        memcpy(&cwx_buf[32], "DurTest", 7u);
+        put_le16_t(&cwx_buf[spk_off + 0u], 0x07FFu);
+        memcpy(&cwx_buf[spk_off + 4u], "A", 1u);
+        put_le32_t(&cwx_buf[seek_off + 0u], 0u);
+        put_le32_t(&cwx_buf[seek_off + 4u], 0u);
+        test_cwx_data = cwx_buf;
+        test_cwx_size = wp;
+
+        static const press_t p_dur_toast[] = {
+            { KEY_LEFT, 100u, 180u }, /* hit start-of-list toast at ~180 ms */
+            { KEY_BACK, 2000u, 2080u },
+        };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        m.play_has_prev = 0u;
+        dial_presses = p_dur_toast;
+        dial_npress = 2u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(m.play_file.duration_sec == 10u);
+        assert(m.toast_msg[0] == '\0');
+        test_cwx_data = NULL;
+        test_cwx_size = 0u;
+    }
+
+    /* 4. R4-9: track_first == 1, hold RIGHT >= 400 ms (scrubbing), press OK directly -> 1x playing, NOT paused */
+    {
+        synth_frames = 16000u * 30u;
+        file_size = 44u + synth_frames * 4u;
+        assert(!wav_build_header(recording, 16000u, 2u, 16u, synth_frames * 4u));
+        channels = 2u;
+        static const press_t p_scrub_ok[] = {
+            { KEY_RIGHT, 80u, 520u },  /* holds >=350 ms -> scrubs at +2x */
+            { KEY_ENTER, 540u, 620u }, /* direct OK press within 120 ms of release -> snap to 1x playing */
+            { KEY_BACK,  850u, 930u },
+        };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.player_track_first = 1u;
+        dial_presses = p_scrub_ok;
+        dial_npress = 3u;
+        reset_run(dial_script);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(last_play_state == 0u);
+        assert(last_scrub_speed == 0);
+    }
+
+    /* 5. R4-14: player_keys_set_mode resets stale hold state on mode transition */
+    {
+        player_keys_t k;
+        player_keys_init(&k, KEY_NONE, 0u);
+        assert(player_keys_edge(&k, KEY_RIGHT, 100u) == PLAYER_ACT_SEEK_FWD);
+        player_keys_set_mode(&k, 1u, 1u);
+        assert(k.ignore == 1u && k.hold_fired == 0u);
+    }
+
+    hp_detect_script = NULL;
+    synth_frames = 0u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] M6 Phase 3 player regressions (F-01/R4-2/R4-3/R4-9/R4-14/R4-18)");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_key_gestures();
+    test_track_first_and_cwx_key_gestures();
     for (channels = 1; channels <= 2; channels++) {
         uint32_t bytes = FRAMES * channels * 2;
         file_size = 44 + bytes;
@@ -1302,5 +2461,11 @@ int main(void)
     test_speed_dial();   /* replaces the fixture with a synthetic 2-minute file */
     test_dial_clicks();
     test_dial_autoplay();
+    test_m4_player_loop_behaviors();
+    test_m4_long_path_playback();
+    test_zero_sample_and_first_block_error();
+    test_pre_audio_exit_and_tick_gating();
+    test_unplug_disarms_release_edge_keys();
+    test_m6_phase3_player_regressions();
     return 0;
 }

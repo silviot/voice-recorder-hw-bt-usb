@@ -160,18 +160,35 @@ uint32_t audio_dac_queued_frames(void)
     for (unsigned i = 0; i < dac_count; i++) q += dac_slots[(dac_head + i) % AUDIO_DAC_QUEUE_SLOTS];
     return q;
 }
-void audio_dac_set_mute(int m) { (void)m; }
+static int seen_dac_muted = 0;
+void audio_dac_set_mute(int m) { seen_dac_muted = m; }
 void audio_dac_set_volume(uint8_t v, uint16_t d) { (void)d; dac_level = v; }
 void audio_dac_stop(void) { dac_running = 0; dac_count = 0; }
 void audio_pa_set(int on) { (void)on; }
 
-/* ---- headphones session: always ready, no keys or events ---- */
+/* ---- headphones session: configurable keys, events & mute tracking ---- */
 void bt_hp_poll(void) { }
 int bt_hp_stop(void) { return 0; }
 int bt_hp_active(void) { return 1; }
 int bt_hp_stream_ready(void) { return bt_ready; }
-int bt_hp_take_key(void) { return BT_HP_KEY_NONE; }
-uint32_t bt_hp_take_player_events(void) { return 0u; }
+static int pending_bt_key = BT_HP_KEY_NONE;
+static uint32_t pending_bt_pev = 0u;
+typedef struct { key_event_t q[8]; unsigned head, tail; } bt_dev_q_t;
+static bt_dev_q_t dev_q;
+static key_id_t dev_stable = KEY_NONE;
+static int exit_on_eof = 1;
+static void (*bt_tick_hook)(const ui_model_t *m) = NULL;
+static void bt_push_dev_key(key_id_t k, uint8_t pressed)
+{
+    dev_stable = pressed ? k : KEY_NONE;
+    if (dev_q.head - dev_q.tail < 8u) {
+        dev_q.q[dev_q.head & 7u] = (key_event_t){ now_ms, k, pressed };
+        dev_q.head++;
+    }
+}
+static void bt_reset_dev_keys(void) { memset(&dev_q, 0, sizeof(dev_q)); dev_stable = KEY_NONE; }
+int bt_hp_take_key(void) { int k = pending_bt_key; pending_bt_key = BT_HP_KEY_NONE; return k; }
+uint32_t bt_hp_take_player_events(void) { uint32_t e = pending_bt_pev; pending_bt_pev = 0u; return e; }
 void bt_hp_player_begin(void) { }
 static uint8_t bt_vol31 = 18u;
 static int abs_vol;
@@ -180,10 +197,16 @@ void bt_hp_set_vol31(uint8_t v) { bt_vol31 = v; }
 int bt_hp_abs_vol(void) { return abs_vol; }
 int bt_lowbatt_poll(uint32_t now) { (void)now; return 0; }
 static char s_tr[UI_BT_STR_COUNT][8];
-const char *ui_tr_bt(ui_bt_str_id_t id)   /* "BT<id>": the toasts below are checked by id */
+const char *ui_tr_bt_lang(uint8_t lang, ui_bt_str_id_t id)   /* "BT<id>": the toasts below are checked by id */
 {
+    (void)lang;
+    if ((unsigned)id >= UI_BT_STR_COUNT) return "";
     snprintf(s_tr[id], sizeof(s_tr[id]), "BT%u", (unsigned)id);
     return s_tr[id];
+}
+const char *ui_tr_bt(ui_bt_str_id_t id)
+{
+    return ui_tr_bt_lang(UI_LANG_EN, id);
 }
 static int toast_spk_only;   /* a render showed the "speaker only" toast */
 
@@ -217,6 +240,7 @@ void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
     seen_route = aout_route();
     seen_gain = sink.gain_q15;
     if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_SPK_ONLY)) == 0) toast_spk_only = 1;
+    if (bt_tick_hook) bt_tick_hook(m);
     advance(2);
     if (stall_on && now_ms - last_stall_ms >= 1000u) {
         last_stall_ms = now_ms;
@@ -230,15 +254,24 @@ void openfw_mmio_wfi(void) { advance(1); }
 uint32_t millis(void) { return now_ms; }
 void wdt_feed(void) { }
 void mdelay(uint32_t ms) { advance(ms); }
-int keys_read_rec_switch(void) { return ended; }
+int keys_read_rec_switch(void) { return exit_on_eof ? ended : 0; }
 int keys_read_hp_detect(void) { return 0; }
 uint16_t keys_read_adc(void) { return 0; }
 key_id_t keys_decode(uint16_t raw) { (void)raw; return KEY_NONE; }
-int keys_event_pending(void) { return 0; }
-int keys_peek_event(key_event_t *out) { (void)out; return 0; }
-int keys_pop_event(key_event_t *out) { (void)out; return 0; }
-key_id_t keys_flush_events(void) { return KEY_NONE; }
-key_id_t keys_state(uint32_t *since_ms) { if (since_ms) *since_ms = 0; return KEY_NONE; }
+int keys_event_pending(void) { return dev_q.head != dev_q.tail; }
+int keys_peek_event(key_event_t *out) {
+    if (dev_q.head == dev_q.tail) return 0;
+    if (out) *out = dev_q.q[dev_q.tail & 7u];
+    return 1;
+}
+int keys_pop_event(key_event_t *out) {
+    if (!keys_peek_event(out)) return 0;
+    dev_q.tail++;
+    return 1;
+}
+key_id_t keys_flush_events(void) { dev_q.tail = dev_q.head; return dev_stable; }
+key_id_t keys_state(uint32_t *since_ms) { if (since_ms) *since_ms = 0; return dev_stable; }
+int keys_take_resync(key_id_t *out_held) { if (out_held) *out_held = dev_stable; return 0; }
 void lcd_set_rotation(int rotation) { (void)rotation; }
 void pmu_poll_charge_manage(void) { }
 pmu_chg_state_t pmu_get_charge_state(void) { return PMU_CHG_DISCHARGING; }
@@ -288,6 +321,71 @@ static void play(aout_mode_t mode, unsigned ch, int stall)
     }
     advance(50);   /* the encoder takes the last chunk */
     aout_set_src_channels(2u);
+}
+
+static int eof_guard_stage = 0;
+static void eof_restart_guard_hook(const ui_model_t *m)
+{
+    if (eof_guard_stage == 0 && m->play_state == 2u) {
+        bt_ready = 0;
+        pending_bt_pev = BT_HP_PEV_LINK_LOST;
+        bt_push_dev_key(KEY_ENTER, 1u);
+        bt_push_dev_key(KEY_ENTER, 0u);
+        eof_guard_stage = 1;
+    } else if (eof_guard_stage == 1) {
+        /* KEY_ENTER press just popped; wait one more pass for release */
+        eof_guard_stage = 2;
+    } else if (eof_guard_stage == 2) {
+        assert(m->play_state == 2u);
+        assert(strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_NOT_CONNECTED)) == 0);
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        eof_guard_stage = 3;
+    }
+}
+
+static int susp_prev_stage = 0;
+static void bt_suspend_prev_hook(const ui_model_t *m)
+{
+    if (susp_prev_stage == 0 && m->play_pos_sec >= 3u && m->play_state == 0u) {
+        pending_bt_pev = BT_HP_PEV_REMOTE_SUSPEND;
+        pending_bt_key = BT_HP_KEY_PREV;
+        susp_prev_stage = 1;
+    } else if (susp_prev_stage == 1) {
+        assert(m->play_state == 1u);
+        assert(m->play_pos_sec >= 2u);
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        susp_prev_stage = 2;
+    }
+}
+
+static int bt_rel_stage = 0;
+static int bt_rel_mode = 0; /* 0: bt_ready=0 disconnect (player.c:1304), 1: REMOTE_SUSPEND (player.c:1329) */
+static void bt_held_release_hook(const ui_model_t *m)
+{
+    if (bt_rel_stage == 0 && m->play_state == 0u) {
+        bt_push_dev_key(KEY_RIGHT, 1u);
+        bt_rel_stage = 1;
+    } else if (bt_rel_stage == 1) {
+        if (bt_rel_mode == 0) {
+            bt_ready = 0;
+            aout_bt_attach(NULL, NULL, NULL, 0);
+            pending_bt_pev = BT_HP_PEV_LINK_LOST;
+        } else {
+            pending_bt_pev = BT_HP_PEV_REMOTE_SUSPEND;
+        }
+        bt_rel_stage = 2;
+    } else if (bt_rel_stage == 2) {
+        assert(m->play_state == 1u);
+        bt_push_dev_key(KEY_RIGHT, 0u);
+        bt_rel_stage = 3;
+    } else if (bt_rel_stage == 3) {
+        assert(m->play_state == 1u);
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        bt_rel_stage = 4;
+    }
 }
 
 int main(void)
@@ -389,5 +487,118 @@ int main(void)
         assert(strcmp(m.toast_msg, ui_tr_bt(UI_BT_STR_HP_NOT_CONNECTED)) == 0);
     }
     puts("[OK] Headphones, no headset: no playback, \"headset not connected\" toast left for the list screen");
+
+    /* Reach EOF -> BT disconnects -> Play pressed: readiness guard must keep play_state == 2 (EOF) with toast */
+    {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        now_ms = 0;
+        time_limit_ms = 60000;
+        ended = 0;
+        stall_on = 0;
+        exit_on_eof = 0;
+        eof_guard_stage = 0;
+        bt_tick_hook = eof_restart_guard_hook;
+        bt_reset_dev_keys();
+        pending_bt_key = BT_HP_KEY_NONE;
+        pending_bt_pev = 0u;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        bt_ready = 1;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(eof_guard_stage == 3);
+        assert(src_consumed == FRAMES);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        bt_ready = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Headphones EOF -> disconnect -> Play blocked by readiness guard");
+
+    /* Active playback >= 3 s -> BT remote suspend + TRACK_PREV in same loop pass stays paused (no unmuted restart) */
+    {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        uint32_t frames4 = 4u * RATE;
+        uint32_t bytes4 = frames4 * 2u;
+        channels = 1;
+        file_size = 44u + bytes4;
+        assert(!wav_build_header(recording, RATE, 1, 16, bytes4));
+        for (unsigned i = 0; i < frames4; i++) {
+            uint16_t s = (uint16_t)sample(i, 0);
+            recording[44u + i * 2u] = (uint8_t)s;
+            recording[44u + i * 2u + 1u] = (uint8_t)(s >> 8);
+        }
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.player_track_first = 1u;
+        m.play_has_prev = 1u;
+        now_ms = 0;
+        time_limit_ms = 60000;
+        ended = 0;
+        stall_on = 0;
+        exit_on_eof = 0;
+        susp_prev_stage = 0;
+        bt_tick_hook = bt_suspend_prev_hook;
+        bt_reset_dev_keys();
+        pending_bt_key = BT_HP_KEY_NONE;
+        pending_bt_pev = 0u;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        bt_ready = 1;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(susp_prev_stage == 2);
+        assert(m.play_state == 1u);
+        assert(m.play_pos_sec >= 2u);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Headphones >= 3 s -> BT suspend + TRACK_PREV in same pass stays paused");
+
+    /* Held KEY_RIGHT (track_first=1) across BT disconnect (mode 0) and BT remote suspend (mode 1) must NOT emit TRACK_NEXT on release */
+    for (int mode = 0; mode <= 1; mode++) {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.player_track_first = 1u;
+        m.play_has_next = 1u;
+        now_ms = 0;
+        time_limit_ms = 60000;
+        ended = 0;
+        stall_on = 0;
+        exit_on_eof = 0;
+        bt_rel_stage = 0;
+        bt_rel_mode = mode;
+        bt_tick_hook = bt_held_release_hook;
+        bt_reset_dev_keys();
+        pending_bt_key = BT_HP_KEY_NONE;
+        pending_bt_pev = 0u;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        bt_ready = 1;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(bt_rel_stage == 4);
+        assert(m.play_state == 1u);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        bt_ready = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Headphones BT disconnect / remote suspend disarms held release-edge KEY_RIGHT (track_first=1)");
     return 0;
 }
