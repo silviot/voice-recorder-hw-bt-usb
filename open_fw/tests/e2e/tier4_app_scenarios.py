@@ -779,12 +779,15 @@ def t4_13(w: Path) -> Tuple[bool, str]:
     img = w / "t4_13.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
-    events = (
+    open_headphones = (
         ["snap:queued@2800"]
         + _press_seq("RIGHT", 3000) + _press_seq("RIGHT", 3200)  # Files -> Setup -> Sync
         + _press_seq("ENTER", 3400) + _press_seq("RIGHT", 3700) + _press_seq("ENTER", 3900)
         + ["snap:menu@4250"] + _press_seq("RIGHT", 4300) + _press_seq("ENTER", 4500) + ["snap:on@4850"]
-        + _press_seq("BACK", 5000) + ["snap:waiting@12000"]
+        + _press_seq("BACK", 5000)
+    )
+    events = (
+        open_headphones + ["snap:waiting@12000"]
         + _press_seq("LEFT", 12200) + _press_seq("LEFT", 12400)  # Sync -> Setup -> Files
         + _press_seq("ENTER", 12600) + _press_seq("ENTER", 12900) + ["snap:playing@13200"]
         + _press_seq("BACK", 13400) + _press_seq("BACK", 13700)
@@ -796,9 +799,15 @@ def t4_13(w: Path) -> Tuple[bool, str]:
     sim = ec.run_fw_sim(img, events=events, end_ms=16300, bt=True)
     snaps = {s["tag"]: s for s in sim["snaps"]}
     owners = {tag: (s["hp_on"], s["phone_on"]) for tag, s in snaps.items()}
+    long_link = ec.run_fw_sim(
+        img, events=open_headphones + ["bt:hp_link:1@5500", "bt:hp_link:0@190000", "snap:lost@191000"],
+        end_ms=191500, bt=True,
+    )
+    lost = long_link["snaps"][-1]
+    owners["after_link_loss"] = (lost["hp_on"], lost["phone_on"])
     return snaps["playing"]["scr"] == 4 and owners == {
         "queued": (0, 1), "menu": (0, 1), "on": (1, 0), "waiting": (1, 0),
-        "playing": (1, 0), "off": (0, 0), "resumed": (0, 1),
+        "playing": (1, 0), "off": (0, 0), "resumed": (0, 1), "after_link_loss": (1, 0),
     }, str(owners)
 
 

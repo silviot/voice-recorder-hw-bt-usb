@@ -177,7 +177,7 @@ static int16_t s_hp_ring[HP_RING_BYTES / sizeof(int16_t)] HP_HI;
 static hp_cfg_t s_cfg HP_HI;
 static uint8_t s_cfg_loaded HP_HI;
 static uint8_t s_cfg_dirty HP_HI;
-static uint32_t s_cfg_dirty_t HP_HI;
+static uint32_t s_cfg_save_at HP_HI;
 static uint8_t s_state HP_HI;          /* session state, readable without g (OFF / FAULTED / DEAD) */
 static uint32_t s_last_fault HP_HI;
 static uint8_t s_restart_required HP_HI; /* A2DP deinit never confirmed: no new session this boot (STEP10 C14) */
@@ -394,16 +394,19 @@ static void cfg_load(void)
 
 static void cfg_save(void)
 {
-    s_cfg_dirty = 0u;
     if (bt_hp_plat_cfg_save((const uint8_t *)&s_cfg, sizeof(s_cfg)) != 0) {
+        s_cfg_dirty = 1u;
+        s_cfg_save_at = bt_xrec_plat_now_ms() + 2000u;
         log1("settings not saved (SD write failed)");
+    } else {
+        s_cfg_dirty = 0u;
     }
 }
 
 static void cfg_mark_dirty(void)
 {
     s_cfg_dirty = 1u;
-    s_cfg_dirty_t = bt_xrec_plat_now_ms();
+    s_cfg_save_at = bt_xrec_plat_now_ms() + (bt_hp_streaming() ? 2000u : 0u);
 }
 
 uint8_t bt_hp_out_mode(void)
@@ -2283,7 +2286,9 @@ static int shutdown_now(void)
     } else {
         set_state(BT_HP_ST_OFF);
     }
-    cfg_save();
+    if (s_cfg_dirty) {
+        cfg_save();
+    }
     log1("stopped");
     return 0;
 }
@@ -2503,7 +2508,7 @@ static void ready_poll(uint32_t now)
         g->start_demand = 0u;
     }
     /* persist BT volume changes once audio is idle or after a short debounce window */
-    if (s_cfg_dirty && (g->link != BT_HP_LINK_STARTED || time_reached(now, s_cfg_dirty_t + 2000u))) {
+    if (s_cfg_dirty && time_reached(now, s_cfg_save_at)) {
         cfg_save();
     }
     /* idle suspend (design §6.5): STARTED, no real audio taken from the ring for BT_HP_IDLE_SUSPEND_MS */

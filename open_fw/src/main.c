@@ -3379,14 +3379,15 @@ static void hp_build(const bt_hp_ui_t *u)
     } else if (active) {
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_NOT_CONNECTED), "", 0);
     }
-    if (u->state == BT_HP_ST_READY) {
+    int can_pick = u->state == BT_HP_ST_READY && u->link == BT_HP_LINK_NONE;
+    if (can_pick || (u->state == BT_HP_ST_READY && u->link == BT_HP_LINK_OPEN)) {
         val[0] = '\0';
         if (u->scanning) {
             p = 0;
             hp_u32_text(val, &p, (int)sizeof(val), u->scan_s_left);
             append_str(val, &p, (int)sizeof(val), " s");
         }
-        HP_ROW(HPR_SEARCH, 0, ui_tr_bt_lang(lang, u->scanning ? UI_BT_STR_SEARCHING : UI_BT_STR_SEARCH), val, 1);
+        HP_ROW(HPR_SEARCH, u->scanning, ui_tr_bt_lang(lang, u->scanning ? UI_BT_STR_SEARCHING : UI_BT_STR_SEARCH), val, 1);
     }
     if (u->has_last && u->state == BT_HP_ST_READY) {   /* the bond is removed by the running stack (STEP10 C8) */
         p = 0;
@@ -3401,7 +3402,7 @@ static void hp_build(const bt_hp_ui_t *u)
         }
         HP_ROW(HPR_FORGET, 0, lbl, "", 0);
     }
-    for (uint32_t i = 0u; i < u->n_found; i++) {
+    for (uint32_t i = 0u; can_pick && i < u->n_found; i++) {
         const bt_hp_found_t *f = &u->found[i];
         if (f->named) {
             copy_cstr(lbl, (int)sizeof(lbl), f->name);
@@ -3499,7 +3500,11 @@ static void hp_act(uint8_t kind, uint8_t arg)
         (void)bt_hp_disconnect();
         break;
     case HPR_SEARCH:
-        (void)bt_hp_scan(BT_HP_SCAN_SECS_DEF);
+        if (arg) {
+            bt_hp_scan_cancel();
+        } else {
+            (void)bt_hp_scan(BT_HP_SCAN_SECS_DEF);
+        }
         break;
     case HPR_FORGET:
         (void)bt_hp_forget();
@@ -6750,7 +6755,9 @@ int openfw_main(void)
         if (bt_hp_active() && bt_lowbatt_service(now_ms)) {
             dirty = 1;                   /* headphones mode in the background stopped at low battery: show the toast */
         }
-        if (bt_hp_active() && !bt_hp_streaming() && g_hp_idle_since_ms != 0u &&
+        if (bt_hp_stream_ready()) {
+            g_hp_idle_since_ms = now_ms ? now_ms : 1u;
+        } else if (bt_hp_active() && g_hp_idle_since_ms != 0u &&
             (uint32_t)(now_ms - g_hp_idle_since_ms) >= 180000u) {
             bt_hp_ui_t hu;
             bt_hp_get_ui(&hu);

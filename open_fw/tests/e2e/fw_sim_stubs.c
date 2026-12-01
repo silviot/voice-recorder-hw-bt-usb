@@ -42,6 +42,7 @@ extern const lv_font_t ui_font_sm;
 extern const lv_font_t ui_font_md;
 
 static exfat_vol_t *s_bt_sim_vol = NULL;
+static int sim_hp_connected;
 
 static uint16_t sim_col565(lv_color_t c)
 {
@@ -911,7 +912,9 @@ static void dispatch_events_at(uint32_t elapsed_ms)
             break;
         }
         case SIM_EV_BT_STATE: {
-            if (strcmp(ev->str, "off") == 0) {
+            if (strcmp(ev->str, "hp_link") == 0) {
+                sim_hp_connected = ev->arg != 0;
+            } else if (strcmp(ev->str, "off") == 0) {
                 g_fw_sim.bt_sim_active = 0u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;
                 g_fw_sim.bt_sim_xfer_active = 0u;
@@ -1667,7 +1670,7 @@ int bt_hp_start(exfat_vol_t *vol, int sd_mounted)
     return 0;
 }
 void bt_hp_poll(void) { }
-int  bt_hp_stop(void) { sim_hp_active = 0; return 0; }
+int  bt_hp_stop(void) { sim_hp_active = 0; sim_hp_connected = 0; return 0; }
 int  bt_hp_active(void) { return sim_hp_active; }
 int  bt_hp_scan(uint8_t secs) { (void)secs; return -1; }
 void bt_hp_scan_cancel(void) { }
@@ -1679,9 +1682,10 @@ void bt_hp_get_ui(bt_hp_ui_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->state = sim_hp_active ? BT_HP_ST_READY : BT_HP_ST_OFF;
+    out->link = bt_hp_stream_ready() ? BT_HP_LINK_OPEN : BT_HP_LINK_NONE;
 }
 void bt_hp_get_debug(bt_hp_debug_t *out) { if (out) memset(out, 0, sizeof(*out)); }
-int  bt_hp_stream_ready(void) { return 0; }
+int  bt_hp_stream_ready(void) { return sim_hp_active && sim_hp_connected; }
 void bt_hp_suspend(void) { }
 uint16_t bt_hp_acl_handle(void) { return 0xFFFFu; }
 int  bt_hp_streaming(void) { return 0; }
