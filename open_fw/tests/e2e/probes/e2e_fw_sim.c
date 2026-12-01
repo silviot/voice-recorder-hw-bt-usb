@@ -310,6 +310,7 @@ int main(int argc, char **argv)
                (unsigned)s->sync_pip_vis, s->sync_pip_x, s->sync_pip_y, s->sync_pip_w, s->sync_pip_h,
                (unsigned)s->sync_pip_col, s->sync_pip_fb_px);
         print_json_str(s->last_fn);
+        printf(",\"hp_on\":%u,\"phone_on\":%u", (unsigned)s->hp_on, (unsigned)s->phone_on);
         printf(",\"title\":"); print_json_str(s->files_title);
         printf(",\"vol_lbl\":"); print_json_str(s->vol_lbl);
         printf(",\"ptr_msg\":"); print_json_str(s->ptr_msg);

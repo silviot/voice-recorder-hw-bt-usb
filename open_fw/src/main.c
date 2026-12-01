@@ -3353,9 +3353,7 @@ static void hp_build(const bt_hp_ui_t *u)
     HP_ROW(HPR_POWER, 0, ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES), ui_tr_lang(lang, active ? UI_STR_ON : UI_STR_OFF), active ? 2 : 0);
     char lbl[32], val[16];
     int p = 0;
-    if (!active) {
-        HP_ROW(HPR_STATUS, 0, u->state == BT_HP_ST_FAULTED ? ui_tr_bt_lang(lang, UI_BT_STR_BT_FAULT) : ui_tr_lang(lang, UI_STR_OFF), "", 3);
-    } else if (u->state != BT_HP_ST_READY) {
+    if (active && u->state != BT_HP_ST_READY) {
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_STARTING), "", 1);
     } else if (u->link == BT_HP_LINK_OPEN || u->link == BT_HP_LINK_STARTED) {
         copy_cstr(lbl, (int)sizeof(lbl), u->target_name[0] ? u->target_name : ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES));
@@ -3378,7 +3376,7 @@ static void hp_build(const bt_hp_ui_t *u)
         hp_u32_text(val, &p, (int)sizeof(val), u->reconnect_s);
         append_str(val, &p, (int)sizeof(val), " s");
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_RECONNECTING), val, 3);
-    } else {
+    } else if (active) {
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_NOT_CONNECTED), "", 0);
     }
     if (u->state == BT_HP_ST_READY) {
@@ -3440,7 +3438,9 @@ static void hp_build(const bt_hp_ui_t *u)
         g_ui.list_scroll = g_ui.list_n > 3u ? (uint8_t)(g_ui.list_n - 3u) : 0u;
     }
     const char *foot = ui_tr_bt_lang(lang, UI_BT_STR_HP_FOOT);
-    if (u->msg != BT_HP_MSG_NONE && u->msg_seq != 0u) {
+    if (u->state == BT_HP_ST_FAULTED) {
+        foot = ui_tr_bt_lang(lang, UI_BT_STR_BT_FAULT);
+    } else if (u->msg != BT_HP_MSG_NONE && u->msg_seq != 0u) {
         foot = hp_msg_text(u->msg);
     }
     if (g_hp_row_kind[g_ui.list_sel] == HPR_SEARCH && u->state == BT_HP_ST_READY && !u->scanning) {
@@ -3461,9 +3461,17 @@ static int hp_start_session(void)
         bt_bg_stop("headphones");
     }
     g_bt_bg.requested = 0u;
+    if (!bt_xrec_plat_start_allowed()) {
+        ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_FAULT), UI_COL_AMBER, millis(), 2500u);
+        return -1;
+    }
     wdt_feed();
     (void)bt_rf_init_calibrated(0x53u, 32000000u);
-    return bt_hp_start(&g_exfat_vol, g_sd_mounted);
+    int rc = bt_hp_start(&g_exfat_vol, g_sd_mounted);
+    if (rc != 0) {
+        ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_HP_NOT_READY), UI_COL_AMBER, millis(), 2500u);
+    }
+    return rc;
 }
 
 static void hp_act(uint8_t kind, uint8_t arg)
@@ -3473,9 +3481,6 @@ static void hp_act(uint8_t kind, uint8_t arg)
         if (bt_hp_active()) {
             (void)bt_hp_stop();
             g_hp_idle_since_ms = 0u;
-            if (!keys_read_rec_switch()) {
-                bt_bg_rearm_if_needed();
-            }
             bt_ui_sync_refresh(0);
         } else {
             (void)hp_start_session();
@@ -3521,16 +3526,13 @@ static void run_bt_hp_screen(int bench)
 #if OPENFW_BT_BENCH
     if (bench) {
         bt_bench_hp_prepare();
-    }
-#endif
-    (void)hp_start_session();
-#if OPENFW_BT_BENCH
-    if (bench) {
+        (void)hp_start_session();
         bt_bench_hp_begin();
     }
 #endif
     bt_hp_ui_t u;
     bt_hp_get_ui(&u);
+    hp_build(&u);
     g_hp_msg_seen = u.msg_seq;
     uint32_t last_ui = 0u;
     for (;;) {
@@ -3549,7 +3551,7 @@ static void run_bt_hp_screen(int bench)
             break;
         }
         uint32_t now = millis();
-        if (!bt_hp_active()) {
+        if (g_bt_bg.active) {
             int bg_dirty = 0;
             bt_bg_poll(now, recorder_is_active(), 0, bench, &bg_dirty);
             if (bg_dirty) {
@@ -3732,7 +3734,7 @@ static void run_bt_choice(void)
                 last_ui = 0u;
             }
         }
-        {
+        if (g_bt_bg.active) {
             int bg_dirty = 0;
             bt_bg_poll(millis(), recorder_is_active(), 0, 0, &bg_dirty);
             if (bg_dirty) {
@@ -4351,18 +4353,6 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         }
         if (!g_bt_bg.requested || g_bt_bg.suppress_until_rec || !g_sd_mounted || now_ms < 2500u) {
             return;
-        }
-        if (bt_hp_active() && !bt_hp_streaming() && g_hp_idle_since_ms != 0u &&
-            bt_phone_has_bond_files() && bt_xrec_plat_start_allowed()) {
-            bt_hp_ui_t hu;
-            bt_hp_get_ui(&hu);
-            uint32_t wait_hp_ms = (hu.link == BT_HP_LINK_OPEN) ? 30000u : 5000u;
-            if (!hu.scanning && !hu.pairing &&
-                (uint32_t)(now_ms - g_hp_idle_since_ms) >= wait_hp_ms) {
-                openfw_log_puts("BT bg sync: yielding idle headphones\n");
-                (void)bt_hp_stop();
-                g_hp_idle_since_ms = 0u;
-            }
         }
         bt_bg_ensure_started(now_ms, dirty);
         if (!g_bt_bg.active) {
@@ -6950,11 +6940,6 @@ int openfw_main(void)
                     bench_block_bt = bench_home && !bt_bench_home_bg_allowed();
 #endif
                     if (!bench_block_bt && g_phone_cfg.auto_sync) {
-                        if (bt_hp_active() && bt_phone_has_bond_files()) {
-                            openfw_log_puts("BT bg sync: stopping idle headphones on rec\n");
-                            (void)bt_hp_stop();
-                            g_hp_idle_since_ms = 0u;
-                        }
                         /* Start BT/RF calibration BEFORE DMA audio capture starts so zero ring slots accumulate */
                         g_bt_bg.suppress_until_rec = 0u;
                         g_bt_bg.requested          = 1u;

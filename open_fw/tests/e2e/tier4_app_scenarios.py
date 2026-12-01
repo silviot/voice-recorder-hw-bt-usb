@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tier 4 — Real-World End-to-End Application Scenarios (12 workflows: T4-01 .. T4-12).
+Tier 4 — Real-World End-to-End Application Scenarios (13 workflows: T4-01 .. T4-13).
 
 SPDX-License-Identifier: MIT
 """
@@ -774,9 +774,38 @@ def t4_12(w: Path) -> Tuple[bool, str]:
     )
 
 
+def t4_13(w: Path) -> Tuple[bool, str]:
+    """With a bonded phone out of range, the headphones power key owns the radio."""
+    img = w / "t4_13.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    events = (
+        ["snap:queued@2800"]
+        + _press_seq("RIGHT", 3000) + _press_seq("RIGHT", 3200)  # Files -> Setup -> Sync
+        + _press_seq("ENTER", 3400) + _press_seq("RIGHT", 3700) + _press_seq("ENTER", 3900)
+        + ["snap:menu@4250"] + _press_seq("RIGHT", 4300) + _press_seq("ENTER", 4500) + ["snap:on@4850"]
+        + _press_seq("BACK", 5000) + ["snap:waiting@12000"]
+        + _press_seq("LEFT", 12200) + _press_seq("LEFT", 12400)  # Sync -> Setup -> Files
+        + _press_seq("ENTER", 12600) + _press_seq("ENTER", 12900) + ["snap:playing@13200"]
+        + _press_seq("BACK", 13400) + _press_seq("BACK", 13700)
+        + _press_seq("RIGHT", 14000) + _press_seq("RIGHT", 14200)
+        + _press_seq("ENTER", 14400) + _press_seq("ENTER", 14700)  # active headset preselected
+        + _press_seq("ENTER", 15000) + ["snap:off@15300"]
+        + _press_seq("BACK", 15500) + ["snap:resumed@16100"]
+    )
+    sim = ec.run_fw_sim(img, events=events, end_ms=16300, bt=True)
+    snaps = {s["tag"]: s for s in sim["snaps"]}
+    owners = {tag: (s["hp_on"], s["phone_on"]) for tag, s in snaps.items()}
+    return snaps["playing"]["scr"] == 4 and owners == {
+        "queued": (0, 1), "menu": (0, 1), "on": (1, 0), "waiting": (1, 0),
+        "playing": (1, 0), "off": (0, 0), "resumed": (0, 1),
+    }, str(owners)
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
+    ("T4-13", "Workflow", t4_13),
 ]

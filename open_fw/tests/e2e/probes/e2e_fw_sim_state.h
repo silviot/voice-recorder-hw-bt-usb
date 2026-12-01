@@ -136,6 +136,7 @@ typedef struct {
     int      sync_tile_y;
     int      sync_tile_w;
     int      sync_tile_h;
+    uint8_t  hp_on, phone_on;
     uint8_t  bt_bg_state;
     uint8_t  bt_xfer_up;
     uint8_t  bt_pct;

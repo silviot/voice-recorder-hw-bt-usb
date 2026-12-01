@@ -596,6 +596,8 @@ static void capture_snap(const char *tag, uint32_t now_ms)
         s->player_hide_cwx  = m->player_hide_cwx;
         s->play_is_shuffle  = m->play_is_shuffle;
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+        s->hp_on = bt_hp_active();
+        s->phone_on = g_fw_sim.bt_sim_active;
         s->bt_bg_state       = m->bt_bg_state;
         s->bt_xfer_up        = m->bt_xfer_up;
         s->bt_pct            = m->bt_pct;
@@ -1577,8 +1579,11 @@ int bt_phone_cfg_save(const bt_phone_cfg_t *cfg)
 }
 int bt_phone_has_bond_files(void) { return 1; }
 
+static int sim_hp_active;
+
 int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
 {
+    if (sim_hp_active) return -1;
     s_bt_sim_vol = sd_mounted ? vol : NULL;
     g_fw_sim.bt_sim_active = 1u;
     g_fw_sim.bt_sim_stop_countdown = 0u;
@@ -1651,19 +1656,30 @@ uint32_t bt_xrec_ui_sig(void) { return g_fw_sim.bt_sim_cwx_seq + (uint32_t)g_fw_
 int  bt_xrec_ssp_answer(int accept) { (void)accept; return -1; }
 void bt_xrec_set_ssp_auto_accept(int on) { (void)on; }
 int  bt_xrec_plat_start_allowed(void) { return 1; }
-int  bt_shutdown(void) { bt_xrec_stop(); return 0; }
+int  bt_shutdown(void) { bt_xrec_stop(); return bt_hp_stop(); }
 
-int  bt_hp_start(exfat_vol_t *vol, int sd_mounted) { (void)vol; (void)sd_mounted; return -1; }
+int bt_hp_start(exfat_vol_t *vol, int sd_mounted)
+{
+    (void)vol;
+    (void)sd_mounted;
+    if (g_fw_sim.bt_sim_active) return -1;
+    sim_hp_active = 1;
+    return 0;
+}
 void bt_hp_poll(void) { }
-int  bt_hp_stop(void) { return 0; }
-int  bt_hp_active(void) { return 0; }
+int  bt_hp_stop(void) { sim_hp_active = 0; return 0; }
+int  bt_hp_active(void) { return sim_hp_active; }
 int  bt_hp_scan(uint8_t secs) { (void)secs; return -1; }
 void bt_hp_scan_cancel(void) { }
 int  bt_hp_pick(uint8_t idx, int pair) { (void)idx; (void)pair; return -1; }
 int  bt_hp_connect_addr(const uint8_t bda[6], int pair) { (void)bda; (void)pair; return -1; }
 int  bt_hp_disconnect(void) { return 0; }
 int  bt_hp_forget(void) { return 0; }
-void bt_hp_get_ui(bt_hp_ui_t *out) { if (out) memset(out, 0, sizeof(*out)); }
+void bt_hp_get_ui(bt_hp_ui_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->state = sim_hp_active ? BT_HP_ST_READY : BT_HP_ST_OFF;
+}
 void bt_hp_get_debug(bt_hp_debug_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 int  bt_hp_stream_ready(void) { return 0; }
 void bt_hp_suspend(void) { }
@@ -1676,7 +1692,7 @@ void bt_hp_player_begin(void) { }
 uint8_t bt_hp_vol31(void) { return 18u; }
 void bt_hp_set_vol31(uint8_t v31) { (void)v31; }
 int  bt_hp_abs_vol(void) { return 0; }
-int  bt_hp_shutdown_hook(void) { return 0; }
+int  bt_hp_shutdown_hook(void) { return bt_hp_stop(); }
 void bt_hp_set_boot_volume(exfat_vol_t *vol, const int *mounted) { (void)vol; (void)mounted; }
 uint8_t bt_hp_out_mode(void) { return BT_HP_OUT_SPEAKER; }
 void bt_hp_set_out_mode(uint8_t mode) { (void)mode; }
