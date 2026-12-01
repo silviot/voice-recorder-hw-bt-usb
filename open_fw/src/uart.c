@@ -10,12 +10,43 @@
 #include "sl6801_regs.h"
 #include "openfw.h"
 
-#define UART0_TX_WAIT_MAX 50000u
+#define UART0_TX_WAIT_MAX        50000u
+#define OPENFW_LOG_GUARD_MAGIC   0xC7A54F4Cu
+#define OPENFW_LOG_WRAPPED_MAGIC 0x57524150u
 
-openfw_log_t g_openfw_log;
+openfw_log_t             g_openfw_log OPENFW_NOINIT;
+static volatile uint32_t g_openfw_log_guard OPENFW_NOINIT;
+static volatile uint32_t g_openfw_log_wrapped OPENFW_NOINIT;
+static volatile uint8_t  g_openfw_log_frozen = 0u;
+
+int openfw_log_is_valid(void)
+{
+    uint32_t magic = *(const volatile uint32_t *)&g_openfw_log.magic;
+    uint32_t size  = *(const volatile uint32_t *)&g_openfw_log.size;
+    return (magic == OPENFW_LOG_MAGIC &&
+            size == OPENFW_LOG_SIZE &&
+            g_openfw_log_guard == OPENFW_LOG_GUARD_MAGIC) ? 1 : 0;
+}
+
+int openfw_log_has_wrapped(void)
+{
+    if (!openfw_log_is_valid()) {
+        return 0;
+    }
+    return (g_openfw_log_wrapped == OPENFW_LOG_WRAPPED_MAGIC ||
+            g_openfw_log.write_idx > OPENFW_LOG_SIZE) ? 1 : 0;
+}
+
+void openfw_log_set_frozen(int frozen)
+{
+    g_openfw_log_frozen = frozen ? 1u : 0u;
+}
 
 void openfw_log_reset(void)
 {
+    g_openfw_log_frozen        = 0u;
+    g_openfw_log_guard         = 0u;
+    g_openfw_log_wrapped       = 0u;
     g_openfw_log.magic         = OPENFW_LOG_MAGIC;
     g_openfw_log.size          = OPENFW_LOG_SIZE;
     g_openfw_log.write_idx     = 0u;
@@ -23,15 +54,24 @@ void openfw_log_reset(void)
     for (uint32_t i = 0u; i < OPENFW_LOG_SIZE; i++) {
         g_openfw_log.buf[i] = '\0';
     }
+    g_openfw_log_guard         = OPENFW_LOG_GUARD_MAGIC;
 }
 
 static void log_ring_push(char c)
 {
-    if (g_openfw_log.magic != OPENFW_LOG_MAGIC || g_openfw_log.size != OPENFW_LOG_SIZE) {
+    if (g_openfw_log_frozen) {
+        return;
+    }
+    if (!openfw_log_is_valid()) {
         openfw_log_reset();
     }
-    g_openfw_log.buf[g_openfw_log.write_idx & (OPENFW_LOG_SIZE - 1u)] = c;
-    g_openfw_log.write_idx++;
+    uint32_t w = g_openfw_log.write_idx;
+    g_openfw_log.buf[w & (OPENFW_LOG_SIZE - 1u)] = c;
+    w++;
+    g_openfw_log.write_idx = w;
+    if ((w & (OPENFW_LOG_SIZE - 1u)) == 0u) {
+        g_openfw_log_wrapped = OPENFW_LOG_WRAPPED_MAGIC;
+    }
 }
 
 static void uart0_tx_raw(uint8_t b)
@@ -42,12 +82,17 @@ static void uart0_tx_raw(uint8_t b)
             return;
         }
     }
-    g_openfw_log.dropped_bytes++;
+    if (!g_openfw_log_frozen) {
+        if (!openfw_log_is_valid()) {
+            openfw_log_reset();
+        }
+        g_openfw_log.dropped_bytes++;
+    }
 }
 
 void uart0_init_115200(void)
 {
-    if (g_openfw_log.magic != OPENFW_LOG_MAGIC || g_openfw_log.size != OPENFW_LOG_SIZE) {
+    if (!g_openfw_log_frozen && !openfw_log_is_valid()) {
         openfw_log_reset();
     }
     gpio_set_mux(GPIO_PORT_D, 0u, 12u); /* PD0 = ALT12 (UART0 TX) */

@@ -171,8 +171,55 @@ void Fault_Handler_Asm(void)
     );
 }
 
-__attribute__((section(".ramtext")))
-void SysTick_Handler(void)
+OPENFW_FASTFUNC __attribute__((noinline, used, noreturn))
+static void wdt_soft_timeout_fault(const uint32_t *frame, uint32_t now)
+{
+    /* Preempt the 32 s PMU cold rail reset at 26 s with a digital WDT reset so
+     * the hung task's PC/LR, AON_BACKUP, and .noinit g_openfw_log survive. */
+    __asm__ volatile ("cpsid i" ::: "memory");
+    g_wdt_soft_armed = 0u;
+    uint32_t faddr   = (uint32_t)(uintptr_t)frame;
+    uint32_t lr      = 0xDEAD57ACu;
+    uint32_t pc      = 0xDEAD57ACu;
+#if OPENFW_RTOS
+    if ((faddr & 3u) == 0u && faddr >= 0x00800000u && faddr <= (0x00880000u - 28u)) {
+#else
+    if ((faddr & 3u) == 0u && faddr >= 0x00800000u && faddr <= (0x0086AC08u - 28u)) {
+#endif
+        lr = frame[5];
+        pc = frame[6];
+    }
+    uint32_t in_exp = (g_exp_running != 0u) ? 1u : 0u;
+    g_exp_running   = 0u;
+    AON_BACKUP(0u)  = OPENFW_FAULT_WDT_TIMEOUT;
+    AON_BACKUP(1u)  = pc;
+    AON_BACKUP(2u)  = lr;
+    AON_BACKUP(3u)  = now;
+    AON_BACKUP(4u)  = g_wdt_last_fed_ms;
+    AON_BACKUP(5u)  = in_exp;
+    if (!in_exp) {
+        uint32_t b7      = AON_BACKUP(7u);
+        uint32_t strikes = ((b7 & 0xFFFF0000u) == OPENFW_BOOT_STRIKE_MAGIC) ? (b7 & 0xFFFFu) : 0u;
+        if (!g_openfw_boot_strike_counted) {
+            strikes++;
+        }
+        if (strikes >= OPENFW_BOOT_MAX_STRIKES) {
+            AON_BACKUP(7u) = 0u;
+            ram_pmu_write_reg(0x23u, (uint8_t)(ram_pmu_read_reg(0x23u) | 0xC0u));
+            ram_pmu_write_reg(0x00u, (uint8_t)(ram_pmu_read_reg(0x00u) | 0x01u));
+        } else {
+            AON_BACKUP(7u) = OPENFW_BOOT_STRIKE_MAGIC | (strikes & 0xFFFFu);
+        }
+    }
+    __asm__ volatile ("dsb" ::: "memory");
+    system_reboot();
+    while (1) {
+        __asm__ volatile ("nop");
+    }
+}
+
+__attribute__((section(".ramtext"), used))
+static void systick_handler_c(const uint32_t *frame)
 {
     uint32_t now = g_systick_ms + 1u;
     g_systick_ms = now;
@@ -188,12 +235,27 @@ void SysTick_Handler(void)
         __asm__ volatile ("dsb" ::: "memory");
         system_reboot();
     }
+    if (g_wdt_soft_armed != 0u && (uint32_t)(now - g_wdt_last_fed_ms) >= OPENFW_WDT_SOFT_TIMEOUT_MS) {
+        wdt_soft_timeout_fault(frame, now);
+    }
     keys_scan_tick(now);
     lcd_backlight_fade_tick();   /* PWM3 duty only; task-side arming is ordered through s_fade_n (lcd_st7735s.c) */
     cpu1_ui_systick_tick(now);
 #if OPENFW_RTOS
     openfw_rtos_tick();
 #endif
+}
+
+__attribute__((section(".ramtext"), naked, used))
+void SysTick_Handler(void)
+{
+    __asm__ volatile (
+        "tst lr, #4\n"
+        "ite eq\n"
+        "mrseq r0, msp\n"
+        "mrsne r0, psp\n"
+        "b.w systick_handler_c\n"
+    );
 }
 
 __attribute__((section(".ramtext"), naked, used))

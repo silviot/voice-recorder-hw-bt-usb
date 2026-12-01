@@ -12,6 +12,8 @@ extern volatile uint32_t g_systick_ms;
 
 volatile uint32_t g_exp_running     = 0u;
 volatile uint32_t g_exp_deadline_ms = 0u;
+volatile uint32_t g_wdt_soft_armed  = 0u;
+volatile uint32_t g_wdt_last_fed_ms = 0u;
 uint32_t          g_prev_fault_code = 0u;
 
 static uint32_t wdt_ilog2(uint32_t x)
@@ -26,6 +28,7 @@ static uint32_t wdt_ilog2(uint32_t x)
 
 void wdt_stop(void)
 {
+    g_wdt_soft_armed = 0u;
     openfw_mmio_wr32(WDT_CFG_ADDR, 0u);
 }
 
@@ -46,6 +49,13 @@ void wdt_start_reset(uint32_t timeout_sec, uint8_t pmu_reg20_cur)
         openfw_mmio_wr32(AON_WDT_PMU_RST_CMD_ADDR, cmd);
     } else {
         openfw_mmio_wr32(AON_WDT_PMU_RST_CMD_ADDR, 0u);
+    }
+
+    if (timeout_sec >= 28u && pmu_reg20_cur != 0u) {
+        g_wdt_last_fed_ms = g_systick_ms;
+        g_wdt_soft_armed  = 1u;
+    } else {
+        g_wdt_soft_armed  = 0u;
     }
 
     if (timeout_sec == 0u) {
@@ -83,9 +93,11 @@ void wdt_feed(void)
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     if (!bt_task_sup_feed_hold_now()) {
         openfw_mmio_wr32(WDT_FEED_ADDR, WDT_FEED_KEY);
+        g_wdt_last_fed_ms = g_systick_ms;
     }
 #else
     openfw_mmio_wr32(WDT_FEED_ADDR, WDT_FEED_KEY);
+    g_wdt_last_fed_ms = g_systick_ms;
 #endif
     if (g_exp_running != 0u) {
         g_exp_deadline_ms = g_systick_ms + OPENFW_EXP_TIMEOUT_MS;
@@ -98,6 +110,7 @@ void system_reboot(void)
     uint32_t pm;
     OPENFW_IRQ_SAVE(pm);
     (void)pm;
+    g_wdt_soft_armed = 0u;
     OPENFW_DSB();
 
 #ifndef OPENFW_HOST_MMIO

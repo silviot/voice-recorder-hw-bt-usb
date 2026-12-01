@@ -107,7 +107,15 @@ SECTIONS
         _ebss = .;
     } > SRAM
 
-    ASSERT(_ebss <= 0x00850000, ".data + .bss overflowed into EXP_ARENA")
+    /* Warm-reset persistent ring & crash breadcrumbs (not zeroed by reset_c_entry) */
+    .noinit (NOLOAD) : ALIGN(4) {
+        _snoinit = .;
+        *(.noinit .noinit.*)
+        . = ALIGN(4);
+        _enoinit = .;
+    } > SRAM
+
+    ASSERT(_enoinit <= 0x00850000, ".data + .bss + .noinit overflowed into EXP_ARENA")
 
     .exp_arena 0x00850000 (NOLOAD) : ALIGN(4) {
         KEEP(*(.exp_arena))

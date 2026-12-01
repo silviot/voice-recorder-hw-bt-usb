@@ -21,6 +21,7 @@ code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;
 <ul>
 <li><code>settings.bin</code> — Persistent user settings (language, mic gain, sound mode, brightness, screen timeout, skip mode).</li>
 <li><code>last_loc.bin</code> — Multi-library resume cursors (<code>OFL2</code> schema covering Files, Books, and Music).</li>
+<li><code>crash.log</code> — Bounded (<code>&le; 16 KiB</code>) diagnostic log written automatically on recovery boot after CPU faults or 26-second soft-watchdog hangs (registers/timings, PMU state, breadcrumbs, and pre-crash ring tail; unmasked 32-second hardware PMU cold resets clear SRAM/AON state).</li>
 </ul>
 <p><strong>Do not place <code>.wav</code> files here</strong> — use <a href="../record-ns/README.html"><code>/record-ns/</code></a> for external or pre-transcribed recordings. Delete <code>settings.bin</code> / <code>last_loc.bin</code> only if you intentionally want to reset OpenFW settings and resume history to factory defaults.</p>
 </body>

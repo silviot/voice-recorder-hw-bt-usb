@@ -3266,6 +3266,49 @@ static void run_exfat_img_test(const char *path)
         assert(apmem_load_pos(&vc, "/Jekyll_Hyde", "JH_01a_Cap1.wav", tag, &p) == 0 && p == APMEM_POS_DONE);
         assert(apmem_load_book_summary(&vc, "/Jekyll_Hyde", &bsum_rb) == 0);
         assert(bsum_rb.total_chapters == 10u && bsum_rb.done_chapters == 3u && bsum_rb.cur_chapter_1based == 4u);
+
+        /* Persistent /cassini/crash.log multi-append + <= 16 KiB cap on real mkfs.exfat image */
+        openfw_log_t cring;
+        memset(&cring, 0, sizeof(cring));
+        cring.magic = OPENFW_LOG_MAGIC;
+        cring.size  = OPENFW_LOG_SIZE;
+        for (uint32_t i = 0u; i < OPENFW_LOG_SIZE + 500u; i++) {
+            cring.buf[i & (OPENFW_LOG_SIZE - 1u)] = (i % 64u == 63u) ? '\n' : (char)('A' + (i % 26u));
+            cring.write_idx++;
+        }
+        for (uint32_t k = 1u; k <= 5u; k++) {
+            openfw_crash_report_t crep;
+            memset(&crep, 0, sizeof(crep));
+            crep.dt.year   = 2026u;
+            crep.dt.month  = 12u;
+            crep.dt.day    = 1u;
+            crep.dt.hour   = 18u;
+            crep.dt.minute = (uint8_t)k;
+            crep.dt.second = 30u;
+            crep.fw_ver     = "v0.7-test";
+            crep.fault_code = (k == 5u) ? OPENFW_FAULT_WDT_TIMEOUT : (OPENFW_FAULT_MAGIC_BASE | 3u);
+            crep.pc         = 0x00C10000u + k;
+            crep.lr         = 0x00C20000u + k;
+            crep.cfsr       = 0x00008200u;
+            crep.bfar       = 0xDEADBEEFu;
+            crep.strike     = 1u;
+            crep.vbat_mv    = 3890u;
+            crep.has_bc     = 1u;
+            crep.bc.magic      = OPENFW_CRASH_BC_MAGIC;
+            crep.bc.guard      = OPENFW_CRASH_BC_GUARD;
+            crep.bc.uptime_ms  = 10000u * k;
+            crep.bc.screen     = (uint8_t)UI_SCR_PLAYER;
+            crep.bc.active_lib = OPENFW_LIB_BOOKS;
+            crep.bc.flags      = OPENFW_CRASH_FLG_PLAY;
+            crep.bc.vbat_mv    = 3890u;
+            snprintf(crep.bc.tag, sizeof(crep.bc.tag), "ch%02u.wav", k);
+            assert(openfw_crash_log_append(&vc, &crep, &cring) == 0);
+        }
+        exfat_entry_t cent;
+        assert(exfat_find_path(&vc, "/cassini/crash.log", &cent) == 0 && !cent.is_dir);
+        assert(cent.size > 4096u && cent.size <= OPENFW_CRASH_LOG_MAX_BYTES);
+        exfat_entry_t ctmp;
+        assert(exfat_find_path(&vc, "/cassini/crash.tmp", &ctmp) != 0);
     }
 
     test_exfat_free_cache_img(fp, (uint32_t)(sz / 512L));
@@ -6277,6 +6320,220 @@ static void test_m6_phase3_regressions(void)
     printf("  [PASS] M6 Phase 3 regressions (F-06/F-07/F-09/F-12/F-13/F-16/F-19/F-20/R3-2/R4-11/F4/F5/PM1)\n");
 }
 
+typedef struct {
+    stats_disk_t *base;
+    uint32_t      fail_on_lba;
+    int           fail_once;
+} crash_rd_fault_t;
+
+static int crash_fault_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    crash_rd_fault_t *f = (crash_rd_fault_t *)ctx;
+    if (f->fail_once && f->fail_on_lba >= lba && f->fail_on_lba < lba + count) {
+        f->fail_once = 0;
+        return -1;
+    }
+    return stats_read_sectors(f->base, lba, count, buf);
+}
+
+static int crash_fault_write_sectors(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    crash_rd_fault_t *f = (crash_rd_fault_t *)ctx;
+    return stats_write_sectors(f->base, lba, count, buf);
+}
+
+static void test_crash_log_persistence(void)
+{
+    enum { SECS = 512u };
+    uint8_t *disk = (uint8_t *)malloc((size_t)SECS * 512u);
+    assert(disk != NULL);
+    init_big_exfat(disk, SECS);
+    stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+    crash_rd_fault_t rflt = { &sd, 0xFFFFFFFFu, 0 };
+    blkdev_t dev = { crash_fault_read_sectors, crash_fault_write_sectors, SECS, &rflt };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    /* 1. Breadcrumb validation rejects uninitialized / corrupted guard */
+    openfw_crash_bc_t bc;
+    memset(&bc, 0xA5, sizeof(bc));
+    assert(openfw_crash_bc_is_valid(&bc) == 0);
+    bc.magic      = OPENFW_CRASH_BC_MAGIC;
+    bc.guard      = 0x1234u;
+    assert(openfw_crash_bc_is_valid(&bc) == 0);
+    bc.guard      = OPENFW_CRASH_BC_GUARD;
+    bc.uptime_ms  = 42500u;
+    bc.screen     = (uint8_t)UI_SCR_PLAYER;
+    bc.active_lib = OPENFW_LIB_BOOKS;
+    bc.flags      = OPENFW_CRASH_FLG_PLAY | OPENFW_CRASH_FLG_BT_HP;
+    bc.vbat_mv    = 3845u;
+    strcpy(bc.tag, "03_Jekyll.wav");
+    assert(openfw_crash_bc_is_valid(&bc) == 1);
+
+    /* 2. Wrapped log ring + non-printable byte sanitization + HardFault report */
+    openfw_log_t ring;
+    memset(&ring, 0, sizeof(ring));
+    ring.magic = OPENFW_LOG_MAGIC;
+    ring.size  = OPENFW_LOG_SIZE;
+    for (uint32_t i = 0u; i < OPENFW_LOG_SIZE - 8u; i++) {
+        ring.buf[i] = 'o';
+    }
+    ring.write_idx = OPENFW_LOG_SIZE - 8u;
+    const char *tail_msg = "WRAP_HEAD\x01\xFF\nLAST_LINE_BEFORE_CRASH";
+    for (uint32_t i = 0u; tail_msg[i] != '\0'; i++) {
+        ring.buf[ring.write_idx & (OPENFW_LOG_SIZE - 1u)] = tail_msg[i];
+        ring.write_idx++;
+    }
+    ring.dropped_bytes = 3u;
+
+    openfw_crash_report_t rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.dt.year   = 2026u;
+    rep.dt.month  = 12u;
+    rep.dt.day    = 1u;
+    rep.dt.hour   = 18u;
+    rep.dt.minute = 45u;
+    rep.dt.second = 9u;
+    rep.fw_ver     = "v0.7";
+    rep.fault_code = OPENFW_FAULT_MAGIC_BASE | 3u; /* HardFault */
+    rep.pc         = 0x00C12345u;
+    rep.lr         = 0x00C12301u;
+    rep.cfsr       = 0x00008200u;
+    rep.bfar       = 0xdeadbeefu;
+    rep.in_exp     = 0u;
+    rep.strike     = 1u;
+    rep.vbat_mv    = 3842u;
+    rep.pmu_pon0   = 0x01u;
+    rep.pmu_pon1   = 0x00u;
+    rep.pmu_poff   = 0x00u;
+    rep.pmu_24     = 0x05u;
+    rep.pmu_26     = 0x00u;
+    rep.has_bc     = 1u;
+    rep.bc         = bc;
+
+    assert(openfw_crash_log_append(&vol, &rep, &ring) == 0);
+    exfat_entry_t ent;
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && !ent.is_dir);
+    assert(ent.size > OPENFW_LOG_SIZE && ent.size <= OPENFW_CRASH_LOG_MAX_BYTES);
+
+    char *rb = (char *)malloc((size_t)OPENFW_CRASH_LOG_MAX_BYTES + 1u);
+    assert(rb != NULL);
+    uint32_t got = 0u;
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strstr(rb, "REASON=HARDFAULT") != NULL);
+    assert(strstr(rb, "FAULT=0xFA017003 PC=0x00C12345 LR=0x00C12301 CFSR=0x00008200 BFAR=0xDEADBEEF") != NULL);
+    assert(strstr(rb, "BC_VALID=1 SCR=4(PLAYER) LIB=1 FLAGS=0x06 UP_MS=42500 BC_VBAT=3845 TAG=03_Jekyll.wav") != NULL);
+    assert(strstr(rb, "WRAP_HEAD..\nLAST_LINE_BEFORE_CRASH\n=== END CRASH REPORT ===") != NULL);
+
+    /* 3. Append 5 more reports (WDT_TIMEOUT & CPU1_FAULT) with invalid/valid rings -> capped <= 16 KiB */
+    openfw_log_t bad_ring;
+    memset(&bad_ring, 0xCC, sizeof(bad_ring));
+    for (uint32_t k = 0u; k < 5u; k++) {
+        rep.fault_code = (k == 4u) ? (OPENFW_FAULT_CPU1_BASE | 1u) : OPENFW_FAULT_WDT_TIMEOUT;
+        rep.pc   = 0x00820000u + k;
+        rep.cfsr = 31000u + k;
+        rep.bfar = 5000u + k;
+        snprintf(rep.bc.tag, sizeof(rep.bc.tag), "hang_%u", k);
+        assert(openfw_crash_log_append(&vol, &rep, (k == 4u) ? &bad_ring : &ring) == 0);
+    }
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0);
+    assert(ent.size <= OPENFW_CRASH_LOG_MAX_BYTES);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strstr(rb, "[... older crash entries truncated ...]\n") != NULL);
+    assert(strstr(rb, "REASON=WDT_TIMEOUT") != NULL);
+    assert(strstr(rb, "NOW_MS=31003 LAST_FED_MS=5003") != NULL);
+    assert(strstr(rb, "REASON=CPU1_FAULT") != NULL);
+    assert(strstr(rb, "TAG=hang_4") != NULL);
+    assert(strstr(rb, "--- LOG RING (unavailable) ---") != NULL);
+
+    /* 4. One-shot SD read failures (root dir, /cassini dir, and crash.log data) keep old crash.log intact
+     *    and never create a duplicate /cassini directory; idempotent retry skips already-published report */
+    char *saved_copy = (char *)malloc(got);
+    assert(saved_copy != NULL);
+    memcpy(saved_copy, rb, got);
+    uint32_t saved_len = got;
+
+    uint32_t root_lba = vol.heap_lba + ((vol.root_dir_cluster - 2u) << vol.spc_shift);
+    rflt.fail_on_lba = root_lba;
+    rflt.fail_once   = 1;
+    snprintf(rep.bc.tag, sizeof(rep.bc.tag), "root_rd_fail");
+    assert(openfw_crash_log_append(&vol, &rep, &bad_ring) == -1);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && ent.size == saved_len);
+
+    exfat_entry_t cas_dir;
+    assert(exfat_find_path(&vol, "/cassini", &cas_dir) == 0 && cas_dir.is_dir);
+    uint32_t cas_lba = vol.heap_lba + ((cas_dir.first_cluster - 2u) << vol.spc_shift);
+    rflt.fail_on_lba = cas_lba;
+    rflt.fail_once   = 1;
+    snprintf(rep.bc.tag, sizeof(rep.bc.tag), "dir_rd_fail");
+    assert(openfw_crash_log_append(&vol, &rep, &bad_ring) == -1);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && ent.size == saved_len);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, saved_len, &got) == 0 && got == saved_len);
+    assert(memcmp(rb, saved_copy, saved_len) == 0);
+
+    uint32_t data_lba = vol.heap_lba + ((ent.first_cluster - 2u) << vol.spc_shift);
+    rflt.fail_on_lba = data_lba;
+    rflt.fail_once   = 1;
+    snprintf(rep.bc.tag, sizeof(rep.bc.tag), "tail_rd_fail");
+    assert(openfw_crash_log_append(&vol, &rep, &bad_ring) == -1);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && ent.size == saved_len);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, saved_len, &got) == 0 && got == saved_len);
+    assert(memcmp(rb, saved_copy, saved_len) == 0);
+    free(saved_copy);
+
+    /* Re-submitting the exact same last report ("hang_4") is idempotent (size unchanged) */
+    rep.fault_code = OPENFW_FAULT_CPU1_BASE | 1u;
+    rep.pc   = 0x00820004u;
+    rep.cfsr = 31004u;
+    rep.bfar = 5004u;
+    snprintf(rep.bc.tag, sizeof(rep.bc.tag), "hang_4");
+    assert(openfw_crash_log_append(&vol, &rep, &bad_ring) == 0);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && ent.size == saved_len);
+
+    /* 5. 32-bit write_idx == 0 rollover with ring_wrapped == 1 still dumps full 4096 B ring */
+    openfw_log_t wrap0_ring;
+    memset(&wrap0_ring, 'W', sizeof(wrap0_ring));
+    wrap0_ring.magic         = OPENFW_LOG_MAGIC;
+    wrap0_ring.size          = OPENFW_LOG_SIZE;
+    wrap0_ring.write_idx     = 0u;
+    wrap0_ring.dropped_bytes = 0u;
+    rep.ring_wrapped         = 1u;
+    snprintf(rep.bc.tag, sizeof(rep.bc.tag), "wrap_zero");
+    assert(openfw_crash_log_append(&vol, &rep, &wrap0_ring) == 0);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && ent.size <= OPENFW_CRASH_LOG_MAX_BYTES);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0);
+    rb[got] = '\0';
+    assert(strstr(rb, "--- LOG RING (widx=0 drop=0 len=4096) ---") != NULL);
+
+    /* 6. Corrupt 0xC0 DataLength = UINT64_MAX (ValidDataLength = 0) never wraps uint64_t or overflows 16 KiB */
+    uint8_t *csec = &disk[cas_lba * 512u];
+    int patched = 0;
+    for (uint32_t sl = 0u; sl + 2u < 16u; sl++) {
+        uint8_t *e = csec + sl * 32u;
+        if (e[0] == 0x85u && e[32] == 0xC0u && get_le32(e + 32u + 20u) == ent.first_cluster) {
+            put_le64(e + 32u + 8u, 0ull);
+            put_le64(e + 32u + 24u, UINT64_MAX);
+            put_le16(e + 2u, test_entry_checksum(e, 1u + (uint32_t)e[1]));
+            patched = 1;
+            break;
+        }
+    }
+    assert(patched == 1);
+    rep.ring_wrapped = 0u;
+    snprintf(rep.bc.tag, sizeof(rep.bc.tag), "corrupt_sz");
+    assert(openfw_crash_log_append(&vol, &rep, &bad_ring) == 0);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0 && ent.size <= OPENFW_CRASH_LOG_MAX_BYTES);
+
+    /* 7. Invisible to audio browsers */
+    assert(openfw_is_listable_wav_entry(&ent) == 0);
+
+    free(rb);
+    free(disk);
+    printf("  [PASS] Persistent /cassini/crash.log formatting, ring wrap sanitization, & <=16 KiB rotation\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -6322,6 +6579,7 @@ int main(int argc, char **argv)
     test_book_entry_focus_resolution();
     test_record_unsynced_count();
     test_m6_phase3_regressions();
+    test_crash_log_persistence();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

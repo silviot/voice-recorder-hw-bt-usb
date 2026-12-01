@@ -30,12 +30,14 @@
 #define OPENFW_UI_FASTFUNC
 #define OPENFW_FAST_RODATA
 #define OPENFW_SRAM_HI
+#define OPENFW_NOINIT
 #else
 #define OPENFW_RAMFUNC     __attribute__((section(".ramtext")))
 #define OPENFW_FASTFUNC    __attribute__((section(".fast_ramtext")))
 #define OPENFW_UI_FASTFUNC __attribute__((section(".ui_fast.text")))
 #define OPENFW_FAST_RODATA __attribute__((section(".fast_rodata")))
 #define OPENFW_SRAM_HI     __attribute__((section(".bss_hi")))
+#define OPENFW_NOINIT      __attribute__((section(".noinit")))
 #endif
 
 /* SPI NOR XIP mode detected at boot (startup.c) */
@@ -67,16 +69,21 @@ int  cpu1_ui_wfe_active(void);
 void cpu1_ui_sync(uint32_t timeout_ms);
 void cpu1_ui_systick_tick(uint32_t now_ms);
 
-#define OPENFW_EXP_TIMEOUT_MS    15000u
-#define OPENFW_FAULT_MAGIC_MASK  0xFFFFF000u
-#define OPENFW_FAULT_MAGIC_BASE  0xFA017000u
-#define OPENFW_FAULT_EXP_TIMEOUT 0xFA017E00u
-#define OPENFW_BOOT_STRIKE_MAGIC 0xB0070000u
-#define OPENFW_BOOT_MAX_STRIKES  3u
+#define OPENFW_EXP_TIMEOUT_MS       15000u
+#define OPENFW_WDT_SOFT_TIMEOUT_MS  26000u
+#define OPENFW_FAULT_MAGIC_MASK     0xFFFFF000u
+#define OPENFW_FAULT_MAGIC_BASE     0xFA017000u
+#define OPENFW_FAULT_CPU1_BASE      0xFA017C00u
+#define OPENFW_FAULT_WDT_TIMEOUT    0xFA017D00u
+#define OPENFW_FAULT_EXP_TIMEOUT    0xFA017E00u
+#define OPENFW_BOOT_STRIKE_MAGIC    0xB0070000u
+#define OPENFW_BOOT_MAX_STRIKES     3u
 
 /* Watchdog, Timers & System Reset (wdt_timer.c) */
 extern volatile uint32_t g_exp_running;
 extern volatile uint32_t g_exp_deadline_ms;
+extern volatile uint32_t g_wdt_soft_armed;
+extern volatile uint32_t g_wdt_last_fed_ms;
 extern uint32_t          g_prev_fault_code;
 
 void     wdt_start_reset(uint32_t timeout_sec, uint8_t pmu_reg20_cur);
@@ -128,6 +135,9 @@ typedef struct {
 } openfw_log_t;
 
 extern openfw_log_t g_openfw_log;
+int      openfw_log_is_valid(void);
+int      openfw_log_has_wrapped(void);
+void     openfw_log_set_frozen(int frozen);
 void     openfw_log_reset(void);
 void     openfw_log_putc(char c);
 void     openfw_log_puts(const char *s);

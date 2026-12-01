@@ -521,4 +521,54 @@ int ui_persist_save_loc(exfat_vol_t *vol, const char *last_file,
 int ui_persist_load_loc_v2(exfat_vol_t *vol, openfw_persist_loc_v2_t *out);
 int ui_persist_save_loc_v2(exfat_vol_t *vol, const openfw_persist_loc_v2_t *loc);
 
+/* =========================================================================
+ * Persistent Crash & Watchdog Diagnostics (/cassini/crash.log)
+ * ========================================================================= */
+#define OPENFW_CRASH_LOG_MAX_BYTES 16384u
+#define OPENFW_CRASH_BC_MAGIC      0x43524243u /* "CRBC" little-endian */
+#define OPENFW_CRASH_BC_GUARD      0xA55Au
+
+#define OPENFW_CRASH_FLG_REC       0x01u
+#define OPENFW_CRASH_FLG_PLAY      0x02u
+#define OPENFW_CRASH_FLG_BT_HP     0x04u
+#define OPENFW_CRASH_FLG_BT_PHONE  0x08u
+#define OPENFW_CRASH_FLG_USB       0x10u
+
+typedef struct {
+    uint32_t magic;      /* OPENFW_CRASH_BC_MAGIC when initialized */
+    uint32_t uptime_ms;  /* Last sampled millis() before reset */
+    uint8_t  screen;     /* ui_screen_id_t */
+    uint8_t  active_lib; /* OPENFW_LIB_FILES / BOOKS / MUSIC */
+    uint8_t  flags;      /* OPENFW_CRASH_FLG_* bitmask */
+    uint8_t  reserved;
+    uint16_t vbat_mv;    /* Last sampled battery voltage (mV) */
+    uint16_t guard;      /* OPENFW_CRASH_BC_GUARD */
+    char     tag[16];    /* Active filename or mode tag (NUL-terminated) */
+} openfw_crash_bc_t;     /* 32 bytes */
+
+typedef struct {
+    rtc_datetime_t    dt;
+    const char       *fw_ver;
+    uint32_t          fault_code;
+    uint32_t          pc;
+    uint32_t          lr;
+    uint32_t          cfsr;
+    uint32_t          bfar;
+    uint32_t          in_exp;
+    uint32_t          strike;
+    uint32_t          vbat_mv;
+    uint8_t           pmu_pon0;
+    uint8_t           pmu_pon1;
+    uint8_t           pmu_poff;
+    uint8_t           pmu_24;
+    uint8_t           pmu_26;
+    uint8_t           has_bc;
+    uint8_t           ring_wrapped;
+    openfw_crash_bc_t bc;
+} openfw_crash_report_t;
+
+int openfw_crash_bc_is_valid(const openfw_crash_bc_t *bc);
+int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
+                            const openfw_log_t *log_ring);
+
 #endif /* OPENFW_UI_H */

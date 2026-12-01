@@ -18,6 +18,7 @@ _Static_assert(sizeof(openfw_lib_cursor_t) == 236u, "openfw_lib_cursor_t must be
 _Static_assert(sizeof(openfw_persist_loc_v2_t) == 720u, "openfw_persist_loc_v2_t must be 720 bytes");
 _Static_assert(offsetof(openfw_persist_loc_v2_t, crc16) == 718u,
                "openfw_persist_loc_v2_t crc16 offset must be 718");
+_Static_assert(sizeof(openfw_crash_bc_t) == 32u, "openfw_crash_bc_t must be 32 bytes");
 
 static void persist_zero(void *dst, uint32_t len)
 {
@@ -441,4 +442,459 @@ int ui_persist_save_loc(exfat_vol_t *vol, const char *last_file,
     }
 
     return ui_persist_save_loc_v2(vol, &v2);
+}
+
+/* =========================================================================
+ * Persistent Crash & Watchdog Diagnostics (/cassini/crash.log)
+ * ========================================================================= */
+int openfw_crash_bc_is_valid(const openfw_crash_bc_t *bc)
+{
+    if (!bc) {
+        return 0;
+    }
+    uint32_t magic = *(const volatile uint32_t *)&bc->magic;
+    uint16_t guard = *(const volatile uint16_t *)&bc->guard;
+    return (magic == OPENFW_CRASH_BC_MAGIC &&
+            guard == OPENFW_CRASH_BC_GUARD) ? 1 : 0;
+}
+
+static uint32_t crash_str_len(const char *s)
+{
+    uint32_t n = 0u;
+    if (s) {
+        while (s[n] != '\0') {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void crash_put_ch(char *dst, uint32_t *pos, uint32_t cap, char c)
+{
+    if (*pos + 1u < cap) {
+        dst[*pos] = c;
+        (*pos)++;
+        dst[*pos] = '\0';
+    }
+}
+
+static void crash_put_str(char *dst, uint32_t *pos, uint32_t cap, const char *s)
+{
+    if (!s) {
+        return;
+    }
+    while (*s != '\0') {
+        crash_put_ch(dst, pos, cap, *s++);
+    }
+}
+
+static void crash_put_u32(char *dst, uint32_t *pos, uint32_t cap, uint32_t v)
+{
+    char tmp[12];
+    uint32_t n = 0u;
+    if (v == 0u) {
+        crash_put_ch(dst, pos, cap, '0');
+        return;
+    }
+    while (v > 0u && n < sizeof(tmp)) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (n > 0u) {
+        crash_put_ch(dst, pos, cap, tmp[--n]);
+    }
+}
+
+static void crash_put_2d(char *dst, uint32_t *pos, uint32_t cap, uint32_t v)
+{
+    crash_put_ch(dst, pos, cap, (char)('0' + ((v / 10u) % 10u)));
+    crash_put_ch(dst, pos, cap, (char)('0' + (v % 10u)));
+}
+
+static void crash_put_hex(char *dst, uint32_t *pos, uint32_t cap, uint32_t v, int nibbles)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    crash_put_ch(dst, pos, cap, '0');
+    crash_put_ch(dst, pos, cap, 'x');
+    for (int s = (nibbles - 1) * 4; s >= 0; s -= 4) {
+        crash_put_ch(dst, pos, cap, hex[(v >> s) & 0xFu]);
+    }
+}
+
+static char crash_sanitize_char(char c)
+{
+    uint8_t b = (uint8_t)c;
+    if (b == (uint8_t)'\n' || b == (uint8_t)'\r' || b == (uint8_t)'\t' ||
+        (b >= 0x20u && b <= 0x7Eu)) {
+        return c;
+    }
+    return '.';
+}
+
+static const char *crash_reason_name(uint32_t fault_code)
+{
+    if (fault_code == OPENFW_FAULT_WDT_TIMEOUT) {
+        return "WDT_TIMEOUT";
+    }
+    if (fault_code == OPENFW_FAULT_EXP_TIMEOUT) {
+        return "EXP_TIMEOUT";
+    }
+    if ((fault_code & 0xFFFFFF00u) == OPENFW_FAULT_CPU1_BASE) {
+        return "CPU1_FAULT";
+    }
+    if ((fault_code & 0xFFFFFF00u) == OPENFW_FAULT_MAGIC_BASE) {
+        switch (fault_code & 0xFFu) {
+        case 2u:    return "NMI";
+        case 3u:    return "HARDFAULT";
+        case 4u:    return "MEMMANAGE";
+        case 5u:    return "BUSFAULT";
+        case 6u:    return "USAGEFAULT";
+        case 0xF0u: return "RTOS_ASSERT";
+        case 0xF1u: return "RTOS_MALLOC";
+        case 0xF2u: return "RTOS_STACK_OVF";
+        case 0xF3u: return "LVGL_ASSERT";
+        default:    return "IRQ_FAULT";
+        }
+    }
+    return "UNKNOWN";
+}
+
+static const char *crash_screen_name(uint8_t scr)
+{
+    static const char *const k_names[] = {
+        "HOME", "REC", "SAVED", "FILES", "PLAYER", "DELETE", "SETTINGS",
+        "ABOUT", "USB", "BT", "CHARGE", "POWER", "OFF", "HSPROBE", "LIST"
+    };
+    uint32_t n = (uint32_t)(sizeof(k_names) / sizeof(k_names[0]));
+    return ((uint32_t)scr < n) ? k_names[scr] : "?";
+}
+
+static int crash_write_ring_slice(exfat_writer_t *w, const char *buf,
+                                  uint32_t start, uint32_t len)
+{
+    char chunk[256];
+    uint32_t off = 0u;
+    while (off < len) {
+        uint32_t n = len - off;
+        if (n > (uint32_t)sizeof(chunk)) {
+            n = (uint32_t)sizeof(chunk);
+        }
+        for (uint32_t i = 0u; i < n; i++) {
+            chunk[i] = crash_sanitize_char(buf[start + off + i]);
+        }
+        if (exfat_write(w, chunk, n) != 0) {
+            return -1;
+        }
+        off += n;
+    }
+    return 0;
+}
+
+static int crash_copy_old_tail(exfat_vol_t *vol, const exfat_entry_t *old_ent,
+                               uint32_t new_bytes, exfat_writer_t *w)
+{
+    static const char k_trunc[] = "[... older crash entries truncated ...]\n";
+    uint32_t trunc_len = crash_str_len(k_trunc);
+    uint64_t old_size  = old_ent->size;
+    uint64_t keep_off  = 0ull;
+    int      truncated = 0;
+
+    if (new_bytes >= OPENFW_CRASH_LOG_MAX_BYTES) {
+        return 0;
+    }
+
+    uint32_t max_old_untrunc = OPENFW_CRASH_LOG_MAX_BYTES - new_bytes;
+    if (old_size > (uint64_t)max_old_untrunc) {
+        if (max_old_untrunc <= trunc_len + 32u) {
+            return 0;
+        }
+        uint32_t budget = max_old_untrunc - trunc_len;
+        keep_off  = old_size - (uint64_t)budget;
+        truncated = 1;
+
+        /* Align retained tail to the next newline within 256 bytes */
+        uint8_t probe[256];
+        uint32_t got = 0u;
+        uint32_t want = (old_size - keep_off > sizeof(probe))
+                      ? (uint32_t)sizeof(probe)
+                      : (uint32_t)(old_size - keep_off);
+        if (want > 0u) {
+            if (exfat_read_file(vol, old_ent, keep_off, probe, want, &got) != 0 || got == 0u) {
+                return -1;
+            }
+            for (uint32_t i = 0u; i < got; i++) {
+                if (probe[i] == (uint8_t)'\n') {
+                    if ((uint64_t)i + 1ull < (old_size - keep_off)) {
+                        keep_off += (uint64_t)i + 1ull;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if (truncated && exfat_write(w, k_trunc, trunc_len) != 0) {
+        return -1;
+    }
+
+    /* Guaranteed <= max_old_untrunc (<= 16 KiB) even if old_ent->size was corrupt */
+    uint32_t copy_rem = (uint32_t)(old_size - keep_off);
+    uint8_t  chunk[256];
+    uint64_t off = keep_off;
+    while (copy_rem > 0u) {
+        uint32_t want = (copy_rem > (uint32_t)sizeof(chunk)) ? (uint32_t)sizeof(chunk) : copy_rem;
+        uint32_t got  = 0u;
+        if (exfat_read_file(vol, old_ent, off, chunk, want, &got) != 0 || got == 0u) {
+            return -1;
+        }
+        if (got > copy_rem) {
+            got = copy_rem;
+        }
+        if (exfat_write(w, chunk, got) != 0) {
+            return -1;
+        }
+        off      += (uint64_t)got;
+        copy_rem -= got;
+    }
+    return 0;
+}
+
+int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
+                            const openfw_log_t *log_ring)
+{
+    if (!vol || !rep) {
+        return -1;
+    }
+
+    /* Distinguish missing /cassini (1) from root-directory I/O read failure (-1) so
+     * a transient sector read glitch never allocates a duplicate /cassini entry. */
+    exfat_entry_t root_dir;
+    persist_zero(&root_dir, (uint32_t)sizeof(root_dir));
+    root_dir.first_cluster = vol->root_dir_cluster;
+    root_dir.is_dir        = 1u;
+    exfat_dir_pos_t rpos   = { 0 };
+    exfat_entry_t   cas_dir;
+    int rrc = exfat_find_in_dir_resume(vol, &root_dir, "cassini", &rpos, 0, 0, &cas_dir);
+    if (rrc < 0) {
+        return -1;
+    }
+    if (rrc == 1) {
+        if (exfat_mkdir(vol, "cassini") != 0 ||
+            exfat_find_path(vol, "/cassini", &cas_dir) != 0) {
+            return -1;
+        }
+    }
+    if (!cas_dir.is_dir) {
+        return -1;
+    }
+
+    uint32_t ring_magic = log_ring ? *(const volatile uint32_t *)&log_ring->magic : 0u;
+    uint32_t ring_size  = log_ring ? *(const volatile uint32_t *)&log_ring->size  : 0u;
+    int ring_ok = (log_ring != NULL &&
+                   ring_magic == OPENFW_LOG_MAGIC &&
+                   ring_size == OPENFW_LOG_SIZE) ? 1 : 0;
+    uint32_t widx     = ring_ok ? log_ring->write_idx : 0u;
+    uint32_t drop     = ring_ok ? log_ring->dropped_bytes : 0u;
+    int      wrapped  = (ring_ok && (rep->ring_wrapped != 0u || widx > OPENFW_LOG_SIZE)) ? 1 : 0;
+    uint32_t ring_len = !ring_ok ? 0u : (wrapped ? OPENFW_LOG_SIZE : widx);
+
+    char hdr[512];
+    uint32_t hp = 0u;
+    hdr[0] = '\0';
+
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "=== CASSINI CRASH REPORT ===\nTIME=");
+    uint32_t yr = (rep->dt.year >= 2000u && rep->dt.year <= 2199u) ? rep->dt.year : 2000u;
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), yr);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '-');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), rep->dt.month);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '-');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), rep->dt.day);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), ' ');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), rep->dt.hour);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), ':');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), rep->dt.minute);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), ':');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), rep->dt.second);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " FW=");
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr),
+                  (rep->fw_ver && rep->fw_ver[0] != '\0') ? rep->fw_ver : "unknown");
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " REASON=");
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), crash_reason_name(rep->fault_code));
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '\n');
+
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "FAULT=");
+    crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->fault_code, 8);
+    if (rep->fault_code == OPENFW_FAULT_EXP_TIMEOUT) {
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " NOW_MS=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->pc);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " DEADLINE_MS=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->lr);
+    } else {
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " PC=");
+        crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->pc, 8);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " LR=");
+        crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->lr, 8);
+        if (rep->fault_code == OPENFW_FAULT_WDT_TIMEOUT) {
+            crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " NOW_MS=");
+            crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->cfsr);
+            crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " LAST_FED_MS=");
+            crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->bfar);
+        } else {
+            crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " CFSR=");
+            crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->cfsr, 8);
+            crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " BFAR=");
+            crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->bfar, 8);
+        }
+    }
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " IN_EXP=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->in_exp);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " STRIKE=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->strike);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '\n');
+
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "PMU_PON=");
+    crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->pmu_pon0, 2);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '/');
+    crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->pmu_pon1, 2);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " PMU_POFF=");
+    crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->pmu_poff, 2);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " PMU_24=");
+    crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->pmu_24, 2);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " PMU_26=");
+    crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->pmu_26, 2);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " VBAT_MV=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->vbat_mv);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '\n');
+
+    int bc_ok = (rep->has_bc && openfw_crash_bc_is_valid(&rep->bc)) ? 1 : 0;
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "BC_VALID=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), (uint32_t)bc_ok);
+    if (bc_ok) {
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " SCR=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->bc.screen);
+        crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '(');
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), crash_screen_name(rep->bc.screen));
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), ") LIB=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->bc.active_lib);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " FLAGS=");
+        crash_put_hex(hdr, &hp, (uint32_t)sizeof(hdr), rep->bc.flags, 2);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " UP_MS=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->bc.uptime_ms);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " BC_VBAT=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->bc.vbat_mv);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " TAG=");
+        for (uint32_t i = 0u; i < (uint32_t)sizeof(rep->bc.tag) && rep->bc.tag[i] != '\0'; i++) {
+            crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), crash_sanitize_char(rep->bc.tag[i]));
+        }
+    }
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '\n');
+
+    if (ring_ok) {
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "--- LOG RING (widx=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), widx);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " drop=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), drop);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " len=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), ring_len);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), ") ---\n");
+    } else {
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "--- LOG RING (unavailable) ---\n");
+    }
+
+    int need_nl = 0;
+    if (ring_len > 0u) {
+        char last_c = log_ring->buf[(widx - 1u) & (OPENFW_LOG_SIZE - 1u)];
+        if (last_c != '\n') {
+            need_nl = 1;
+        }
+    }
+    const char *ftr = need_nl ? "\n=== END CRASH REPORT ===\n\n"
+                              : "=== END CRASH REPORT ===\n\n";
+    uint32_t ftr_len   = crash_str_len(ftr);
+    uint32_t new_bytes = hp + ring_len + ftr_len;
+
+    /* Distinguish missing crash.log (1) from transient SD read failure (-1) so
+     * a temporary read glitch can never overwrite readable crash history. */
+    exfat_dir_pos_t dpos = { 0 };
+    exfat_entry_t   old_ent;
+    int find_rc = exfat_find_in_dir_resume(vol, &cas_dir, "crash.log", &dpos, 0, 0, &old_ent);
+    if (find_rc < 0) {
+        return -1;
+    }
+    if (find_rc == 0 && old_ent.is_dir) {
+        return -1;
+    }
+    int have_old = (find_rc == 0 && old_ent.size > 0u) ? 1 : 0;
+
+    /* Idempotency guard: if a prior exfat_replace_file() already published this exact
+     * report before post-publish cleanup failed, avoid appending a duplicate copy. */
+    if (have_old && old_ent.size >= (uint64_t)new_bytes &&
+        old_ent.valid_data_len >= old_ent.size && hp > 0u) {
+        char     chk[256];
+        uint32_t chk_want = (hp < (uint32_t)sizeof(chk)) ? hp : (uint32_t)sizeof(chk);
+        uint32_t chk_got  = 0u;
+        uint64_t rep_off  = old_ent.size - (uint64_t)new_bytes;
+        if (exfat_read_file(vol, &old_ent, rep_off, chk, chk_want, &chk_got) != 0) {
+            return -1;
+        }
+        if (chk_got == chk_want) {
+            int same = 1;
+            for (uint32_t i = 0u; i < chk_want; i++) {
+                if (chk[i] != hdr[i]) {
+                    same = 0;
+                    break;
+                }
+            }
+            if (same) {
+                (void)exfat_delete_file(vol, "/cassini", "crash.tmp");
+                return 0;
+            }
+        }
+    }
+
+    (void)exfat_delete_file(vol, "/cassini", "crash.tmp");
+    exfat_writer_t w;
+    if (exfat_create_file(vol, "/cassini", "crash.tmp", &w) != 0) {
+        return -1;
+    }
+
+    if (have_old) {
+        if (crash_copy_old_tail(vol, &old_ent, new_bytes, &w) != 0) {
+            goto fail_writer;
+        }
+    }
+
+    if (exfat_write(&w, hdr, hp) != 0) {
+        goto fail_writer;
+    }
+    if (ring_len > 0u) {
+        if (!wrapped) {
+            if (crash_write_ring_slice(&w, log_ring->buf, 0u, ring_len) != 0) {
+                goto fail_writer;
+            }
+        } else {
+            uint32_t start     = widx & (OPENFW_LOG_SIZE - 1u);
+            uint32_t first_len = OPENFW_LOG_SIZE - start;
+            if (crash_write_ring_slice(&w, log_ring->buf, start, first_len) != 0 ||
+                (start > 0u && crash_write_ring_slice(&w, log_ring->buf, 0u, start) != 0)) {
+                goto fail_writer;
+            }
+        }
+    }
+    if (exfat_write(&w, ftr, ftr_len) != 0) {
+        goto fail_writer;
+    }
+    if (exfat_close_file(&w) != 0) {
+        goto fail_writer;
+    }
+    if (exfat_replace_file(vol, "/cassini", "crash.tmp", "crash.log") != 0) {
+        (void)exfat_delete_file(vol, "/cassini", "crash.tmp");
+        return -1;
+    }
+    return 0;
+
+fail_writer:
+    (void)exfat_abort_writer(&w);
+    (void)exfat_delete_file(vol, "/cassini", "crash.tmp");
+    return -1;
 }

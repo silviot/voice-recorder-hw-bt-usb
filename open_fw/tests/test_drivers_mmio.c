@@ -985,14 +985,23 @@ static void test_wdt_timer(void)
     g_soc.aon_wdt_pmu_rst_cmd = 0u;
     wdt_start_reset(16u, 0x2Fu);
     assert(g_soc.aon_wdt_pmu_rst_cmd == 0xAF20u);
+    assert(g_wdt_soft_armed == 0u); /* Only armed on >= 28 s runtime WDT */
     assert(g_soc.wdt_en == 1u);
     assert(g_soc.wdt_mode == 0x2001u);
     assert(g_soc.wdt_cfg == 0x71u);
     assert(g_soc.wdt_ctrl1 == (((0x1234u << 8) & 0x01FFFF00u) | 0x5Au));
+    g_systick_ms = 5000u;
+    wdt_start_reset(32u, 0x2Fu);
+    assert(g_wdt_soft_armed == 1u && g_wdt_last_fed_ms == 5000u);
+    g_systick_ms = 7500u;
+    wdt_feed();
+    assert(g_wdt_last_fed_ms == 7500u);
     wdt_start_reset(16u, 0u);
+    assert(g_wdt_soft_armed == 0u);
     assert(g_soc.aon_wdt_pmu_rst_cmd == 0u);
     wdt_stop();
-    assert(g_soc.wdt_cfg == 0u);
+    assert(g_soc.wdt_cfg == 0u && g_wdt_soft_armed == 0u);
+    g_systick_ms = 0u;
 
     g_soc.aon_wdt_pmu_rst_cmd = 0xAF20u;
     g_soc.aon_pll_ctrl = 0x0Fu;
@@ -1052,6 +1061,36 @@ static void test_uart_and_log_ring(void)
     assert(g_openfw_log.dropped_bytes == drop_before);
     assert(g_openfw_log.write_idx == 34u);
     assert(strncmp(&g_openfw_log.buf[25], "SRAM_ONLY", 9) == 0);
+    assert(openfw_log_is_valid() == 1);
+
+    /* Warm reboot preserves .noinit g_openfw_log across uart0_init_115200() */
+    uart0_init_115200();
+    assert(g_openfw_log.write_idx == 34u);
+    assert(openfw_log_has_wrapped() == 0);
+    assert(strncmp(g_openfw_log.buf, "BOOT\n2026 0x00804C01STALLSRAM_ONLY", 34) == 0);
+
+    /* Frozen recovery mode still transmits on UART0 without overwriting pre-crash SRAM ring */
+    g_soc.uart0_stat = 16u;
+    uint32_t tx_len_pre = g_soc.uart0_tx_len;
+    openfw_log_set_frozen(1);
+    uart0_init_115200();
+    uart0_puts("BANNER");
+    openfw_log_puts("IGNORED");
+    assert(g_soc.uart0_tx_len == tx_len_pre + 6u);
+    assert(g_openfw_log.write_idx == 34u);
+    openfw_log_set_frozen(0);
+
+    /* Wrap latch stays 1 even at exact 4096 boundary */
+    for (uint32_t i = 34u; i < OPENFW_LOG_SIZE; i++) {
+        openfw_log_putc('x');
+    }
+    assert(g_openfw_log.write_idx == OPENFW_LOG_SIZE && openfw_log_has_wrapped() == 1);
+
+    /* Corrupted cold-boot SRAM magic re-initializes cleanly */
+    g_openfw_log.magic = 0xDEADBEEFu;
+    assert(openfw_log_is_valid() == 0 && openfw_log_has_wrapped() == 0);
+    uart0_init_115200();
+    assert(openfw_log_is_valid() == 1 && g_openfw_log.write_idx == 0u);
     printf("[OK] uart + g_openfw_log MMIO\n");
 }
 

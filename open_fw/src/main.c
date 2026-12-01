@@ -124,6 +124,26 @@ static uint8_t          g_delete_dialog_open = 0u;
 static uint8_t          g_fg_rec_active     = 0u;
 static uint8_t          g_saved_hp_vol      = 18u;
 static uint8_t          g_saved_spk_vol     = 18u;
+#define PENDING_CRASH_MAGIC 0x50435248u /* "PCRH" */
+#define PENDING_CRASH_GUARD 0xC3A5u
+
+typedef struct {
+    volatile uint32_t     magic;
+    volatile uint16_t     guard;
+    uint16_t              reserved;
+    openfw_crash_report_t rep;
+} pending_crash_t;
+
+static openfw_crash_bc_t     g_crash_bc OPENFW_NOINIT;
+static pending_crash_t       g_pending_crash OPENFW_NOINIT;
+static openfw_crash_report_t g_cpu1_crash_rep;
+static uint8_t               g_crash_write_tries   = 0u;
+static uint8_t               g_cpu1_crash_captured = 0u;
+static uint8_t               g_cpu1_crash_logged   = 0u;
+static uint8_t               g_cpu1_crash_tries    = 0u;
+static void                  flush_pending_boot_crash(void);
+static void                  capture_cpu1_crash_if_needed(void);
+static void                  flush_cpu1_crash_if_needed(void);
 #define APM_FLAG_DONE_SYNCED    0x01u
 #define APM_FLAG_COMMIT_PENDING 0x02u
 #define APM_FLAG_WAS_DONE       0x04u
@@ -364,6 +384,9 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
        ) {
         save_persisted_state();
     }
+    capture_cpu1_crash_if_needed();
+    flush_pending_boot_crash();
+    flush_cpu1_crash_if_needed();
     (void)sd_flush(&g_sd_card);
     pmu_soft_poweroff();
 }
@@ -763,8 +786,171 @@ static int vbus_present_cached(uint32_t now_ms)
     return g_cached_vbus;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define CRASH_BC_BARRIER() __asm__ volatile ("" ::: "memory")
+#else
+#define CRASH_BC_BARRIER() do { } while (0)
+#endif
+
+static void crash_bc_set_tag(const char *src)
+{
+    if (!src || src[0] == '\0') {
+        g_crash_bc.tag[0] = '\0';
+        return;
+    }
+    int len = 0;
+    while (src[len] != '\0') {
+        len++;
+    }
+    const char *p = (len > 15) ? (src + (len - 15)) : src;
+    copy_cstr(g_crash_bc.tag, (int)sizeof(g_crash_bc.tag), p);
+}
+
+static void crash_bc_update_ex(ui_screen_id_t scr, const char *override_tag)
+{
+    uint8_t flg = 0u;
+    if (recorder_is_active()) {
+        flg |= OPENFW_CRASH_FLG_REC;
+    }
+    if (scr == UI_SCR_PLAYER && g_ui.play_state == 0u) {
+        flg |= OPENFW_CRASH_FLG_PLAY;
+    }
+    if (usb_msc_is_active()) {
+        flg |= OPENFW_CRASH_FLG_USB;
+    }
+#if OPENFW_BT_HP
+    if (bt_hp_active()) {
+        flg |= OPENFW_CRASH_FLG_BT_HP;
+    }
+    if (g_bt_bg.active || scr == UI_SCR_BT) {
+        flg |= OPENFW_CRASH_FLG_BT_PHONE;
+    }
+#endif
+    /* Invalidate sentinel before mutating fields so faults never see torn state */
+    *(volatile uint32_t *)&g_crash_bc.magic = 0u;
+    *(volatile uint16_t *)&g_crash_bc.guard = 0u;
+    CRASH_BC_BARRIER();
+
+    g_crash_bc.uptime_ms  = millis();
+    g_crash_bc.screen     = (uint8_t)scr;
+    g_crash_bc.active_lib = (g_loc_v2.active_lib < OPENFW_LIB_COUNT)
+                          ? g_loc_v2.active_lib
+                          : OPENFW_LIB_FILES;
+    g_crash_bc.flags      = flg;
+    g_crash_bc.reserved   = 0u;
+    g_crash_bc.vbat_mv    = g_ui.batt_mv;
+    if (recorder_is_active()) {
+        crash_bc_set_tag(recorder_get_filename());
+    } else if (override_tag && override_tag[0] != '\0') {
+        crash_bc_set_tag(override_tag);
+    } else if (scr == UI_SCR_PLAYER) {
+        crash_bc_set_tag(g_ui.play_file.filename);
+    } else if (scr == UI_SCR_FILES && g_browse_dir[0] != '\0') {
+        crash_bc_set_tag(g_browse_dir);
+    } else if (scr == UI_SCR_USB) {
+        crash_bc_set_tag("USB_MSC");
+    } else if (scr == UI_SCR_BT) {
+        crash_bc_set_tag("BT_PHONE");
+    } else {
+        g_crash_bc.tag[0] = '\0';
+    }
+
+    CRASH_BC_BARRIER();
+    *(volatile uint16_t *)&g_crash_bc.guard = OPENFW_CRASH_BC_GUARD;
+    *(volatile uint32_t *)&g_crash_bc.magic = OPENFW_CRASH_BC_MAGIC;
+}
+
+static void crash_bc_update(ui_screen_id_t scr)
+{
+    crash_bc_update_ex(scr, 0);
+}
+
+static int pending_crash_is_valid(void)
+{
+    return (g_pending_crash.magic == PENDING_CRASH_MAGIC &&
+            g_pending_crash.guard == PENDING_CRASH_GUARD) ? 1 : 0;
+}
+
+static void flush_pending_boot_crash(void)
+{
+    if (!pending_crash_is_valid() || !g_sd_mounted || recorder_is_active() ||
+        g_crash_write_tries >= 2u) {
+        return;
+    }
+    g_crash_write_tries++;
+    g_pending_crash.rep.fw_ver = BOARD_FW_VERSION_STR;
+    uint32_t f_code = g_pending_crash.rep.fault_code;
+    uint32_t f_pc   = g_pending_crash.rep.pc;
+    uint32_t f_lr   = g_pending_crash.rep.lr;
+    int rc = openfw_crash_log_append(&g_exfat_vol, &g_pending_crash.rep, &g_openfw_log);
+    if (rc == 0) {
+        g_pending_crash.magic = 0u;
+        g_pending_crash.guard = 0u;
+        g_crash_write_tries   = 0u;
+        openfw_log_set_frozen(0);
+        (void)sd_flush(&g_sd_card);
+        openfw_log_puts("\nPREV_FAULT=");
+        openfw_log_hex(f_code);
+        openfw_log_puts(" PC=");
+        openfw_log_hex(f_pc);
+        openfw_log_puts(" LR=");
+        openfw_log_hex(f_lr);
+        openfw_log_puts(" CRASH_LOG=saved\n");
+    } else if (g_crash_write_tries >= 2u) {
+        openfw_log_set_frozen(0);
+        openfw_log_puts("CRASH_LOG: /cassini/crash.log write failed\n");
+    }
+}
+
+static void capture_cpu1_crash_if_needed(void)
+{
+    if (!g_cpu1_faulted || g_cpu1_crash_captured) {
+        return;
+    }
+    g_cpu1_crash_captured = 1u;
+    openfw_crash_report_t rep = { 0 };
+    rtc_get(&rep.dt);
+    sanitize_rtc(&rep.dt);
+    rep.fw_ver       = BOARD_FW_VERSION_STR;
+    rep.fault_code   = OPENFW_FAULT_CPU1_BASE | (g_cpu1_faulted & 0xFFu);
+    rep.pc           = g_cpu1_fault_pc;
+    rep.cfsr         = g_cpu1_fault_cfsr;
+    rep.vbat_mv      = g_ui.batt_mv ? g_ui.batt_mv : (uint16_t)pmu_read_vbat_mv();
+    rep.pmu_pon0     = pmu_read_reg(0x27u);
+    rep.pmu_pon1     = pmu_read_reg(0x28u);
+    rep.pmu_poff     = pmu_read_reg(0x29u);
+    rep.pmu_24       = pmu_read_reg(0x24u);
+    rep.pmu_26       = pmu_read_reg(0x26u);
+    rep.ring_wrapped = (uint8_t)openfw_log_has_wrapped();
+    rep.has_bc       = (uint8_t)openfw_crash_bc_is_valid(&g_crash_bc);
+    if (rep.has_bc) {
+        rep.bc = g_crash_bc;
+    }
+    g_cpu1_crash_rep = rep;
+}
+
+static void flush_cpu1_crash_if_needed(void)
+{
+    capture_cpu1_crash_if_needed();
+    if (!g_cpu1_crash_captured || g_cpu1_crash_logged || !g_sd_mounted || recorder_is_active() ||
+        g_cpu1_crash_tries >= 2u) {
+        return;
+    }
+    g_cpu1_crash_tries++;
+    g_cpu1_crash_rep.fw_ver = BOARD_FW_VERSION_STR;
+    if (openfw_crash_log_append(&g_exfat_vol, &g_cpu1_crash_rep, &g_openfw_log) == 0) {
+        g_cpu1_crash_logged = 1u;
+        g_cpu1_crash_tries  = 0u;
+        (void)sd_flush(&g_sd_card);
+        openfw_log_puts("CRASH_LOG: CPU1 saved\n");
+    } else {
+        openfw_log_puts("CRASH_LOG: CPU1 write failed\n");
+    }
+}
+
 static void refresh_telemetry(void)
 {
+    capture_cpu1_crash_if_needed();
     rtc_get(&g_ui.now);
     sanitize_rtc(&g_ui.now);
     uint32_t mv = pmu_read_vbat_mv();
@@ -791,6 +977,7 @@ static void refresh_telemetry(void)
         uint32_t sec_per_mb = (g_ui.cfg.channels == 1u) ? 33u : 16u;
         g_ui.sd_free_sec    = g_sd_free_mb * sec_per_mb;
     }
+    crash_bc_update((ui_screen_id_t)g_ui_screen);
 }
 
 static void apply_cfg_to_recorder(void)
@@ -2178,7 +2365,9 @@ static void probe_microsd_mount_only(int log_uart, uint32_t *out_sd_us, uint32_t
         return;
     }
     if (out_mnt_us) *out_mnt_us = (uint32_t)(us_timer_now() - t1);
-    g_sd_mounted = 1;
+    g_sd_mounted        = 1;
+    g_crash_write_tries = 0u;
+    g_cpu1_crash_tries  = 0u;
     sweep_stale_xrec_temps();
 }
 
@@ -2539,7 +2728,10 @@ static int run_usb_msc_mode(int auto_mode)
     if (g_sd_card.initialized) {
         apmem_invalidate_cache();
         g_sd_mounted = (exfat_mount(&g_exfat_vol, &g_sd_blkdev) == 0) ? 1 : 0;
-        if (!g_sd_mounted) {
+        if (g_sd_mounted) {
+            g_crash_write_tries = 0u;
+            g_cpu1_crash_tries  = 0u;
+        } else {
             probe_microsd_internal(0);
         }
     }
@@ -2676,6 +2868,7 @@ static void run_bt_xrec_mode(void)
     }
 #endif
     g_ui_screen   = UI_SCR_BT;
+    crash_bc_update(UI_SCR_BT);
     g_ui.bt_state = 0u;
     g_ui.bt_xfer_name[0] = '\0';
     g_ui.bt_xfer_done    = 0u;
@@ -4967,6 +5160,7 @@ static void apm_abort_start(void)
 static void apm_player_tick(uint32_t now_ms)
 {
     backlight_update();
+    crash_bc_update(UI_SCR_PLAYER);
     if (g_ui.play_state == 0u || g_ui.play_scrub_speed != 0) {
 #if !OPENFW_UNATTENDED_DEV
         g_poweroff_activity_ms = now_ms;
@@ -5098,6 +5292,7 @@ static void apm_begin_track(const char *dir, ui_file_entry_t *file,
     g_ui.play_file = *file;
     g_ui.play_file.filename[0] = '\0';
     g_ui.play_state = 0u;
+    crash_bc_update_ex(UI_SCR_PLAYER, file->filename);
     apmem_sched_start(&g_apm.sched, millis(), file->resume_sec);
     g_ui.play_tick_cb = apm_player_tick;
 }
@@ -6502,6 +6697,18 @@ int openfw_main(void)
     openfw_mmio_wr32(AON_BACKUP_ADDR(7u), OPENFW_BOOT_STRIKE_MAGIC | ((boot_strikes + 1u) & 0xFFFFu));
     g_openfw_boot_strike_counted = 1u;
 
+    /* Snapshot any warm-reset .noinit breadcrumbs before re-arming for this boot */
+    g_crash_write_tries   = 0u;
+    g_cpu1_crash_captured = 0u;
+    g_cpu1_crash_logged   = 0u;
+    g_cpu1_crash_tries    = 0u;
+    openfw_log_set_frozen(0);
+    openfw_crash_bc_t prev_bc = { 0 };
+    int has_prev_bc = openfw_crash_bc_is_valid(&g_crash_bc);
+    if (has_prev_bc) {
+        prev_bc = g_crash_bc;
+    }
+
     uint32_t prev_f0     = openfw_mmio_rd32(AON_BACKUP_ADDR(0u));
     uint32_t prev_pc     = openfw_mmio_rd32(AON_BACKUP_ADDR(1u));
     uint32_t prev_lr     = openfw_mmio_rd32(AON_BACKUP_ADDR(2u));
@@ -6509,17 +6716,64 @@ int openfw_main(void)
     uint32_t prev_bfar   = openfw_mmio_rd32(AON_BACKUP_ADDR(4u));
     uint32_t prev_in_exp = openfw_mmio_rd32(AON_BACKUP_ADDR(5u));
     int has_prev_fault = ((prev_f0 & OPENFW_FAULT_MAGIC_MASK) == OPENFW_FAULT_MAGIC_BASE) ? 1 : 0;
+    uint8_t pre_crash_wrapped = (uint8_t)openfw_log_has_wrapped();
     if (has_prev_fault) {
         g_prev_fault_code = prev_f0;
-        openfw_mmio_wr32(AON_BACKUP_ADDR(0u), 0u);
     } else {
         g_prev_fault_code = 0u;
     }
 
     systick_init(96000000u); /* Boosted in .ram_boot: PLL0 192 MHz / 2 */
     rtc_ensure_running();
-    uint8_t boot_pmu24 = pmu_read_reg(0x24u);
-    uint8_t boot_pmu26 = pmu_read_reg(0x26u);
+    uint8_t  boot_pmu_pon0 = pmu_read_reg(0x27u);
+    uint8_t  boot_pmu_pon1 = pmu_read_reg(0x28u);
+    uint8_t  boot_pmu_poff = pmu_read_reg(0x29u);
+    uint8_t  boot_pmu24    = pmu_read_reg(0x24u);
+    uint8_t  boot_pmu26    = pmu_read_reg(0x26u);
+    uint32_t boot_vbat_mv  = pmu_read_vbat_mv();
+
+    /* Publish .noinit pending crash BEFORE clearing AON_BACKUP(0) or breadcrumbs so
+     * a warm reset during recovery boot (SD/LCD init) never loses the fault report. */
+    if (has_prev_fault) {
+        g_pending_crash.magic = 0u;
+        g_pending_crash.guard = 0u;
+        CRASH_BC_BARRIER();
+        openfw_crash_report_t rep = { 0 };
+        rtc_get(&rep.dt);
+        sanitize_rtc(&rep.dt);
+        rep.fw_ver       = BOARD_FW_VERSION_STR;
+        rep.fault_code   = prev_f0;
+        rep.pc           = prev_pc;
+        rep.lr           = prev_lr;
+        rep.cfsr         = prev_cfsr;
+        rep.bfar         = prev_bfar;
+        rep.in_exp       = prev_in_exp;
+        rep.strike       = boot_strikes + 1u;
+        rep.vbat_mv      = boot_vbat_mv;
+        rep.pmu_pon0     = boot_pmu_pon0;
+        rep.pmu_pon1     = boot_pmu_pon1;
+        rep.pmu_poff     = boot_pmu_poff;
+        rep.pmu_24       = boot_pmu24;
+        rep.pmu_26       = boot_pmu26;
+        rep.ring_wrapped = pre_crash_wrapped;
+        rep.has_bc       = (uint8_t)has_prev_bc;
+        if (has_prev_bc) {
+            rep.bc = prev_bc;
+        }
+        g_pending_crash.rep = rep;
+        CRASH_BC_BARRIER();
+        g_pending_crash.guard = PENDING_CRASH_GUARD;
+        g_pending_crash.magic = PENDING_CRASH_MAGIC;
+        CRASH_BC_BARRIER();
+        openfw_mmio_wr32(AON_BACKUP_ADDR(0u), 0u);
+    }
+    *(volatile uint32_t *)&g_crash_bc.magic = 0u;
+    *(volatile uint16_t *)&g_crash_bc.guard = 0u;
+    if (pending_crash_is_valid() && openfw_log_is_valid()) {
+        /* Keep pre-crash SRAM ring frozen until g_pending_crash commits to SD */
+        openfw_log_set_frozen(1);
+    }
+
     pmu_unattended_init();
     wdt_start_reset(32u, 0x2Fu);
     wdt_feed();
@@ -6538,13 +6792,13 @@ int openfw_main(void)
     uart0_puts(" CPU_ID=");
     uart0_put_u32(openfw_mmio_rd32(SYSCTL_CPU_ID_ADDR));
     uart0_puts(" VBAT_MV=");
-    uart0_put_u32(pmu_read_vbat_mv());
+    uart0_put_u32(boot_vbat_mv);
     uart0_puts(" PMU_PON=");
-    uart0_put_hex(pmu_read_reg(0x27u));
+    uart0_put_hex(boot_pmu_pon0);
     uart0_puts("/");
-    uart0_put_hex(pmu_read_reg(0x28u));
+    uart0_put_hex(boot_pmu_pon1);
     uart0_puts(" PMU_POFF=");
-    uart0_put_hex(pmu_read_reg(0x29u));
+    uart0_put_hex(boot_pmu_poff);
     uart0_puts(" PMU_24=");
     uart0_put_hex(boot_pmu24);
     uart0_puts(" PMU_26=");
@@ -6610,6 +6864,7 @@ int openfw_main(void)
         uart0_puts("f\n");
     }
     load_persisted_state();
+    flush_pending_boot_crash();
 #if OPENFW_BT_HP
     bt_hp_set_boot_volume(&g_exfat_vol, &g_sd_mounted);
     g_ui.bt_out_mode = bt_hp_out_mode();                   /* SD:/bt_hp_cfg.bin (not settings.bin, design §6.6) */
@@ -7992,6 +8247,8 @@ int openfw_main(void)
             int     prev_chg = g_ui.charging;
             int     prev_hp  = g_ui.hp_plugged;
             refresh_telemetry();
+            flush_pending_boot_crash();
+            flush_cpu1_crash_if_needed();
 
             int rec_lb = openfw_rec_lowbatt_step(&g_rec_lowbatt, g_ui.batt_mv);
             if (rec_lb) {
@@ -8016,6 +8273,7 @@ int openfw_main(void)
 
         if (dirty && !g_screen_off) {
             if (!cpu1_ui_is_busy()) {
+                crash_bc_update(scr);
                 ui_render_screen(scr, &g_ui);
                 dirty = 0;
             }
