@@ -191,6 +191,22 @@ typedef enum {
     UI_STR_HSP_NO_SD,
     UI_STR_HSP_BUSY,
 
+    /* M3: Home Books/Music/Sync, Grouped Library & Compact Footers */
+    UI_STR_BOOKS_AUTHORS_FMT,  /* "%u books · %u authors" */
+    UI_STR_MUSIC_STATS_FMT,    /* "%u tracks · %u albums" */
+    UI_STR_SHUFFLE_ALL,        /* "Shuffle all" */
+    UI_STR_OTHER_GROUP,        /* "Other" */
+    UI_STR_LOOSE_TRACKS,       /* "Loose tracks" */
+    UI_STR_CHAPTERS_FMT,       /* "%u chapters" */
+    UI_STR_TRACKS_FMT,         /* "%u tracks" */
+    UI_STR_CH_OF_FMT,          /* "ch %u of %u" */
+    UI_STR_TRK_OF_FMT,         /* "%u of %u" */
+    UI_STR_OPEN,               /* "Open" */
+    UI_STR_RESUME,             /* "Resume" */
+    UI_STR_FINISHED,           /* "Finished" */
+    UI_STR_UNSYNCED_FMT,       /* "%u unsynced" */
+    UI_STR_STORAGE_ERR_USB,    /* "Storage error · connect USB" */
+
     UI_STR_COUNT
 } ui_str_id_t;
 

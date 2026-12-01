@@ -15,7 +15,7 @@ static uint16_t s_draw_buf[BOARD_DISP_HOR_RES * BOARD_DISP_BUF_LINES]
 static int           s_port_inited = 0;
 static lv_display_t *s_disp        = NULL;
 
-static void blit_frame_area(int32_t left, int32_t top, int32_t width, int32_t height)
+OPENFW_FASTFUNC static void blit_frame_area(int32_t left, int32_t top, int32_t width, int32_t height)
 {
     const uint16_t *pixels = &s_draw_buf[top * BOARD_DISP_HOR_RES + left];
 #ifndef OPENFW_HOST_MMIO
@@ -60,7 +60,7 @@ static int32_t  s_tr_cols = BOARD_DISP_HOR_RES; /* incoming columns already in G
 static uint32_t s_tr_start_ms;
 
 /* Blit incoming columns [from, to) counted in push order (from the entering edge). */
-static void tr_write_cols(int32_t from, int32_t to)
+OPENFW_FASTFUNC static void tr_write_cols(int32_t from, int32_t to)
 {
     if (to <= from) return;
     int32_t left = (s_tr_dir == UI_TRANSITION_BACK) ? BOARD_DISP_HOR_RES - to : from;
@@ -70,7 +70,7 @@ static void tr_write_cols(int32_t from, int32_t to)
 /* One 2-px step. Columns k < offset-2 are on screen as the new page, k >= offset
  * still show the old page, and the two in between sit in the hidden lines, so
  * those two can be written before the scroll moves them into view. */
-static void tr_step(void)
+OPENFW_FASTFUNC static void tr_step(void)
 {
     int32_t upto = LV_MIN(s_tr_offset, BOARD_DISP_HOR_RES);
     if (upto > s_tr_cols) {
@@ -88,7 +88,7 @@ static void tr_step(void)
 }
 
 /* Ease-out cubic: moves immediately, settles gently. */
-static int32_t tr_target(uint32_t now_ms)
+OPENFW_FASTFUNC static int32_t tr_target(uint32_t now_ms)
 {
     uint32_t t = now_ms - s_tr_start_ms;
     if (t >= TR_MS) return TR_TRAVEL;
@@ -97,12 +97,12 @@ static int32_t tr_target(uint32_t now_ms)
     return (int32_t)((uint32_t)TR_TRAVEL * e >> 10) & ~(TR_STEP - 1);
 }
 
-static void tr_advance(int32_t target)
+OPENFW_FASTFUNC static void tr_advance(int32_t target)
 {
     while (s_tr_active && s_tr_offset < target) tr_step();
 }
 
-void ui_transition(ui_transition_t dir)
+OPENFW_FASTFUNC void ui_transition(ui_transition_t dir)
 {
     /* Fast-forward an unfinished push (its frame is still in s_draw_buf). */
     tr_advance(TR_TRAVEL);
@@ -111,12 +111,12 @@ void ui_transition(ui_transition_t dir)
     s_tr_cols = s_tr_pending ? 0 : BOARD_DISP_HOR_RES;
 }
 
-bool ui_transition_busy(void)
+OPENFW_FASTFUNC bool ui_transition_busy(void)
 {
     return s_tr_pending || s_tr_active;
 }
 
-static void tr_start(void)
+OPENFW_FASTFUNC static void tr_start(void)
 {
     s_tr_pending = false;
     s_tr_active = true;
@@ -124,7 +124,7 @@ static void tr_start(void)
     s_tr_start_ms = lv_tick_get();
 }
 
-static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
+OPENFW_FASTFUNC static void ui_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     uint16_t x = (uint16_t)area->x1;
     uint16_t y = (uint16_t)area->y1;
@@ -171,7 +171,7 @@ void ui_port_init(void)
 
 lv_display_t *ui_port_get_display(void) { return s_disp; }
 
-void ui_port_task_handler(void)
+OPENFW_FASTFUNC void ui_port_task_handler(void)
 {
     if (!s_port_inited) {
         return;
@@ -185,7 +185,7 @@ void ui_port_task_handler(void)
     }
 }
 
-uint32_t ui_port_anim_period_ms(void)
+OPENFW_FASTFUNC uint32_t ui_port_anim_period_ms(void)
 {
     if (!s_port_inited) {
         return 0u;
@@ -199,7 +199,7 @@ uint32_t ui_port_anim_period_ms(void)
     return 0u;
 }
 
-int ui_port_is_animating(void)
+OPENFW_FASTFUNC int ui_port_is_animating(void)
 {
     if (!s_port_inited) {
         return 0;
@@ -207,7 +207,7 @@ int ui_port_is_animating(void)
     return (s_tr_active || lv_anim_count_running() > 0u) ? 1 : 0;
 }
 
-void ui_port_render_now(void)
+OPENFW_FASTFUNC void ui_port_render_now(void)
 {
     if (!s_port_inited || !s_disp) {
         return;

@@ -44,6 +44,9 @@ typedef struct {
         int16_t         spec_pcm[UI_SPEC_FFT_N * 2u];
     } payload;
 } cpu1_ui_slot_t;
+#if defined(__arm__) && defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+_Static_assert(sizeof(cpu1_ui_slot_t) <= 2416u, "cpu1_ui_slot_t must not grow in .bss_hi");
+#endif
 
 volatile uint32_t g_cpu1_alive        = 0u;
 volatile uint32_t g_cpu1_faulted      = 0u;
@@ -155,7 +158,7 @@ static void cpu1_entry_c(void) __attribute__((noreturn, used));
 static void cpu1_fault_asm(void) __attribute__((naked, used));
 static void cpu1_fault_c(const uint32_t *frame, uint32_t ipsr) __attribute__((noreturn, used));
 
-__attribute__((section(".data"), aligned(512), used))
+__attribute__((section(".data.cpu1_isr_vector"), aligned(128), used))
 static uint32_t g_cpu1_isr_vector[16] = {
     (uint32_t)(uintptr_t)&g_cpu1_stack[CPU1_STACK_WORDS], /*  0: Initial MSP */
     (uint32_t)(uintptr_t)cpu1_trampoline,                 /*  1: Reset */
@@ -354,11 +357,6 @@ static void cpu1_entry_c(void)
                 g_ui_max_render_us = dt_us;
             }
             g_ui_frames++;
-            {
-                lv_mem_monitor_t mon;
-                lv_mem_monitor(&mon);
-                g_ui_heap_used = (uint32_t)(mon.total_size - mon.free_size);
-            }
             s_cpu1_anim_period_ms = ui_port_anim_period_ms();
 
             cpu1_ipc_finish_read(&s_ipc, seq);
@@ -445,6 +443,23 @@ static void cpu1_submit_slot(uint8_t kind, ui_screen_id_t scr, const ui_model_t 
     if (kind == CPU1_CMD_RENDER &&
         (scr == UI_SCR_FILES || scr == UI_SCR_DELETE) &&
         m->files != NULL && m->file_count > 0) {
+        if (slot->model.file_sel_total == 0u && m->files_is_grouped &&
+            m->files_offset == 0 && (m->files_cap <= 0 || m->files_cap >= m->file_count)) {
+            int sel_disp = m->file_sel;
+            if (sel_disp < 0) sel_disp = 0;
+            if (sel_disp >= m->file_count) sel_disp = m->file_count - 1;
+            uint16_t n_sel = 0u, cur_n = 0u;
+            for (int i = 0; i < m->file_count; i++) {
+                if (!m->files[i].is_header) {
+                    n_sel++;
+                    if (i <= sel_disp) cur_n = n_sel;
+                }
+            }
+            if (n_sel > 0u) {
+                slot->model.file_sel_total = n_sel;
+                slot->model.file_sel_ord   = (cur_n > 0u) ? cur_n : 1u;
+            }
+        }
         int base = 0;
         if (scr == UI_SCR_DELETE) {
             if (m->file_sel >= 0 && m->file_sel < m->file_count) {

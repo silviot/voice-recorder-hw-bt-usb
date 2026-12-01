@@ -30,6 +30,7 @@ SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -91,6 +92,13 @@ EXTRA_CODEPOINTS = [
     0x25C0,  # ◀
     0x25CF,  # ●
     0x2713,  # ✓
+    0xE000,  # PUA: Files tile icon
+    0xE001,  # PUA: Books tile icon
+    0xE002,  # PUA: Music tile icon
+    0xE003,  # PUA: Setup tile icon
+    0xE004,  # PUA: BT / Sync tile icon
+    0xE005,  # PUA: Shuffle badge/icon
+    0xE006,  # PUA: Headphones icon
 ]
 
 
@@ -105,9 +113,219 @@ def pick_font(override: str | None, candidates: list[str]) -> str:
     raise FileNotFoundError(f"No suitable TTF font found in: {candidates}")
 
 
+def _in_rect(x: float, y: float, rx: float, ry: float, rw: float, rh: float) -> bool:
+    return rx <= x <= rx + rw and ry <= y <= ry + rh
+
+
+def _in_circle(x: float, y: float, cx: float, cy: float, r: float) -> bool:
+    dx = x - cx
+    dy = y - cy
+    return dx * dx + dy * dy <= r * r
+
+
+def _in_rrect(x: float, y: float, rx: float, ry: float, rw: float, rh: float, r: float) -> bool:
+    if not _in_rect(x, y, rx, ry, rw, rh):
+        return False
+    r = min(r, rw * 0.5, rh * 0.5)
+    if r <= 0.0:
+        return True
+    cx = min(max(x, rx + r), rx + rw - r)
+    cy = min(max(y, ry + r), ry + rh - r)
+    dx = x - cx
+    dy = y - cy
+    return dx * dx + dy * dy <= r * r
+
+
+def _dist_seg(px: float, py: float, x0: float, y0: float, x1: float, y1: float) -> float:
+    vx = x1 - x0
+    vy = y1 - y0
+    l2 = vx * vx + vy * vy
+    if l2 <= 1e-9:
+        return math.hypot(px - x0, py - y0)
+    t = ((px - x0) * vx + (py - y0) * vy) / l2
+    t = min(1.0, max(0.0, t))
+    return math.hypot(px - (x0 + t * vx), py - (y0 + t * vy))
+
+
+def _in_tri(px: float, py: float, x0: float, y0: float, x1: float, y1: float, x2: float, y2: float) -> bool:
+    d0 = (px - x1) * (y0 - y1) - (x0 - x1) * (py - y1)
+    d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2)
+    d2 = (px - x0) * (y2 - y0) - (x2 - x0) * (py - y0)
+    has_neg = (d0 < 0.0) or (d1 < 0.0) or (d2 < 0.0)
+    has_pos = (d0 > 0.0) or (d1 > 0.0) or (d2 > 0.0)
+    return not (has_neg and has_pos)
+
+
+def _pua_hit(cp: int, x: float, y: float, s: float) -> bool:
+    if cp == 0xE000:  # FILES: 3 list rows (dot + rounded bar)
+        for ry in (0.18 * s, 0.50 * s, 0.82 * s):
+            if _in_circle(x, y, 0.12 * s, ry, max(0.85, 0.09 * s)):
+                return True
+            bh = max(1.15, 0.14 * s)
+            if _in_rrect(x, y, 0.30 * s, ry - bh * 0.5, 0.66 * s, bh, max(0.55, 0.07 * s)):
+                return True
+        return False
+
+    if cp == 0xE001:  # BOOK: rounded cover minus spine groove and title slot
+        if not _in_rrect(x, y, 0.12 * s, 0.04 * s, 0.76 * s, 0.92 * s, 0.10 * s):
+            return False
+        spine_w = max(1.05, 0.10 * s)
+        if _in_rect(x, y, 0.30 * s, 0.10 * s, spine_w, 0.80 * s):
+            return False
+        if _in_rect(x, y, 0.45 * s, 0.22 * s, 0.31 * s, max(1.0, 0.10 * s)):
+            return False
+        return True
+
+    if cp == 0xE002:  # MUSIC: beamed eighth notes
+        t = max(1.2, 0.12 * s)
+        bh = max(1.3, 0.16 * s)
+        if _in_rect(x, y, 0.42 * s - t * 0.5, 0.08 * s, t, 0.66 * s):
+            return True
+        if _in_rect(x, y, 0.88 * s - t * 0.5, 0.0, t, 0.62 * s):
+            return True
+        if _in_rect(x, y, 0.42 * s - t * 0.5, 0.02 * s, 0.46 * s + t, bh):
+            return True
+        if _in_circle(x, y, 0.28 * s, 0.76 * s, 0.17 * s):
+            return True
+        if _in_circle(x, y, 0.74 * s, 0.64 * s, 0.17 * s):
+            return True
+        return False
+
+    if cp == 0xE003:  # SETUP: 3 slider tracks with hollowed ring knobs
+        knobs = ((0.18 * s, 0.68 * s), (0.50 * s, 0.30 * s), (0.82 * s, 0.52 * s))
+        r_out = max(1.35, 0.145 * s)
+        r_in = max(0.55, 0.068 * s)
+        for ry, kx in knobs:
+            dx = x - kx
+            dy = y - ry
+            d2 = dx * dx + dy * dy
+            if d2 <= r_out * r_out:
+                return d2 >= r_in * r_in
+        th = max(1.05, 0.10 * s)
+        for ry, _ in knobs:
+            if _in_rect(x, y, 0.04 * s, ry - th * 0.5, 0.92 * s, th):
+                return True
+        return False
+
+    if cp == 0xE004:  # BT: classic Bluetooth rune
+        m = 0.48 * s
+        hw = max(0.62, 0.055 * s)
+        segs = (
+            (m, 0.06 * s, m, 0.94 * s),
+            (m, 0.06 * s, 0.76 * s, 0.30 * s),
+            (0.76 * s, 0.30 * s, 0.22 * s, 0.72 * s),
+            (m, 0.94 * s, 0.76 * s, 0.70 * s),
+            (0.76 * s, 0.70 * s, 0.22 * s, 0.28 * s),
+        )
+        return any(_dist_seg(x, y, x0, y0, x1, y1) <= hw for x0, y0, x1, y1 in segs)
+
+    if cp == 0xE005:  # SHUFFLE: crossed arrows with gap + arrowheads
+        hw = max(0.62, 0.065 * s)
+        segs = (
+            (0.0, 0.74 * s, 0.26 * s, 0.74 * s),
+            (0.26 * s, 0.74 * s, 0.62 * s, 0.26 * s),
+            (0.62 * s, 0.26 * s, 0.80 * s, 0.26 * s),
+            (0.0, 0.26 * s, 0.26 * s, 0.26 * s),
+            (0.26 * s, 0.26 * s, 0.36 * s, 0.40 * s),
+            (0.52 * s, 0.60 * s, 0.62 * s, 0.74 * s),
+            (0.62 * s, 0.74 * s, 0.80 * s, 0.74 * s),
+        )
+        if any(_dist_seg(x, y, x0, y0, x1, y1) <= hw for x0, y0, x1, y1 in segs):
+            return True
+        if _in_tri(x, y, 0.75 * s, 0.06 * s, 0.75 * s, 0.46 * s, 1.0 * s, 0.26 * s):
+            return True
+        if _in_tri(x, y, 0.75 * s, 0.54 * s, 0.75 * s, 0.94 * s, 1.0 * s, 0.74 * s):
+            return True
+        return False
+
+    if cp == 0xE006:  # HP: headphones arc + two rounded earcups
+        cx = 0.50 * s
+        cy = 0.55 * s
+        r = 0.46 * s
+        t = max(1.2, 0.13 * s)
+        d = math.hypot(x - cx, y - cy)
+        if y <= cy and (r - t) <= d <= r:
+            return True
+        if _in_rrect(x, y, 0.0, 0.48 * s, 0.30 * s, 0.48 * s, 0.10 * s):
+            return True
+        if _in_rrect(x, y, 0.70 * s, 0.48 * s, 0.30 * s, 0.48 * s, 0.10 * s):
+            return True
+        return False
+
+    return False
+
+
+def render_pua_glyph(cp: int, px_size: int, ascent: int, gamma: float):
+    if px_size <= 11:
+        s = 8.0 if cp == 0xE006 else 9.0
+        adv = 9 if cp == 0xE006 else 10
+        base_ofs_x = 0
+        y_bottom_target = ascent - 1
+    elif px_size <= 14:
+        s = 14.0
+        adv = 15
+        base_ofs_x = 0
+        y_bottom_target = ascent
+    else:
+        s = 20.0
+        adv = 22
+        base_ofs_x = 1
+        y_bottom_target = ascent - 1
+
+    dim = int(math.ceil(s))
+    grid = [[0] * dim for _ in range(dim)]
+    min_x, min_y = dim, dim
+    max_x, max_y = -1, -1
+
+    for py in range(dim):
+        for px in range(dim):
+            hits = 0
+            for sy in range(4):
+                fy = py + (sy + 0.5) * 0.25
+                for sx in range(4):
+                    fx = px + (sx + 0.5) * 0.25
+                    if _pua_hit(cp, fx, fy, s):
+                        hits += 1
+            if hits > 0:
+                if hits == 16:
+                    q = 15
+                else:
+                    boosted = (hits / 16.0) ** gamma
+                    q = min(15, max(1, int(round(boosted * 15.0))))
+                grid[py][px] = q
+                if px < min_x:
+                    min_x = px
+                if py < min_y:
+                    min_y = py
+                if px > max_x:
+                    max_x = px
+                if py > max_y:
+                    max_y = py
+
+    if max_x < min_x or max_y < min_y:
+        return (0, 0, 0, 0, adv, b"")
+
+    gw = max_x - min_x + 1
+    gh = max_y - min_y + 1
+    ofs_x = base_ofs_x + min_x
+    ofs_y = y_bottom_target - (max_y + 1)
+
+    pixels = [grid[y][x] for y in range(min_y, max_y + 1) for x in range(min_x, max_x + 1)]
+    packed = bytearray()
+    for i in range(0, len(pixels), 2):
+        hi = pixels[i]
+        lo = pixels[i + 1] if (i + 1) < len(pixels) else 0
+        packed.append(((hi & 0x0F) << 4) | (lo & 0x0F))
+
+    return (gw, gh, ofs_x, ofs_y, adv, bytes(packed))
+
+
 def render_glyph(font: ImageFont.FreeTypeFont, sym_font: ImageFont.FreeTypeFont,
                  cp: int, px_size: int, ascent: int, line_height: int,
                  digit_adv: int, gamma: float = 0.82):
+    if 0xE000 <= cp <= 0xE006:
+        return render_pua_glyph(cp, px_size, ascent, gamma)
+
     ch = chr(cp)
     use_font = sym_font if cp >= 0x2500 else font
     raw_adv = max(1, int(round(use_font.getlength(ch))))
@@ -158,7 +376,8 @@ def render_glyph(font: ImageFont.FreeTypeFont, sym_font: ImageFont.FreeTypeFont,
     return (gw, gh, ofs_x, ofs_y, adv, bytes(packed))
 
 
-def build_font(name: str, ttf_path: str, sym_path: str, px_size: int, gamma: float) -> str:
+def build_font(name: str, ttf_path: str, sym_path: str, px_size: int, gamma: float,
+               include_pua: bool = True) -> str:
     font = ImageFont.truetype(ttf_path, px_size)
     sym_font = ImageFont.truetype(sym_path, max(8, px_size - 1))
     ascent, descent = font.getmetrics()
@@ -184,11 +403,14 @@ def build_font(name: str, ttf_path: str, sym_path: str, px_size: int, gamma: flo
 
     # Final sparse cmap for punctuation & UI symbols
     extra_gid_start = len(dscs)
-    extra_min = EXTRA_CODEPOINTS[0]
-    extra_max = EXTRA_CODEPOINTS[-1]
-    unicode_list = [cp - extra_min for cp in EXTRA_CODEPOINTS]
+    extra_cps = EXTRA_CODEPOINTS if include_pua else [
+        cp for cp in EXTRA_CODEPOINTS if not (0xE000 <= cp <= 0xE006)
+    ]
+    extra_min = extra_cps[0]
+    extra_max = extra_cps[-1]
+    unicode_list = [cp - extra_min for cp in extra_cps]
 
-    for cp in EXTRA_CODEPOINTS:
+    for cp in extra_cps:
         gw, gh, ox, oy, adv, data = render_glyph(
             font, sym_font, cp, px_size, ascent, line_height, digit_adv, gamma
         )
@@ -292,7 +514,7 @@ def main() -> int:
         "",
         build_font("ui_font_sm", reg, sym, 11, gamma=0.78),
         build_font("ui_font_md", reg, sym, 14, gamma=0.82),
-        build_font("ui_font_lg", bold, sym, 22, gamma=0.88),
+        build_font("ui_font_lg", bold, sym, 22, gamma=0.88, include_pua=False),
     ]
 
     out_path = Path(args.out)

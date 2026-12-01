@@ -18,7 +18,9 @@
 #include "sl6801_regs.h"
 #include "openfw.h"
 #include "openfw_ui.h"
+#include "openfw_i18n.h"
 #include "ui_port.h"
+#include "ui_theme.h"
 #include "eez/screens.h"
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
 #include "openfw_i18n_bt.h"
@@ -630,12 +632,17 @@ static void check_bt_ui(ui_model_t *m)
     b.bt_unsynced_count = 2u;
     b.bt_bg_state = UI_BT_BG_OFF;
     ui_render_screen(UI_SCR_HOME, &b);
-    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "Q:2") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "In queue: 2") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x84") == 0);
+    assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "2 unsynced \xC2\xB7 HW_76") == 0);
 
     b.bt_bg_state = UI_BT_BG_CONN;
     ui_render_screen(UI_SCR_HOME, &b);
-    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "BT\xE2\x80\xA6") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x84") == 0);
+    assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
     assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Connecting\xE2\x80\xA6") == 0);
 
     b.bt_bg_state = UI_BT_BG_XFER;
@@ -645,16 +652,34 @@ static void check_bt_ui(ui_model_t *m)
     b.bt_xfer_total = 1000u * 1024u;
     b.bt_pct = 42u;
     ui_render_screen(UI_SCR_HOME, &b);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x84") == 0);
     assert(lv_text_get_width(lv_label_get_text(objects.home_tile_ic_3),
                              (uint32_t)strlen(lv_label_get_text(objects.home_tile_ic_3)),
-                             &ui_font_md, 0) <= 35);
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "\xE2\x96\xBC REC_0056.wav") == 0);
+                             &ui_font_md, 0) <= 24);
+    assert(!lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_bar_get_value(objects.home_sync_bar) == 42);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Sync") == 0);
+    assert(strncmp(lv_label_get_text(objects.home_detail_3_1), "\xE2\x96\xBC REC_0056", 12) == 0);
+    assert(strstr(lv_label_get_text(objects.home_detail_3_1), "420 / 1000 KB") != NULL);
+
+    /* Upload direction (amber bar + ▲) */
+    b.bt_xfer_up = 1u;
+    strcpy(b.bt_xfer_name, "REC_0042.cwx");
+    b.bt_xfer_done = 18u * 1024u;
+    b.bt_xfer_total = 36u * 1024u;
+    b.bt_pct = 50u;
+    ui_render_screen(UI_SCR_HOME, &b);
+    assert(strncmp(lv_label_get_text(objects.home_detail_3_1), "\xE2\x96\xB2 REC_0042", 12) == 0);
+    assert(lv_bar_get_value(objects.home_sync_bar) == 50);
+
     ui_render_screen(UI_SCR_FILES, &b);
     assert(strcmp(lv_label_get_text(objects.files_badge_2), "\xE2\x80\xA6") == 0);
-    /* Generic 4-digit/REC names outside /record (e.g. root folder) must NOT get the sync badge */
+    /* Generic 4-digit/REC names outside /record (e.g. /record-ns) must NOT get the sync badge */
     {
         ui_file_entry_t non_rec = m->files[2];
         non_rec.in_record_dir = 0u;
+        non_rec.in_record_ns  = 1u;
         b.files = &non_rec;
         b.file_count = 1;
         b.file_sel = 0;
@@ -670,9 +695,11 @@ static void check_bt_ui(ui_model_t *m)
     b.bt_bg_state = UI_BT_BG_QUEUE;
     b.bt_sync_pending = 2u;
     ui_render_screen(UI_SCR_HOME, &b);
-    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "Q:2") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Transcribing\xE2\x80\xA6") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "In queue: 2") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x84") == 0);
+    assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Transcribing\xE2\x80\xA6 \xC2\xB7 In queue: 2") == 0);
     b.bt_state = 1u;
     b.bt_window_s = 0u;
     b.bt_prompt = 0u;
@@ -680,7 +707,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), "Transcribing\xE2\x80\xA6") == 0);
     assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "In queue: 2") == 0);
 
-    /* 5-tile Home carousel (Books visible): Sync moves to slot 4 while Setup stays on slot 3. */
+    /* 5-tile all-visible Home (Books visible): Sync moves to slot 4 while Setup stays on slot 3. */
     b.books_count = 3u;
     b.music_count = 0u;
     b.home_focus = 4u;
@@ -688,12 +715,582 @@ static void check_bt_ui(ui_model_t *m)
     s_now += 300u;
     ui_port_task_handler();
     ui_port_render_now();
-    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "*") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_tile_ic_4), "Q:2") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_detail_4_0), "Transcribing\xE2\x80\xA6") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "In queue: 2") == 0);
+    assert(lv_obj_get_scroll_x(objects.home_strip) == 0);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x83") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_tile_ic_4), "\xEE\x80\x84") == 0);
+    assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+    assert(strcmp(lv_label_get_text(objects.home_detail_4_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "Transcribing\xE2\x80\xA6 \xC2\xB7 In queue: 2") == 0);
 }
 #endif
+
+static void check_m3_ui(const ui_model_t *base)
+{
+    /* 1. PUA glyphs U+E000..U+E006 in sm/md fonts + excluded from lg + icon helpers */
+    {
+        const lv_font_t *fonts[2] = { &ui_font_sm, &ui_font_md };
+        for (uint32_t cp = 0xE000u; cp <= 0xE006u; cp++) {
+            lv_font_glyph_dsc_t gd;
+            for (int fi = 0; fi < 2; fi++) {
+                assert(lv_font_get_glyph_dsc(fonts[fi], &gd, cp, 0u));
+                assert(gd.box_w > 0u && gd.box_h > 0u && gd.adv_w > 0u);
+            }
+            assert(!lv_font_get_glyph_dsc(&ui_font_lg, &gd, cp, 0u));
+        }
+        assert(strcmp(ui_icon_glyph(UI_ICON_FILES),   "\xEE\x80\x80") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_BOOK),    "\xEE\x80\x81") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_MUSIC),   "\xEE\x80\x82") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_SETUP),   "\xEE\x80\x83") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_BT),      "\xEE\x80\x84") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_SHUFFLE), "\xEE\x80\x85") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_HP),      "\xEE\x80\x86") == 0);
+        assert(strcmp(ui_icon_str(UI_ICON_SHUFFLE),   ui_icon_glyph(UI_ICON_SHUFFLE)) == 0);
+    }
+
+    /* 2. Home: 6-tile AA icons, cyan focus bar y=43..44, Books/Music/Last resume, and 4-tile !sd_ok */
+    {
+        ui_model_t hm = *base;
+        hm.sd_ok = 1;
+        hm.books_count = 6u;
+        hm.books_authors = 4u;
+        hm.music_count = 21u;
+        hm.music_albums = 21u;
+        hm.music_tracks = 248u;
+        hm.home_focus = 2u;
+        strcpy(hm.books_resume_title, "Jekyll Hyde");
+        hm.books_resume_idx = 3u;
+        hm.books_resume_total = 10u;
+        strcpy(hm.music_resume_title, "Kind of Blue");
+        hm.music_resume_idx = 3u;
+        hm.music_resume_total = 5u;
+        hm.music_resume_shuffle = 0u;
+        hm.has_last = 1;
+        hm.last_lib = OPENFW_LIB_MUSIC;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
+
+        assert(strcmp(lv_label_get_text(objects.home_detail_2_0), "Books") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_2_1), "Jekyll Hyde \xC2\xB7 ch 3 of 10") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Music") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Kind of Blue \xC2\xB7 3 of 5") == 0);
+
+        /* Verify 4-bit AA on rendered PUA icons (both mid-tone AA pixels and full UI_COL_TEXT pixels) */
+        int mid_aa = 0, full_aa = 0;
+        for (int y = 22; y < 38; y++) {
+            for (int x = 55; x < 79; x++) {
+                uint16_t c = g_fb[y][x];
+                if (c == UI_COL_TEXT) full_aa++;
+                else if (c != UI_COL_PILL && c != UI_COL_BG && c != UI_COL_TILE) mid_aa++;
+            }
+        }
+        assert(full_aa > 10 && mid_aa > 5);
+
+        /* Verify 2px cyan underline at screen y=43..44 inside focused tile 2 only */
+        int cyan_on_t2 = 0, cyan_on_t1 = 0;
+        for (int y = 43; y <= 44; y++) {
+            for (int x = 55; x < 79; x++) if (g_fb[y][x] == UI_COL_CYAN) cyan_on_t2++;
+            for (int x = 29; x < 53; x++) if (g_fb[y][x] == UI_COL_CYAN) cyan_on_t1++;
+        }
+        assert(cyan_on_t2 >= 16 && cyan_on_t1 == 0);
+
+        /* Music stats fallback & Shuffle all Last detail */
+        hm.books_resume_idx = 0u;
+        hm.music_resume_idx = 0u;
+        hm.music_resume_shuffle = 1u;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        assert(strcmp(lv_label_get_text(objects.home_detail_2_1), "6 books \xC2\xB7 4 authors") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_0_1), "Shuffle all \xC2\xB7 248 tracks") == 0);
+        hm.music_resume_shuffle = 0u;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "248 tracks \xC2\xB7 21 albums") == 0);
+
+        /* !sd_ok 4-tile state with red fault line on all 4 tiles */
+        hm.sd_ok = 0;
+        hm.home_focus = 1u;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
+        assert(lv_obj_has_flag(objects.home_tile_4, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_has_flag(objects.home_tile_5, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.home_detail_1_0), "Files") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_1_1), "Storage error \xC2\xB7 connect USB") == 0);
+        int red_px = 0;
+        for (int y = 66; y < 80; y++)
+            for (int x = 0; x < 160; x++)
+                if (g_fb[y][x] == UI_COL_RED) red_px++;
+        assert(red_px > 20);
+    }
+
+    /* 3. Grouped Books/Music rows, headers/rules, marks, title_off, statusMaxX truncation,
+     *    compact footer >152 px fallback, and zero-leak switch back to flat Files */
+    {
+        ui_file_entry_t grp[4];
+        memset(grp, 0, sizeof(grp));
+        strcpy(grp[0].filename, "Stevenson");
+        grp[0].is_header = 1u;
+        strcpy(grp[1].filename, "Jekyll Hyde");
+        grp[1].is_dir = 1u; grp[1].mark = UI_MARK_PLAY; grp[1].resume_sec = 3u; grp[1].duration_sec = 10u;
+        strcpy(grp[2].filename, "Treasure Island");
+        grp[2].is_dir = 1u; grp[2].mark = UI_MARK_DONE; grp[2].duration_sec = 8u;
+        strcpy(grp[3].filename, "Other");
+        grp[3].is_header  = 1u;
+        grp[3].loose_root = 1u;
+
+        ui_model_t gm = *base;
+        gm.files = grp;
+        gm.file_count = 4;
+        gm.files_cap = 4;
+        gm.file_sel = 1;
+        gm.file_scroll = 0;
+        gm.files_is_grouped = 1u;
+        strcpy(gm.files_title, "Books");
+        ui_render_screen(UI_SCR_FILES, &gm);
+
+        assert(strcmp(lv_label_get_text(objects.files_bar_sub), "1 / 2") == 0);
+        assert(strcmp(lv_label_get_text(objects.files_name_0), "STEVENSON") == 0);
+        assert(lv_obj_get_style_text_font(objects.files_name_0, LV_PART_MAIN) == &ui_font_sm);
+        assert(!lv_obj_has_flag(objects.files_hdr_rule_0, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_has_flag(objects.files_dot_0, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_has_flag(objects.files_mark_0, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_has_flag(objects.files_dur_0, LV_OBJ_FLAG_HIDDEN));
+
+        assert(!lv_obj_has_flag(objects.files_mark_1, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.files_mark_1), "\xE2\x96\xB6") == 0);
+        assert(lv_obj_get_style_width(objects.files_name_1, LV_PART_MAIN) == 134);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK Open \xC2\xB7 ch 3 of 10") == 0);
+
+        assert(!lv_obj_has_flag(objects.files_mark_2, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.files_mark_2), "\xE2\x9C\x93") == 0);
+        assert(lv_color_eq(lv_obj_get_style_text_color(objects.files_name_2, LV_PART_MAIN),
+                           lv_color_hex(UI_HEX_DIM)));
+        gm.file_sel = 2;
+        ui_render_screen(UI_SCR_FILES, &gm);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK Open \xC2\xB7 Finished") == 0);
+
+        /* Music root with Shuffle all row + Loose tracks */
+        ui_file_entry_t mgrp[2];
+        memset(mgrp, 0, sizeof(mgrp));
+        strcpy(mgrp[0].filename, "Shuffle all");
+        mgrp[0].mark = UI_MARK_SHUFFLE; mgrp[0].duration_sec = 248u;
+        strcpy(mgrp[1].filename, "Loose tracks");
+        mgrp[1].is_dir = 1u; mgrp[1].loose_root = 1u; mgrp[1].duration_sec = 4u;
+        gm.files = mgrp;
+        gm.file_count = 2;
+        gm.files_cap = 2;
+        gm.file_sel = 0;
+        strcpy(gm.files_title, "Music");
+        ui_render_screen(UI_SCR_FILES, &gm);
+        assert(strcmp(lv_label_get_text(objects.files_mark_0), "\xEE\x80\x85") == 0);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK Play \xC2\xB7 248 tracks") == 0);
+
+        /* statusMaxX() truncation on "War and Peace" + "2/135" + hp_plugged=1, title_off,
+         * and >152 px compact footer across EN/FR/DE/RU */
+        ui_file_entry_t chs[2];
+        memset(chs, 0, sizeof(chs));
+        strcpy(chs[0].filename, "01 - War and Peace - First Chapter.wav");
+        chs[0].title_off = 21u; chs[0].mark = UI_MARK_DONE; chs[0].duration_sec = 600u;
+        strcpy(chs[1].filename, "02 - War and Peace - Long Chapter.wav");
+        chs[1].title_off = 21u; chs[1].mark = UI_MARK_PLAY; chs[1].resume_sec = 4528u; chs[1].duration_sec = 9465u;
+        gm.files = chs;
+        gm.file_count = 135;
+        gm.files_cap = 2;
+        gm.file_sel = 1;
+        gm.file_scroll = 0;
+        gm.files_is_grouped = 0u;
+        gm.hp_plugged = 1u;
+        strcpy(gm.files_title, "War and Peace");
+        for (uint8_t li = 0u; li < (uint8_t)UI_LANG_COUNT; li++) {
+            gm.cfg.lang = li;
+            ui_render_screen(UI_SCR_FILES, &gm);
+            lv_obj_update_layout(objects.files_bar);
+            int32_t bar_l_end = lv_obj_get_x(objects.files_bar_l) +
+                lv_text_get_width(lv_label_get_text(objects.files_bar_l),
+                                  (uint32_t)strlen(lv_label_get_text(objects.files_bar_l)), &ui_font_sm, 0);
+            int32_t sub_end = lv_obj_get_x(objects.files_bar_sub) +
+                lv_text_get_width(lv_label_get_text(objects.files_bar_sub),
+                                  (uint32_t)strlen(lv_label_get_text(objects.files_bar_sub)), &ui_font_sm, 0);
+            assert(bar_l_end < lv_obj_get_x(objects.files_bar_sub));
+            assert(sub_end <= lv_obj_get_x(objects.files_bar_hp));
+            assert(strstr(lv_label_get_text(objects.files_bar_l), "...") != NULL);
+            assert(strcmp(lv_label_get_text(objects.files_bar_sub), "2/135") == 0);
+            assert(strcmp(lv_label_get_text(objects.files_name_0), "First Chapter") == 0);
+            assert(strcmp(lv_label_get_text(objects.files_name_1), "Long Chapter") == 0);
+            const char *ft = lv_label_get_text(objects.files_footer);
+            assert(lv_text_get_width(ft, (uint32_t)strlen(ft), &ui_font_sm, 0) <= 152);
+            if (li == UI_LANG_FR || li == UI_LANG_SK || li == UI_LANG_RU) {
+                assert(strcmp(ft, "OK \xE2\x96\xB6 1:15:28 / 2:37:45") == 0);
+            } else if (li == UI_LANG_EN) {
+                assert(strcmp(ft, "OK Resume 1:15:28 / 2:37:45") == 0);
+            }
+        }
+        /* Two-digit-hour chapter triggers compact fallback even in EN */
+        chs[1].resume_sec = 36000u;
+        chs[1].duration_sec = 45296u;
+        gm.cfg.lang = UI_LANG_EN;
+        ui_render_screen(UI_SCR_FILES, &gm);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK \xE2\x96\xB6 10:00:00 / 12:34:56") == 0);
+
+        /* Switch back to flat Files: zero state leaked from header/done rows */
+        ui_model_t fm = *base;
+        ui_render_screen(UI_SCR_FILES, &fm);
+        assert(lv_obj_has_flag(objects.files_hdr_rule_0, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_has_flag(objects.files_mark_0, LV_OBJ_FLAG_HIDDEN));
+        assert(!lv_obj_has_flag(objects.files_dot_0, LV_OBJ_FLAG_HIDDEN));
+        assert(!lv_obj_has_flag(objects.files_dur_0, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_get_style_text_font(objects.files_name_0, LV_PART_MAIN) == &ui_font_md);
+        assert(lv_obj_get_style_y(objects.files_name_0, LV_PART_MAIN) == 0);
+        assert(lv_obj_get_style_width(objects.files_name_0, LV_PART_MAIN) == 92);
+        assert(lv_color_eq(lv_obj_get_style_text_color(objects.files_name_2, LV_PART_MAIN),
+                           lv_color_hex(UI_HEX_TEXT)));
+    }
+
+    /* 4. Book / Shuffle / .cwx Player headers + player_hide_cwx toggle */
+    {
+        ui_model_t pm = *base;
+        memset(&pm.play_file, 0, sizeof(pm.play_file));
+        strcpy(pm.play_file.filename, "03_Dr_Jekyll_Was_Quite_at_Ease.wav");
+        pm.play_file.title_off = 3u;
+        pm.play_file.duration_sec = 2265u;
+        pm.play_pos_sec = 928u;
+        pm.play_has_transcript = 1;
+        pm.player_hide_cwx = 1u;
+        pm.play_item_idx = 3u;
+        pm.play_item_total = 10u;
+        strcpy(pm.play_ctx_title, "Jekyll Hyde");
+        pm.hp_plugged = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+
+        assert(lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
+        assert(strstr(lv_label_get_text(objects.play_bar_l), "3/10 \xC2\xB7 Jekyll Hyde") != NULL);
+        assert(strncmp(lv_label_get_text(objects.player_date), "Dr Jekyll Was Quite", 19) == 0);
+        assert(strstr(lv_label_get_text(objects.player_date), "...") != NULL);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "\xEE\x80\x86 5.8") == 0);
+        assert(strcmp(lv_label_get_text(objects.player_footer),
+                      "\xE2\x97\x80 \xE2\x88\x92" "1\xC3\x97 \xC2\xB7 OK Pause \xC2\xB7 2\xC3\x97 \xE2\x96\xB6") == 0);
+
+        /* Shorter chapter title with title_off fits completely without ellipsis */
+        strcpy(pm.play_file.filename, "03_The_Carew_Case.wav");
+        pm.play_file.title_off = 3u;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strcmp(lv_label_get_text(objects.player_date), "The Carew Case") == 0);
+        strcpy(pm.play_file.filename, "03_Dr_Jekyll_Was_Quite_at_Ease.wav");
+        pm.play_file.title_off = 3u;
+
+        /* Toggle .cwx back ON -> player_tr with no push transition + "· 3/10" */
+        pm.player_hide_cwx = 0u;
+        pm.tr_speaker_name[0] = '\0';
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(!ui_transition_busy());
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "/ 37:45 \xC2\xB7 3/10") == 0);
+
+        /* Shuffle .cwx long time -> "· \xEE\x80\x85" fits before battery (x < 140) */
+        pm.play_is_shuffle = 1u;
+        pm.play_pos_sec = 3723u;
+        pm.play_file.duration_sec = 5400u;
+        strcpy(pm.play_ctx_tag, "\xF0\x9F\x94\x80");
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "/ 1:30:00 \xC2\xB7 \xEE\x80\x85") == 0);
+        int32_t sub_r = lv_obj_get_x(objects.ptr_bar_sub) +
+            lv_text_get_width(lv_label_get_text(objects.ptr_bar_sub),
+                              (uint32_t)strlen(lv_label_get_text(objects.ptr_bar_sub)), &ui_font_sm, 0);
+        assert(sub_r < 140);
+
+        /* Shuffle standard player + player_track_first + speed-dial on hold */
+        pm.player_hide_cwx = 1u;
+        pm.player_track_first = 1u;
+        pm.play_pos_sec = 204u;
+        pm.play_file.duration_sec = 619u;
+        strcpy(pm.play_ctx_title, "Nina Simone");
+        strcpy(pm.play_file.filename, "Sinnerman.wav");
+        pm.play_file.title_off = 0u;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strcmp(lv_label_get_text(objects.play_bar_l), "\xEE\x80\x85 \xC2\xB7 Nina Simone") == 0);
+        assert(strcmp(lv_label_get_text(objects.player_date), "Sinnerman") == 0);
+        assert(strcmp(lv_label_get_text(objects.player_footer),
+                      "\xE2\x97\x80 Prev \xC2\xB7 OK Pause \xC2\xB7 \xE2\x96\xB6 Next") == 0);
+
+        pm.play_scrub_speed = 2;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strncmp(lv_label_get_text(objects.play_bar_l), "Fast", 4) == 0);
+        assert(strstr(lv_label_get_text(objects.player_footer), "4\xC3\x97") != NULL);
+        pm.play_scrub_speed = 0;
+
+        /* Narrow < 24 px context omission guard */
+        pm.play_is_shuffle = 0u;
+        strcpy(pm.play_ctx_tag, "123/4567890");
+        strcpy(pm.play_ctx_title, "Long Context");
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strcmp(lv_label_get_text(objects.play_bar_l), "123/4567890") == 0);
+
+        /* Regression: >= 10h .cwx (10:23:45 / 12:34:56 · 135/135) both with and without tr_speaker_name */
+        pm.play_has_transcript = 1;
+        pm.player_hide_cwx = 0u;
+        pm.play_scrub_speed = 0;
+        pm.play_state = 0u;
+        pm.play_pos_sec = 37425u;
+        pm.play_file.duration_sec = 45296u;
+        pm.play_item_idx = 135u;
+        pm.play_item_total = 135u;
+        pm.play_ctx_tag[0] = '\0';
+        pm.tr_speaker_name[0] = '\0';
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        lv_obj_update_layout(objects.ptr_bar);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_l), "10:23:45") == 0);
+        assert(lv_obj_get_self_height(objects.ptr_bar_l) <= lv_font_get_line_height(&ui_font_sm));
+        assert(strstr(lv_label_get_text(objects.ptr_bar_sub), "135/135") != NULL);
+        {
+            const char *sub_txt = lv_label_get_text(objects.ptr_bar_sub);
+            int32_t ptr_sub_r = lv_obj_get_x(objects.ptr_bar_sub) +
+                lv_text_get_width(sub_txt, (uint32_t)strlen(sub_txt), &ui_font_sm, 0);
+            assert(ptr_sub_r < 140);
+        }
+
+        strcpy(pm.tr_speaker_name, "Speaker");
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        lv_obj_update_layout(objects.ptr_bar);
+        {
+            const char *pos_txt = lv_label_get_text(objects.ptr_bar_l);
+            int32_t pos_w = lv_text_get_width(pos_txt, (uint32_t)strlen(pos_txt), &ui_font_sm, 0);
+            assert(lv_obj_get_self_height(objects.ptr_bar_l) <= lv_font_get_line_height(&ui_font_sm));
+            assert(lv_obj_get_x(objects.ptr_bar_l) + pos_w < lv_obj_get_x(objects.ptr_spk_dot));
+            assert(lv_obj_get_x(objects.ptr_spk_dot) + lv_obj_get_width(objects.ptr_spk_dot) <
+                   lv_obj_get_x(objects.ptr_bar_sub));
+        }
+
+        /* Regression: FFW / REW / PAUSE icons never wrap (>1 line) or overlap bar_l on player & player_tr */
+        for (int tr_mode = 0; tr_mode < 2; tr_mode++) {
+            static const struct { int8_t speed; uint8_t state; } ic_cases[3] = {
+                {  2, 0u }, /* UI_ICON_FFW / UI_ICON_RIGHT */
+                { -2, 0u }, /* UI_ICON_REW / UI_ICON_LEFT  */
+                {  0, 1u }, /* UI_ICON_PAUSE               */
+            };
+            pm.player_hide_cwx = (uint8_t)(tr_mode ? 0u : 1u);
+            for (size_t ci = 0; ci < 3u; ci++) {
+                pm.play_scrub_speed = ic_cases[ci].speed;
+                pm.play_state       = ic_cases[ci].state;
+                ui_render_screen(UI_SCR_PLAYER, &pm);
+                lv_obj_t *bar = tr_mode ? objects.ptr_bar : objects.play_bar;
+                lv_obj_t *ic  = tr_mode ? objects.ptr_bar_ic : objects.play_bar_ic;
+                lv_obj_t *bl  = tr_mode ? objects.ptr_bar_l : objects.play_bar_l;
+                lv_obj_update_layout(bar);
+                const char *ic_txt = lv_label_get_text(ic);
+                int32_t ic_w = lv_text_get_width(ic_txt, (uint32_t)strlen(ic_txt), &ui_font_sm, 0);
+                assert(lv_obj_get_self_height(ic) <= lv_font_get_line_height(&ui_font_sm));
+                assert(lv_obj_get_x(bl) >= lv_obj_get_x(ic) + ic_w + 2);
+            }
+        }
+    }
+
+    /* R3-2..R3-16 M6 Phase 3 UI regressions */
+    {
+        /* R3-2: Windowed grouped list uses CPU0 file_sel_ord / file_sel_total */
+        ui_file_entry_t win[3];
+        memset(win, 0, sizeof(win));
+        strcpy(win[0].filename, "Artist B");
+        win[0].is_header = 1u;
+        strcpy(win[1].filename, "Album 1");
+        win[1].is_dir = 1u;
+        strcpy(win[2].filename, "Album 2");
+        win[2].is_dir = 1u;
+        ui_model_t wm = *base;
+        wm.files = win;
+        wm.files_offset = 2;
+        wm.files_cap = 3;
+        wm.file_count = 5;
+        wm.file_sel = 3;
+        wm.file_scroll = 2;
+        wm.file_sel_ord = 2u;
+        wm.file_sel_total = 3u;
+        wm.files_is_grouped = 1u;
+        strcpy(wm.files_title, "Music");
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(strcmp(lv_label_get_text(objects.files_bar_sub), "2 / 3") == 0);
+
+        /* R3-3: Speaker truncation preserves Book/Shuffle tag */
+        ui_model_t spm = *base;
+        spm.play_has_transcript = 1;
+        spm.player_hide_cwx = 0u;
+        spm.play_pos_sec = 37425u;
+        spm.play_file.duration_sec = 45296u;
+        spm.play_item_idx = 3u;
+        spm.play_item_total = 10u;
+        strcpy(spm.tr_speaker_name, "Long Speaker Name.");
+        ui_render_screen(UI_SCR_PLAYER, &spm);
+        lv_obj_update_layout(objects.ptr_bar);
+        assert(strstr(lv_label_get_text(objects.ptr_bar_sub), "3/10") != NULL);
+        {
+            const char *pt = lv_label_get_text(objects.ptr_bar_l);
+            int32_t pw = lv_text_get_width(pt, (uint32_t)strlen(pt), &ui_font_sm, 0);
+            assert(lv_obj_get_x(objects.ptr_bar_l) + pw < lv_obj_get_x(objects.ptr_spk_dot));
+        }
+        spm.play_is_shuffle = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &spm);
+        assert(strstr(lv_label_get_text(objects.ptr_bar_sub), "\xEE\x80\x85") != NULL);
+
+#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+        /* R3-4: Idle Sync pip + detail shown when bt_unsynced_count > 0 even with bt_auto_sync == 0 */
+        {
+            ui_model_t sy = *base;
+            sy.sd_ok = 1;
+            sy.books_count = 1u;
+            sy.music_count = 0u;
+            sy.bt_auto_sync = 0u;
+            sy.bt_unsynced_count = 3u;
+            sy.bt_bg_state = UI_BT_BG_OFF;
+            strcpy(sy.bt_name, "HW_76");
+            sy.home_focus = 0u;
+            ui_render_screen(UI_SCR_HOME, &sy);
+            for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
+            assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+            assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "3 unsynced \xC2\xB7 HW_76") == 0);
+        }
+#endif
+
+        /* R3-5 & R3-8: Music Shuffle priority over stale album fields + long title truncation before suffix */
+        {
+            ui_model_t hm = *base;
+            hm.sd_ok = 1;
+            hm.books_count = 4u;
+            hm.books_authors = 2u;
+            hm.music_count = 8u;
+            hm.music_albums = 8u;
+            hm.music_tracks = 42u;
+            strcpy(hm.books_resume_title, "Very Long Book Title!");
+            hm.books_resume_idx = 3u;
+            hm.books_resume_total = 12u;
+            strcpy(hm.music_resume_title, "Very Long Album Name!");
+            hm.music_resume_idx = 2u;
+            hm.music_resume_total = 10u;
+            hm.music_resume_shuffle = 1u;
+            ui_render_screen(UI_SCR_HOME, &hm);
+            for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
+            const char *bdet = lv_label_get_text(objects.home_detail_2_1);
+            assert(strlen(bdet) >= strlen("ch 3 of 12") &&
+                   strcmp(bdet + strlen(bdet) - strlen("ch 3 of 12"), "ch 3 of 12") == 0);
+            assert(lv_text_get_width(bdet, (uint32_t)strlen(bdet), &ui_font_sm, 0) <= 154);
+            assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Shuffle all \xC2\xB7 42 tracks") == 0);
+            hm.music_resume_shuffle = 0u;
+            ui_render_screen(UI_SCR_HOME, &hm);
+            const char *mdet = lv_label_get_text(objects.home_detail_3_1);
+            assert(strlen(mdet) >= strlen("2 of 10") &&
+                   strcmp(mdet + strlen(mdet) - strlen("2 of 10"), "2 of 10") == 0);
+            assert(lv_text_get_width(mdet, (uint32_t)strlen(mdet), &ui_font_sm, 0) <= 154);
+        }
+
+        /* R3-6, R3-14, R3-15, R3-16, F-12/T3-23: Strict recording pattern, /record-ns date title, >=1h Files dur, loose_root guard, Turkish I/S */
+        {
+            ui_file_entry_t fl[6];
+            memset(fl, 0, sizeof(fl));
+            strcpy(fl[0].filename, "1984.wav");
+            fl[0].in_record_dir = 1u;
+            fl[0].duration_sec = 4528u; /* 1:15:28 */
+            strcpy(fl[1].filename, "REC_0043.wav");
+            fl[1].in_record_dir = 0u;
+            strcpy(fl[2].filename, "REC_0043.wav");
+            fl[2].in_record_dir = 1u;
+            fl[2].dt = (rtc_datetime_t){ .year = 2026u, .month = 5u, .day = 1u, .hour = 14u, .minute = 30u };
+            strcpy(fl[3].filename, "REC_0043.wav");
+            fl[3].in_record_dir = 0u;
+            fl[3].in_record_ns = 1u;
+            fl[3].dt = (rtc_datetime_t){ .year = 2026u, .month = 5u, .day = 1u, .hour = 14u, .minute = 30u };
+            strcpy(fl[4].filename, "Other");
+            fl[4].loose_root = 0u;
+            strcpy(fl[5].filename, "\xC4\xB1 \xC5\xBF"); /* ı ſ */
+            fl[5].is_header = 1u;
+
+            ui_model_t fm = *base;
+            fm.cfg.lang = UI_LANG_DE;
+            fm.now = (rtc_datetime_t){ .year = 2026u, .month = 5u, .day = 1u, .hour = 15u, .minute = 0u };
+            fm.files = fl;
+            fm.files_offset = 0;
+            fm.files_cap = 6;
+            fm.file_count = 6;
+            fm.file_sel = 0;
+            fm.file_scroll = 0;
+            fm.files_is_grouped = 0u;
+            fm.files_title[0] = '\0';
+            ui_render_screen(UI_SCR_FILES, &fm);
+            lv_obj_update_layout(objects.files_row_0);
+            assert(strcmp(lv_label_get_text(objects.files_name_0), "1984") == 0);
+            assert(strcmp(lv_label_get_text(objects.files_dur_0), "1:15:28") == 0);
+            assert(lv_obj_get_self_height(objects.files_dur_0) <= lv_font_get_line_height(&ui_font_sm));
+            assert(lv_obj_get_x(objects.files_name_0) + lv_obj_get_width(objects.files_name_0) <=
+                   lv_obj_get_x(objects.files_dur_0));
+            assert(strcmp(lv_label_get_text(objects.files_name_1), "REC 0043") == 0);
+            assert(strcmp(lv_label_get_text(objects.files_name_2), "Heute 14:30") == 0);
+
+            fm.file_scroll = 1;
+            fm.file_sel = 3;
+            ui_render_screen(UI_SCR_FILES, &fm);
+            assert(strcmp(lv_label_get_text(objects.files_name_2), "Heute 14:30") == 0);
+
+            /* Verify /record-ns generic name formats as timestamp on Home (Last) and Player */
+            fm.has_last = 1;
+            fm.last_in_books = 0u;
+            fm.last_lib = OPENFW_LIB_FILES;
+            fm.last_file = fl[3];
+            fm.home_focus = 0u;
+            ui_render_screen(UI_SCR_HOME, &fm);
+            assert(strncmp(lv_label_get_text(objects.home_detail_0_1), "Heute 14:30", 11) == 0);
+            fm.play_file = fl[3];
+            fm.play_has_transcript = 0;
+            ui_render_screen(UI_SCR_PLAYER, &fm);
+            assert(strcmp(lv_label_get_text(objects.player_date), "Heute 14:30") == 0);
+
+            fm.file_scroll = 4;
+            fm.file_sel = 4;
+            ui_render_screen(UI_SCR_FILES, &fm);
+            assert(strcmp(lv_label_get_text(objects.files_name_0), "Other") == 0); /* loose_root==0: NOT translated */
+            assert(strcmp(lv_label_get_text(objects.files_name_1), "I S") == 0);
+        }
+
+        /* R3-9: CPU1 render ignores/does not mutate global g_ui_lang */
+        {
+            ui_i18n_set_lang(UI_LANG_FR);
+            ui_model_t lm = *base;
+            lm.cfg.lang = UI_LANG_DE;
+            lm.hp_plugged = 0u;
+            lm.set_scroll = 0;
+            lm.set_sel = 0;
+            ui_render_screen(UI_SCR_SETTINGS, &lm);
+            assert(strncmp(lv_label_get_text(objects.set_bar_l), "Einstell", 8) == 0);
+            assert(strcmp(lv_label_get_text(objects.set_lbl_0), ui_tr_lang(UI_LANG_DE, UI_STR_SET_SOUND)) == 0);
+            assert(ui_i18n_get_lang() == UI_LANG_FR);
+            ui_i18n_set_lang(UI_LANG_EN);
+        }
+    }
+
+    /* 5. Regression: Loose tracks localized in files_bar_l, Greek ϊ/ϋ uppercased, lone bytes & is_header footer */
+    {
+        ui_model_t lm = *base;
+        lm.hp_plugged = 0u;
+        strcpy(lm.files_title, "Loose tracks");
+        lm.cfg.lang = UI_LANG_DE;
+        ui_render_screen(UI_SCR_FILES, &lm);
+        assert(strcmp(lv_label_get_text(objects.files_bar_l), ui_tr_lang(UI_LANG_DE, UI_STR_LOOSE_TRACKS)) == 0);
+        lm.cfg.lang = UI_LANG_IT;
+        ui_render_screen(UI_SCR_FILES, &lm);
+        assert(strcmp(lv_label_get_text(objects.files_bar_l), ui_tr_lang(UI_LANG_IT, UI_STR_LOOSE_TRACKS)) == 0);
+
+        ui_file_entry_t hdr_test[2];
+        memset(hdr_test, 0, sizeof(hdr_test));
+        strcpy(hdr_test[0].filename, "\xCF\x8A \xCF\x8B"); /* "ϊ ϋ" */
+        hdr_test[0].is_header = 1u;
+        strcpy(hdr_test[1].filename, "A\xE1" "B");         /* invalid lone byte 0xE1 */
+        hdr_test[1].is_header = 1u;
+        lm.cfg.lang = UI_LANG_EN;
+        lm.files = hdr_test;
+        lm.file_count = 2;
+        lm.files_cap = 2;
+        lm.file_sel = 0;
+        lm.file_scroll = 0;
+        lm.files_is_grouped = 1u;
+        strcpy(lm.files_title, "Books");
+        ui_render_screen(UI_SCR_FILES, &lm);
+        assert(strcmp(lv_label_get_text(objects.files_name_0), "\xCE\xAA \xCE\xAB") == 0); /* "Ϊ Ϋ" */
+        assert(strcmp(lv_label_get_text(objects.files_name_1), "A\xE1" "B") == 0);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "") == 0);
+    }
+}
 
 int main(int argc, char **argv)
 {
@@ -736,10 +1333,10 @@ int main(int argc, char **argv)
     }
 
     static const ui_file_entry_t demo_files[4] = {
-        { "REC_0043.wav", { 2026, 11, 20, 5, 14, 32, 0 }, 192,  65, 1, 1, 2, 0, 1 },
-        { "REC_0042.wav", { 2026, 11, 20, 5,  9,  5, 0 }, 1475, 0,  0, 1, 2, 0, 1 },
-        { "REC_0041.wav", { 2026, 11, 19, 4, 18, 47, 0 }, 38,   0,  1, 0, 1, 0, 1 },
-        { "REC_0040.wav", { 2026, 11, 16, 1,  8,  2, 0 }, 245,  0,  0, 0, 2, 0, 1 },
+        { .filename = "REC_0043.wav", .dt = { 2026, 11, 20, 5, 14, 32, 0 }, .duration_sec = 192,  .resume_sec = 65, .unplayed = 1, .has_transcript = 1, .channels = 2, .is_dir = 0, .in_record_dir = 1 },
+        { .filename = "REC_0042.wav", .dt = { 2026, 11, 20, 5,  9,  5, 0 }, .duration_sec = 1475, .resume_sec = 0,  .unplayed = 0, .has_transcript = 1, .channels = 2, .is_dir = 0, .in_record_dir = 1 },
+        { .filename = "REC_0041.wav", .dt = { 2026, 11, 19, 4, 18, 47, 0 }, .duration_sec = 38,   .resume_sec = 0,  .unplayed = 1, .has_transcript = 0, .channels = 1, .is_dir = 0, .in_record_dir = 1 },
+        { .filename = "REC_0040.wav", .dt = { 2026, 11, 16, 1,  8,  2, 0 }, .duration_sec = 245,  .resume_sec = 0,  .unplayed = 0, .has_transcript = 0, .channels = 2, .is_dir = 0, .in_record_dir = 1 },
     };
 
     ui_model_t m;
@@ -783,7 +1380,7 @@ int main(int argc, char **argv)
         int32_t offset = lv_obj_get_scroll_x(footer);
         assert(offset <= last_scroll);
         if (g_written_pixels > start) moving_frames++;
-        assert(g_written_pixels - start <= 160u * 27u);
+        assert(g_written_pixels - start <= 160u * 38u);
         last_scroll = offset;
     }
     assert(last_scroll == 0 && moving_frames >= 5);
@@ -817,13 +1414,26 @@ int main(int argc, char **argv)
     ui_render_screen(UI_SCR_HOME, &m);
     assert(lv_obj_get_scroll_x(footer) == 3 * page_width);
 
-    /* 5-tile and 6-tile Home carousel stepping */
+    /* 4/5/6-tile all-visible Home stepping (non-scrolling strip + exact integer widths) */
     {
         lv_obj_t *home_tiles[UI_HOME_MAX_TILES] = {
             objects.home_tile_0, objects.home_tile_1, objects.home_tile_2,
             objects.home_tile_3, objects.home_tile_4, objects.home_tile_5
         };
+        lv_obj_t *home_lbls[UI_HOME_MAX_TILES] = {
+            objects.home_tile_lbl_0, objects.home_tile_lbl_1, objects.home_tile_lbl_2,
+            objects.home_tile_lbl_3, objects.home_tile_lbl_4, objects.home_tile_lbl_5
+        };
+        static const int32_t w4[4] = { 37, 37, 37, 37 };
+        static const int32_t w5[5] = { 30, 29, 29, 29, 29 };
+        static const int32_t w6[6] = { 24, 24, 24, 24, 24, 24 };
         uint8_t tile_ids[UI_HOME_MAX_TILES];
+
+        assert(ui_home_build_tiles(&m, tile_ids) == 4u);
+        for (int i = 0; i < 4; i++) {
+            assert(lv_obj_get_width(home_tiles[i]) == w4[i]);
+            assert(lv_obj_has_flag(home_lbls[i], LV_OBJ_FLAG_HIDDEN));
+        }
 
         m.books_count = 3u;
         m.music_count = 0u;
@@ -838,11 +1448,14 @@ int main(int argc, char **argv)
             s_now += 300u;
             ui_port_task_handler();
             ui_port_render_now();
+            for (int i = 0; i < 5; i++) {
+                assert(lv_obj_get_width(home_tiles[i]) == w5[i]);
+            }
             lv_coord_t exp_x = lv_obj_get_x(home_tiles[f]) +
                 (lv_obj_get_width(home_tiles[f]) - lv_obj_get_width(objects.home_focus_mark)) / 2;
             assert(lv_obj_get_x(objects.home_focus_mark) == exp_x);
             assert(lv_obj_get_scroll_x(footer) == f * page_width);
-            assert(lv_obj_get_scroll_x(objects.home_strip) == (f == 4 ? 39 : 0));
+            assert(lv_obj_get_scroll_x(objects.home_strip) == 0);
         }
 
         m.books_count = 3u;
@@ -858,6 +1471,9 @@ int main(int argc, char **argv)
         ui_port_task_handler();
         ui_port_render_now();
         assert(lv_obj_get_scroll_x(objects.home_strip) == 0);
+        for (int i = 0; i < 6; i++) {
+            assert(lv_obj_get_width(home_tiles[i]) == w6[i]);
+        }
 
         for (int f = 1; f < 6; f++) {
             m.home_focus = f;
@@ -869,10 +1485,9 @@ int main(int argc, char **argv)
                 (lv_obj_get_width(home_tiles[f]) - lv_obj_get_width(objects.home_focus_mark)) / 2;
             assert(lv_obj_get_x(objects.home_focus_mark) == exp_x);
             assert(lv_obj_get_scroll_x(footer) == f * page_width);
-            assert(lv_obj_get_scroll_x(objects.home_strip) == (f >= 4 ? (f - 3) * 39 : 0));
+            assert(lv_obj_get_scroll_x(objects.home_strip) == 0);
         }
 
-        static const int32_t rev_strip_scroll[5] = { 0, 39, 78, 78, 78 };
         for (int f = 4; f >= 0; f--) {
             m.home_focus = f;
             ui_render_screen(UI_SCR_HOME, &m);
@@ -883,7 +1498,7 @@ int main(int argc, char **argv)
                 (lv_obj_get_width(home_tiles[f]) - lv_obj_get_width(objects.home_focus_mark)) / 2;
             assert(lv_obj_get_x(objects.home_focus_mark) == exp_x);
             assert(lv_obj_get_scroll_x(footer) == f * page_width);
-            assert(lv_obj_get_scroll_x(objects.home_strip) == rev_strip_scroll[f]);
+            assert(lv_obj_get_scroll_x(objects.home_strip) == 0);
         }
 
         /* Restore 4-tile Home focus=3 state for the following animation test */
@@ -986,8 +1601,8 @@ int main(int argc, char **argv)
     /* Exercise folder row + Italian accented audiobook title rendering */
     {
         static const ui_file_entry_t folder_files[2] = {
-            { "Jekyll_Hyde",     { 2026, 11, 20, 5, 14, 32, 0 }, 41,  0, 0, 0, 0, 1, 0 },
-            { "JH_01a_Cap1.wav", { 2026, 11, 20, 5, 14, 32, 0 }, 185, 0, 1, 1, 1, 0, 0 },
+            { .filename = "Jekyll_Hyde",     .dt = { 2026, 11, 20, 5, 14, 32, 0 }, .duration_sec = 41,  .resume_sec = 0, .unplayed = 0, .has_transcript = 0, .channels = 0, .is_dir = 1, .in_record_dir = 0 },
+            { .filename = "JH_01a_Cap1.wav", .dt = { 2026, 11, 20, 5, 14, 32, 0 }, .duration_sec = 185, .resume_sec = 0, .unplayed = 1, .has_transcript = 1, .channels = 1, .is_dir = 0, .in_record_dir = 0 },
         };
         m.files = folder_files;
         m.file_count = 2;
@@ -1049,8 +1664,8 @@ int main(int argc, char **argv)
     /* Windowed CPU1 IPC file slice (files_offset / files_cap) preserves full file_count/index */
     {
         static const ui_file_entry_t slice_files[2] = {
-            { "WIN_0041.wav", { 2026, 11, 20, 5, 14, 32, 0 }, 42, 0, 1, 1, 1, 0, 1 },
-            { "WIN_0042.wav", { 2026, 11, 20, 5, 15,  0, 0 }, 99, 0, 1, 0, 2, 0, 1 },
+            { .filename = "WIN_0041.wav", .dt = { 2026, 11, 20, 5, 14, 32, 0 }, .duration_sec = 42, .resume_sec = 0, .unplayed = 1, .has_transcript = 1, .channels = 1, .is_dir = 0, .in_record_dir = 1 },
+            { .filename = "WIN_0042.wav", .dt = { 2026, 11, 20, 5, 15,  0, 0 }, .duration_sec = 99, .resume_sec = 0, .unplayed = 1, .has_transcript = 0, .channels = 2, .is_dir = 0, .in_record_dir = 1 },
         };
         ui_model_t wm = m;
         wm.files        = slice_files;
@@ -1364,6 +1979,20 @@ int main(int argc, char **argv)
     ui_render_screen(UI_SCR_REC, &m);
     sample_heap("rec_err");
     m.sd_ok = 1;
+    {
+        ui_model_t re = m;
+        re.rec_stopped = 1u;
+        re.rec_filename[0] = '\0';
+        re.rec_sec = 0u;
+        strcpy(re.rec_stop_reason, "Write error");
+        ui_render_screen(UI_SCR_REC, &re);
+        assert(strcmp(lv_label_get_text(objects.rec_err_l1), ui_tr_lang(re.cfg.lang, UI_STR_NOTHING_RECORDED)) == 0);
+        assert(strcmp(lv_label_get_text(objects.rec_err_l2), "") == 0);
+        strcpy(re.rec_filename, "REC_0043.wav");
+        re.rec_sec = 5u;
+        ui_render_screen(UI_SCR_REC, &re);
+        assert(strcmp(lv_label_get_text(objects.rec_err_l1), "Saved REC_0043.wav") == 0);
+    }
 
     m.file_count = 0;
     ui_render_screen(UI_SCR_FILES, &m);
@@ -1373,6 +2002,7 @@ int main(int argc, char **argv)
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     check_bt_ui(&m);
 #endif
+    check_m3_ui(&m);
     /* 0-word CWX sidecar ("No speech"): player transcript view hides speaker stripes/pill and renders "No speech". */
     {
         ui_model_t ns = m;
@@ -1664,13 +2294,39 @@ int main(int argc, char **argv)
                         (unsigned)lang, nam, (int)lw, (int)vw);
                 assert(0);
             }
-            const char *books_lbl = ui_tr_lang(lang, UI_STR_TILE_BOOKS);
-            const char *music_lbl = ui_tr_lang(lang, UI_STR_TILE_MUSIC);
-            int32_t bw = lv_text_get_width(books_lbl, (uint32_t)strlen(books_lbl), &ui_font_sm, 0);
-            int32_t mw = lv_text_get_width(music_lbl, (uint32_t)strlen(music_lbl), &ui_font_sm, 0);
-            if (bw > 35 || mw > 35) {
-                fprintf(stderr, "Home tile label overflow for lang=%u (%s): books=%d music=%d\n",
-                        (unsigned)lang, nam, (int)bw, (int)mw);
+            static const ui_str_id_t home_titles[6] = {
+                UI_STR_TILE_LAST, UI_STR_TILE_FILES, UI_STR_TILE_BOOKS,
+                UI_STR_TILE_MUSIC, UI_STR_TILE_SETUP, UI_STR_TILE_SYNC
+            };
+            for (int ti = 0; ti < 6; ti++) {
+                const char *tl = ui_tr_lang(lang, home_titles[ti]);
+                int32_t tw = lv_text_get_width(tl, (uint32_t)strlen(tl), &ui_font_md, 0);
+                if (tw > 154) {
+                    fprintf(stderr, "Home detail title overflow for lang=%u (%s): \"%s\"=%d\n",
+                            (unsigned)lang, nam, tl, (int)tw);
+                    assert(0);
+                }
+            }
+            const char *err_s = ui_tr_lang(lang, UI_STR_STORAGE_ERR_USB);
+            if (lv_text_get_width(err_s, (uint32_t)strlen(err_s), &ui_font_sm, 0) > 154) {
+                fprintf(stderr, "Home storage error overflow for lang=%u (%s): \"%s\"\n",
+                        (unsigned)lang, nam, err_s);
+                assert(0);
+            }
+            char buf[64];
+            snprintf(buf, sizeof(buf), ui_tr_lang(lang, UI_STR_BOOKS_AUTHORS_FMT), 6u, 4u);
+            if (lv_text_get_width(buf, (uint32_t)strlen(buf), &ui_font_sm, 0) > 154) {
+                fprintf(stderr, "Books stats overflow for lang=%u (%s): \"%s\"\n", (unsigned)lang, nam, buf);
+                assert(0);
+            }
+            snprintf(buf, sizeof(buf), ui_tr_lang(lang, UI_STR_MUSIC_STATS_FMT), 248u, 21u);
+            if (lv_text_get_width(buf, (uint32_t)strlen(buf), &ui_font_sm, 0) > 154) {
+                fprintf(stderr, "Music stats overflow for lang=%u (%s): \"%s\"\n", (unsigned)lang, nam, buf);
+                assert(0);
+            }
+            const char *shuf_s = ui_tr_lang(lang, UI_STR_SHUFFLE_ALL);
+            if (lv_text_get_width(shuf_s, (uint32_t)strlen(shuf_s), &ui_font_md, 0) > 134) {
+                fprintf(stderr, "Shuffle all row overflow for lang=%u (%s): \"%s\"\n", (unsigned)lang, nam, shuf_s);
                 assert(0);
             }
         }

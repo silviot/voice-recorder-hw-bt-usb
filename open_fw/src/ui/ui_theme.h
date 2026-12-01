@@ -56,8 +56,11 @@ void ui_toast_update(const char *msg, uint16_t rgb565_col);
  * Shared Formatting & Calendar Helpers
  * ========================================================================= */
 const char *ui_icon_glyph(ui_icon_t icon);
+static inline const char *ui_icon_str(ui_icon_t icon) { return ui_icon_glyph(icon); }
 const char *ui_weekday_name(uint16_t year, uint8_t month, uint8_t day);
+const char *ui_weekday_name_lang(uint8_t lang, uint16_t year, uint8_t month, uint8_t day);
 const char *ui_month_name(uint8_t month);
+const char *ui_month_name_lang(uint8_t lang, uint8_t month);
 void        ui_format_bytes_short(char *dst, int cap, uint64_t bytes);
 
 #endif /* OPENFW_UI_THEME_H */

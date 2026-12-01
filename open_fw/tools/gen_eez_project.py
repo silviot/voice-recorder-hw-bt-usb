@@ -145,7 +145,7 @@ def w_base(wtype: str, key: str, ident: str, x: int, y: int, w: int, h: int,
 def w_panel(key: str, ident: str, x: int, y: int, w: int, h: int,
             style_name: str = "default", bg: str | None = None, bg_opa: int | None = None,
             radius: int | None = None, border_w: int = 0, border_col: str | None = None,
-            children: list | None = None) -> dict:
+            children: list | None = None, flags: str = "") -> dict:
     d: dict = {"border_width": border_w, "pad_top": 0, "pad_bottom": 0, "pad_left": 0, "pad_right": 0}
     if bg is not None:
         d["bg_color"] = bg
@@ -155,43 +155,48 @@ def w_panel(key: str, ident: str, x: int, y: int, w: int, h: int,
         d["radius"] = radius
     if border_col is not None:
         d["border_color"] = border_col
-    return w_base("LVGLPanelWidget", key, ident, x, y, w, h, style_name, {"MAIN": {"DEFAULT": d}}, children)
+    extra = {"flags": flags} if flags else None
+    return w_base("LVGLPanelWidget", key, ident, x, y, w, h, style_name, {"MAIN": {"DEFAULT": d}}, children, extra)
 
 
 def w_label(key: str, ident: str, x: int, y: int, w: int, h: int, text: str,
             font: str = "ui_font_sm", color: str = COL["text"],
             align: str = "LEFT", long_mode: str = "CLIP",
-            bg: str | None = None, radius: int | None = None) -> dict:
+            bg: str | None = None, radius: int | None = None, flags: str = "") -> dict:
     d: dict = {"text_color": color, "text_align": align}
     if bg is not None:
         d["bg_color"] = bg
         d["bg_opa"] = 255
     if radius is not None:
         d["radius"] = radius
+    extra: dict = {
+        "text": text,
+        "textType": "literal",
+        "longMode": long_mode,
+        "recolor": False,
+        "_font": font,  # used by C codegen
+    }
+    if flags:
+        extra["flags"] = flags
     return w_base(
         "LVGLLabelWidget", key, ident, x, y, w, h, "default",
         {"MAIN": {"DEFAULT": d}},
-        extra={
-            "text": text,
-            "textType": "literal",
-            "longMode": long_mode,
-            "recolor": False,
-            "_font": font,  # used by C codegen
-        },
+        extra=extra,
     )
 
 
 def w_bar(key: str, ident: str, x: int, y: int, w: int, h: int,
-          style_name: str = "st_prog_cyan", vmin: int = 0, vmax: int = 100, val: int = 50) -> dict:
-    return w_base(
-        "LVGLBarWidget", key, ident, x, y, w, h, style_name,
-        extra={
-            "min": vmin, "max": vmax, "mode": "NORMAL",
-            "value": val, "valueType": "literal",
-            "valueStart": 0, "valueStartType": "literal",
-            "enableAnimation": False,
-        },
-    )
+          style_name: str = "st_prog_cyan", vmin: int = 0, vmax: int = 100, val: int = 50,
+          flags: str = "") -> dict:
+    extra: dict = {
+        "min": vmin, "max": vmax, "mode": "NORMAL",
+        "value": val, "valueType": "literal",
+        "valueStart": 0, "valueStartType": "literal",
+        "enableAnimation": False,
+    }
+    if flags:
+        extra["flags"] = flags
+    return w_base("LVGLBarWidget", key, ident, x, y, w, h, style_name, extra=extra)
 
 
 def w_image(key: str, ident: str, x: int, y: int, w: int, h: int) -> dict:
@@ -210,8 +215,8 @@ def make_status_bar(pfx: str, left_txt: str = "", right_txt: str = "14:32",
             w_label(f"{pfx}_bar_ic", f"{pfx}_bar_ic", 3, 0, 10, 13, "", "ui_font_sm", fg),
             w_label(f"{pfx}_bar_l", f"{pfx}_bar_l", 3, 0, 90, 13, left_txt, "ui_font_sm", fg),
             w_label(f"{pfx}_bar_sub", f"{pfx}_bar_sub", 52, 0, 36, 13, "", "ui_font_sm", COL["dim"]),
-            w_label(f"{pfx}_bar_r", f"{pfx}_bar_r", 86, 0, 52, 13, right_txt, "ui_font_sm", COL["dim"], "RIGHT"),
-            w_label(f"{pfx}_bar_hp", f"{pfx}_bar_hp", 124, 0, 16, 13, "HP", "ui_font_sm", COL["cyan"]),
+            w_label(f"{pfx}_bar_r", f"{pfx}_bar_r", 113, 0, 26, 13, right_txt, "ui_font_sm", COL["dim"], "RIGHT"),
+            w_label(f"{pfx}_bar_hp", f"{pfx}_bar_hp", 102, 0, 10, 13, "\uE006", "ui_font_sm", COL["cyan"]),
             w_panel(
                 f"{pfx}_batt", f"{pfx}_batt", 142, 3, 14, 7, "default",
                 bg=bar_bg, bg_opa=0, radius=1, border_w=1, border_col=COL["dim"],
@@ -247,44 +252,50 @@ def make_page(name: str, bg: str, components: list[dict]) -> dict:
 def build_pages() -> list[dict]:
     pages: list[dict] = []
 
-    # 1. Home (dynamic 4..6 tile carousel: Last, Files, [Books, Music,] Setup, Sync)
+    # 1. Home (all-visible 4..6 tiles: Last, Files, [Books, Music,] Setup, Sync)
     home_tiles = []
-    icons = ["\u25b6", "=", "\u00a7", "~", "*", "BT"]
+    icons = ["\u25b6", "\uE000", "\uE001", "\uE002", "\uE003", "\uE004"]
     labels = ["Last", "Files", "Books", "Music", "Setup", "Sync"]
     for i in range(6):
-        tx = i * 39
+        tx = i * 26
         home_tiles.append(w_panel(
-            f"home_t{i}", f"home_tile_{i}", tx, 0, 37, 37, "st_tile",
+            f"home_t{i}", f"home_tile_{i}", tx, 0, 24, 30, "st_tile",
             bg=COL["pill"] if i == 1 else COL["tile"], bg_opa=255, radius=6,
             children=[
-                w_label(f"home_t{i}_ic", f"home_tile_ic_{i}", 0, 4, 37, 16, icons[i],
+                w_label(f"home_t{i}_ic", f"home_tile_ic_{i}", 0, 7, 24, 16, icons[i],
                         "ui_font_md", COL["text"] if i == 1 else COL["dim"], "CENTER"),
-                w_label(f"home_t{i}_lb", f"home_tile_lbl_{i}", 0, 22, 37, 13, labels[i],
-                        "ui_font_sm", COL["text"] if i == 1 else COL["dim"], "CENTER"),
+                w_label(f"home_t{i}_lb", f"home_tile_lbl_{i}", 0, 16, 24, 13, labels[i],
+                        "ui_font_sm", COL["text"] if i == 1 else COL["dim"], "CENTER", flags="HIDDEN"),
             ],
         ))
     home_details = []
     for i, (title, detail) in enumerate([
-        ("Last recording", "Play from start"),
-        ("4 recordings", "18h 20m of space left"),
-        ("1 audiobook", "Audiobooks"),
-        ("1 track", "Play from start"),
-        ("Gain 20", "Voice trigger off"),
-        ("Bluetooth file sync", "Device name HW_76"),
+        ("Last", "Play from start"),
+        ("Files", "4 recordings \u00b7 18h 20m left"),
+        ("Books", "1 audiobook"),
+        ("Music", "1 track \u00b7 1 album"),
+        ("Setup", "2ch \u00b7 Clarity \u00b7 Off"),
+        ("Sync", "Device name HW_76"),
     ]):
-        for row, (text, color) in enumerate([(title, COL["text"]), (detail, COL["dim"])]):
-            ident = f"home_detail_{i}_{row}"
-            home_details.append(w_label(ident, ident, i * 154, row * 12, 154, 12,
-                                        text, "ui_font_sm", color, "CENTER", "DOT"))
+        ident0 = f"home_detail_{i}_0"
+        ident1 = f"home_detail_{i}_1"
+        home_details.append(w_label(ident0, ident0, i * 154, 0, 154, 18,
+                                    title, "ui_font_md", COL["text"], "CENTER", "DOT"))
+        home_details.append(w_label(ident1, ident1, i * 154, 18, 154, 13,
+                                    detail, "ui_font_sm", COL["dim"], "CENTER", "DOT"))
     pages.append(make_page("home", COL["bg"], [
         make_status_bar("home", "Fri 20 Nov", "14:32", COL["bar"], COL["dim"]),
-        w_panel("home_strip", "home_strip", 3, 16, 154, 39,
+        w_panel("home_strip", "home_strip", 3, 16, 154, 30,
                 bg=COL["bg"], bg_opa=0, children=[
                     *home_tiles,
-                    w_panel("home_focus_mark", "home_focus_mark", 48, 37, 19, 2,
+                    w_panel("home_focus_mark", "home_focus_mark", 31, 27, 14, 2,
                             bg=COL["cyan"], bg_opa=255, radius=1),
+                    w_bar("home_sync_bar", "home_sync_bar", 134, 23, 16, 2,
+                          "st_prog_cyan", 0, 100, 0, flags="HIDDEN"),
+                    w_panel("home_sync_pip", "home_sync_pip", 148, 2, 4, 4, "default",
+                            bg=COL["cyan"], bg_opa=255, radius=9999, flags="HIDDEN"),
                 ]),
-        w_panel("home_details", "home_details", 3, 55, 154, 24,
+        w_panel("home_details", "home_details", 3, 48, 154, 31,
                 bg=COL["bg"], bg_opa=255, children=home_details),
     ]))
 
@@ -328,7 +339,7 @@ def build_pages() -> list[dict]:
         w_bar("sav_bar", "saved_prog", 0, 77, 160, 3, "st_prog_green", 0, 100, 65),
     ]))
 
-    # 5. Files List
+    # 5. Files List / Grouped Library
     file_rows = []
     for r in range(3):
         ry = 15 + r * 17
@@ -337,6 +348,8 @@ def build_pages() -> list[dict]:
             bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8,
             children=[
                 w_panel(f"files_d{r}", f"files_dot_{r}", 5, 6, 4, 4, "default", bg=COL["cyan"], bg_opa=255, radius=9999),
+                w_label(f"files_mk{r}", f"files_mark_{r}", 2, 1, 10, 14, "", "ui_font_sm", COL["cyan"], "CENTER", flags="HIDDEN"),
+                w_panel(f"files_hr{r}", f"files_hdr_rule_{r}", 40, 8, 109, 1, "default", bg=COL["faint"], bg_opa=255, radius=0, flags="HIDDEN"),
                 w_label(f"files_n{r}", f"files_name_{r}", 12, 0, 92, 16, "Today 14:32", "ui_font_md", COL["text"], "LEFT", "DOT"),
                 w_label(f"files_b{r}", f"files_badge_{r}", 106, 2, 11, 12, "T", "ui_font_sm", COL["pill"], "CENTER", "CLIP", COL["text"], 3),
                 w_label(f"files_du{r}", f"files_dur_{r}", 118, 2, 29, 12, "03:12", "ui_font_sm", COL["dim"], "RIGHT"),
@@ -361,9 +374,9 @@ def build_pages() -> list[dict]:
     # 7. Player (Time-First)
     pages.append(make_page("player", COL["bg"], [
         make_status_bar("play", "Playing", "14:32", COL["bar"], COL["cyan"]),
-        w_label("pl_dt", "player_date", 4, 16, 100, 12, "Today 14:32", "ui_font_sm", COL["text"], "LEFT", "DOT"),
+        w_label("pl_dt", "player_date", 4, 15, 100, 13, "Today 14:32", "ui_font_sm", COL["text"], "LEFT", "DOT"),
         w_panel("pl_vp", "player_vol_pill", 112, 15, 44, 14, "st_pill", bg=COL["tile"], bg_opa=255, radius=6,
-                children=[w_label("pl_vl", "player_vol_lbl", 0, 1, 44, 12, "HP 5.8", "ui_font_sm", COL["dim"], "CENTER")]),
+                children=[w_label("pl_vl", "player_vol_lbl", 0, 1, 44, 12, "\uE006 5.8", "ui_font_sm", COL["dim"], "CENTER")]),
         w_label("pl_pos", "player_pos", 3, 29, 64, 26, "02:00", "ui_font_lg", COL["text"]),
         w_label("pl_tot", "player_tot", 66, 39, 52, 12, "/ 03:12", "ui_font_sm", COL["dim"]),
         w_bar("pl_vlb", "player_vu_l", 122, 37, 34, 3, "st_prog_green", 0, 100, 55),
@@ -403,7 +416,7 @@ def build_pages() -> list[dict]:
                 w_panel("ptr_vp", "ptr_vol_pill", 88, 1, 50, 11, "st_pill",
                         bg=COL["cyan"], bg_opa=255, radius=5,
                         children=[
-                            w_label("ptr_vl", "ptr_vol_lbl", 0, -2, 50, 13, "HP 5.8",
+                            w_label("ptr_vl", "ptr_vol_lbl", 0, -2, 50, 13, "\uE006 5.8",
                                     "ui_font_sm", COL["black"], "CENTER"),
                         ]),
                 w_panel(
@@ -486,7 +499,7 @@ def build_pages() -> list[dict]:
     pages.append(make_page("bt", COL["bg"], [
         make_status_bar("bt", "Bluetooth sync", "14:32"),
         w_panel("bt_bg", "bt_badge", 4, 18, 26, 26, "st_tile", bg=COL["tile"], bg_opa=255, radius=6,
-                children=[w_label("bt_bl", "bt_badge_lbl", 0, 5, 26, 16, "BT", "ui_font_md", COL["cyan"], "CENTER")]),
+                children=[w_label("bt_bl", "bt_badge_lbl", 0, 5, 26, 16, "\uE004", "ui_font_md", COL["cyan"], "CENTER")]),
         w_label("bt_nm", "bt_name_lbl", 36, 15, 120, 26, "HW_76", "ui_font_lg", COL["text"]),
         w_label("bt_l1", "bt_l1_lbl", 36, 41, 120, 12, "Waiting for phone\u2026", "ui_font_sm", COL["dim"]),
         w_label("bt_l2", "bt_l2_lbl", 36, 53, 120, 12, "Open the Cassini app", "ui_font_sm", COL["mute"]),
@@ -888,6 +901,8 @@ def emit_eez_c_files(pages: list[dict], out_dir: Path) -> None:
 
         lines.append(f"{ind2}lv_obj_set_pos(obj, {w['left']}, {w['top']});")
         lines.append(f"{ind2}lv_obj_set_size(obj, {w['width']}, {w['height']});")
+        if "HIDDEN" in w.get("flags", ""):
+            lines.append(f"{ind2}lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);")
 
         st_name = w["style"]["useStyle"]
         eff: dict = {}
@@ -905,6 +920,8 @@ def emit_eez_c_files(pages: list[dict], out_dir: Path) -> None:
             lines.append(f"{ind2}lv_obj_set_style_text_font(obj, &{font}, LV_PART_MAIN | LV_STATE_DEFAULT);")
             if w.get("longMode") == "DOT":
                 lines.append(f"{ind2}lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);")
+            elif w.get("longMode") == "CLIP":
+                lines.append(f"{ind2}lv_label_set_long_mode(obj, LV_LABEL_LONG_CLIP);")
             lines.append(f'{ind2}lv_label_set_text(obj, "{c_escape(w["text"])}");')
 
         ldef = w.get("localStyles", {}).get("definition", {}).get("MAIN", {}).get("DEFAULT", {})

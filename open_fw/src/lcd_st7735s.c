@@ -45,7 +45,7 @@ static inline void lcd_write_word4(uint32_t data_ctrl, uint32_t word)
     lcdc_wait_done();
 }
 
-static void st7735s_write_cmd(uint8_t cmd)
+OPENFW_FASTFUNC static void st7735s_write_cmd(uint8_t cmd)
 {
     openfw_mmio_wr32(LCDC_CMD_REG_ADDR, (uint32_t)cmd);
     lcdc_wait_idle();
@@ -53,7 +53,7 @@ static void st7735s_write_cmd(uint8_t cmd)
     lcdc_wait_done();
 }
 
-static void st7735s_write_data(uint32_t data, uint8_t len)
+OPENFW_FASTFUNC static void st7735s_write_data(uint32_t data, uint8_t len)
 {
     openfw_mmio_wr32(LCDC_TX_DATA_ADDR,  data);
     openfw_mmio_wr32(LCDC_DATA_LEN_ADDR, (uint32_t)(len - 1u));
@@ -180,9 +180,8 @@ int lcd_backlight_fading(void)
     return s_fade_n != 0u;
 }
 
-/* SysTick context. No OPENFW_RAMFUNC needed: the linker script already copies
- * all of lcd_st7735s.o's .text to SRAM before systick_init(). */
-void lcd_backlight_fade_tick(void)
+/* SysTick context: must reside in SRAM (.fast_ramtext). */
+OPENFW_FASTFUNC void lcd_backlight_fade_tick(void)
 {
     uint32_t n = s_fade_n;
     if (n == 0u || !s_pwm_inited || ++s_fade_ms < BL_FADE_STEP_MS) {
@@ -394,7 +393,7 @@ void lcd_set_rotation(int landscape)
 #define LCD_HSCROLL_SSA_INVERT 1
 #endif
 
-void lcd_hscroll_set(uint16_t offset)
+OPENFW_FASTFUNC void lcd_hscroll_set(uint16_t offset)
 {
     static uint8_t s_defined;
     offset = (uint16_t)(offset % LCD_HSCROLL_LINES);
@@ -422,7 +421,7 @@ uint16_t lcd_get_height(void)
     return g_lcd_h;
 }
 
-void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+OPENFW_FASTFUNC void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
     uint16_t xs = (uint16_t)(x0 + g_lcd_x_off);
     uint16_t xe = (uint16_t)(x1 + g_lcd_x_off);
@@ -462,12 +461,12 @@ void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t colo
     }
 }
 
-void lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
+OPENFW_FASTFUNC void lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
 {
     lcd_blit_rgb565_stride(x, y, w, h, pixels, w);
 }
 
-void lcd_blit_rgb565_stride(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+OPENFW_FASTFUNC void lcd_blit_rgb565_stride(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                             const uint16_t *pixels, uint16_t stride)
 {
     if (w == 0u || h == 0u || !pixels || x >= g_lcd_w || y >= g_lcd_h) {

@@ -136,32 +136,42 @@ static int32_t civil_to_days(uint16_t year, uint8_t month, uint8_t day)
     return era * 146097 + (int32_t)doe - 719468;
 }
 
-static const char *weekday_from_days(int32_t days)
+static const char *weekday_from_days(uint8_t lang, int32_t days)
 {
     int32_t wd = (days + 3) % 7;
     if (wd < 0) wd += 7;
-    return ui_i18n_weekday(ui_i18n_get_lang(), (uint8_t)wd);
+    return ui_i18n_weekday(lang, (uint8_t)wd);
+}
+
+const char *ui_weekday_name_lang(uint8_t lang, uint16_t year, uint8_t month, uint8_t day)
+{
+    uint8_t m = (month >= 1u && month <= 12u) ? month : 1u;
+    uint8_t d = (day >= 1u && day <= 31u) ? day : 1u;
+    return weekday_from_days(lang, civil_to_days(year, m, d));
 }
 
 const char *ui_weekday_name(uint16_t year, uint8_t month, uint8_t day)
 {
-    uint8_t m = (month >= 1u && month <= 12u) ? month : 1u;
-    uint8_t d = (day >= 1u && day <= 31u) ? day : 1u;
-    return weekday_from_days(civil_to_days(year, m, d));
+    return ui_weekday_name_lang(ui_i18n_get_lang(), year, month, day);
+}
+
+const char *ui_month_name_lang(uint8_t lang, uint8_t month)
+{
+    return ui_i18n_month(lang, month);
 }
 
 const char *ui_month_name(uint8_t month)
 {
-    return ui_i18n_month(ui_i18n_get_lang(), month);
+    return ui_month_name_lang(ui_i18n_get_lang(), month);
 }
 
-void ui_format_date_label(char *dst, int dst_len,
-                          const rtc_datetime_t *now, const rtc_datetime_t *rec)
+void ui_format_date_label_lang(char *dst, int dst_len,
+                               const rtc_datetime_t *now, const rtc_datetime_t *rec, uint8_t lang)
 {
     fmt_buf_t fb;
     fmt_init(&fb, dst, dst_len);
     if (!rec || !rec->year) {
-        fmt_puts(&fb, ui_tr(UI_STR_DATE_UNKNOWN));
+        fmt_puts(&fb, ui_tr_lang(lang, UI_STR_DATE_UNKNOWN));
         return;
     }
 
@@ -178,27 +188,33 @@ void ui_format_date_label(char *dst, int dst_len,
         int32_t diff     = now_days - rec_days;
 
         if (diff == 0) {
-            fmt_puts(&fb, ui_tr(UI_STR_TODAY)); fmt_putc(&fb, ' '); fmt_put_2d(&fb, hh); fmt_putc(&fb, ':'); fmt_put_2d(&fb, mm);
+            fmt_puts(&fb, ui_tr_lang(lang, UI_STR_TODAY)); fmt_putc(&fb, ' '); fmt_put_2d(&fb, hh); fmt_putc(&fb, ':'); fmt_put_2d(&fb, mm);
             return;
         }
         if (diff == 1) {
-            fmt_puts(&fb, ui_tr(UI_STR_YESTERDAY)); fmt_putc(&fb, ' '); fmt_put_2d(&fb, hh); fmt_putc(&fb, ':'); fmt_put_2d(&fb, mm);
+            fmt_puts(&fb, ui_tr_lang(lang, UI_STR_YESTERDAY)); fmt_putc(&fb, ' '); fmt_put_2d(&fb, hh); fmt_putc(&fb, ':'); fmt_put_2d(&fb, mm);
             return;
         }
         if (diff >= 2 && diff <= 6) {
-            fmt_puts(&fb, weekday_from_days(rec_days));
+            fmt_puts(&fb, weekday_from_days(lang, rec_days));
             fmt_putc(&fb, ' '); fmt_put_2d(&fb, hh); fmt_putc(&fb, ':'); fmt_put_2d(&fb, mm);
             return;
         }
         if (rec->year == now->year) {
-            fmt_put_u32(&fb, d); fmt_putc(&fb, ' '); fmt_puts(&fb, ui_month_name(m));
+            fmt_put_u32(&fb, d); fmt_putc(&fb, ' '); fmt_puts(&fb, ui_month_name_lang(lang, m));
             fmt_putc(&fb, ' '); fmt_put_2d(&fb, hh); fmt_putc(&fb, ':'); fmt_put_2d(&fb, mm);
             return;
         }
     }
 
-    fmt_put_u32(&fb, d); fmt_putc(&fb, ' '); fmt_puts(&fb, ui_month_name(m));
+    fmt_put_u32(&fb, d); fmt_putc(&fb, ' '); fmt_puts(&fb, ui_month_name_lang(lang, m));
     fmt_putc(&fb, ' '); fmt_put_u32(&fb, rec->year);
+}
+
+void ui_format_date_label(char *dst, int dst_len,
+                          const rtc_datetime_t *now, const rtc_datetime_t *rec)
+{
+    ui_format_date_label_lang(dst, dst_len, now, rec, ui_i18n_get_lang());
 }
 
 void ui_format_bytes_short(char *dst, int cap, uint64_t bytes)
@@ -239,25 +255,30 @@ void ui_format_bytes_short(char *dst, int cap, uint64_t bytes)
 const char *ui_icon_glyph(ui_icon_t icon)
 {
     switch (icon) {
-    case UI_ICON_PLAY:  return "\xE2\x96\xB6"; /* ▶ */
-    case UI_ICON_PAUSE: return "||";
-    case UI_ICON_STOP:  return "\xE2\x96\xA0"; /* ■ */
-    case UI_ICON_DOT:   return "\xE2\x97\x8F"; /* ● */
-    case UI_ICON_LEFT:  return "\xE2\x97\x80"; /* ◀ */
-    case UI_ICON_RIGHT: return "\xE2\x96\xB6"; /* ▶ */
-    case UI_ICON_UP:    return "\xE2\x96\xB2"; /* ▲ */
-    case UI_ICON_DOWN:  return "\xE2\x96\xBC"; /* ▼ */
-    case UI_ICON_CHECK: return "\xE2\x9C\x93"; /* ✓ */
-    case UI_ICON_SPK:   return "SPK";
-    case UI_ICON_HP:    return "HP";
-    case UI_ICON_FLAG:  return "#";
-    case UI_ICON_BOLT:  return "+";
-    case UI_ICON_FILES: return "=";
-    case UI_ICON_SETUP: return "*";
-    case UI_ICON_BT:    return "BT";
-    case UI_ICON_USB:   return "USB";
-    case UI_ICON_MIC:   return "MIC";
-    default:            return "";
+    case UI_ICON_PLAY:    return "\xE2\x96\xB6"; /* ▶ */
+    case UI_ICON_PAUSE:   return "||";
+    case UI_ICON_STOP:    return "\xE2\x96\xA0"; /* ■ */
+    case UI_ICON_DOT:     return "\xE2\x97\x8F"; /* ● */
+    case UI_ICON_LEFT:    return "\xE2\x97\x80"; /* ◀ */
+    case UI_ICON_RIGHT:   return "\xE2\x96\xB6"; /* ▶ */
+    case UI_ICON_UP:      return "\xE2\x96\xB2"; /* ▲ */
+    case UI_ICON_DOWN:    return "\xE2\x96\xBC"; /* ▼ */
+    case UI_ICON_REW:     return "\xE2\x97\x80\xE2\x97\x80"; /* ◀◀ */
+    case UI_ICON_FFW:     return "\xE2\x96\xB6\xE2\x96\xB6"; /* ▶▶ */
+    case UI_ICON_CHECK:   return "\xE2\x9C\x93"; /* ✓ */
+    case UI_ICON_SPK:     return "SPK";
+    case UI_ICON_HP:      return "\xEE\x80\x86"; /* U+E006 PUA headphones */
+    case UI_ICON_FLAG:    return "#";
+    case UI_ICON_BOLT:    return "+";
+    case UI_ICON_FILES:   return "\xEE\x80\x80"; /* U+E000 PUA files */
+    case UI_ICON_BOOK:    return "\xEE\x80\x81"; /* U+E001 PUA book */
+    case UI_ICON_MUSIC:   return "\xEE\x80\x82"; /* U+E002 PUA music */
+    case UI_ICON_SETUP:   return "\xEE\x80\x83"; /* U+E003 PUA setup */
+    case UI_ICON_BT:      return "\xEE\x80\x84"; /* U+E004 PUA Bluetooth */
+    case UI_ICON_SHUFFLE: return "\xEE\x80\x85"; /* U+E005 PUA shuffle */
+    case UI_ICON_USB:     return "USB";
+    case UI_ICON_MIC:     return "MIC";
+    default:              return "";
     }
 }
 

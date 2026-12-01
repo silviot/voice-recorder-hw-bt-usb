@@ -66,6 +66,9 @@ typedef enum {
     UI_ICON_BT,
     UI_ICON_USB,
     UI_ICON_MIC,
+    UI_ICON_BOOK,
+    UI_ICON_MUSIC,
+    UI_ICON_SHUFFLE,
 } ui_icon_t;
 
 /* =========================================================================
@@ -76,6 +79,8 @@ void ui_format_clock(char *dst, int dst_len, uint8_t hour, uint8_t minute);
 void ui_format_free_time(char *dst, int dst_len, uint32_t free_secs);
 void ui_format_date_label(char *dst, int dst_len,
                           const rtc_datetime_t *now, const rtc_datetime_t *rec);
+void ui_format_date_label_lang(char *dst, int dst_len,
+                               const rtc_datetime_t *now, const rtc_datetime_t *rec, uint8_t lang);
 
 /* =========================================================================
  * Live 128-pt FFT Mel Spectrogram (ui_spectrogram.c)
@@ -180,17 +185,32 @@ typedef struct {
     uint8_t spk_vol;        /* 0..31 (default 18) */
 } ui_settings_t;
 
+#define UI_MARK_NONE    0u
+#define UI_MARK_PLAY    1u
+#define UI_MARK_DONE    2u
+#define UI_MARK_SHUFFLE 3u
+
 typedef struct {
-    char           filename[64];
-    rtc_datetime_t dt;
-    uint32_t       duration_sec;
-    uint32_t       resume_sec;
-    uint8_t        unplayed;
-    uint8_t        has_transcript;
-    uint8_t        channels;
-    uint8_t        is_dir;
-    uint8_t        in_record_dir;
+    char           filename[64];       /* 0..63: raw UTF-8 filename or header/Other/Shuffle label */
+    rtc_datetime_t dt;                 /* 64..71: timestamp (8 B) */
+    uint32_t       duration_sec;       /* 72..75: secs, or chapter/track count at roots */
+    uint32_t       resume_sec;         /* 76..79: secs, or cur_chapter_1based at Books root */
+    uint8_t        unplayed       : 1; /* 80 b0 */
+    uint8_t        has_transcript : 2; /* 80 b1..2 */
+    uint8_t        channels       : 3; /* 80 b3..5 */
+    uint8_t        is_dir         : 1; /* 80 b6 */
+    uint8_t        in_record_dir  : 1; /* 80 b7 */
+    uint8_t        is_header      : 1; /* 81 b0: Author/Artist/Other non-selectable header */
+    uint8_t        mark           : 2; /* 81 b1..2: UI_MARK_{NONE,PLAY,DONE,SHUFFLE} */
+    uint8_t        strip_num      : 1; /* 81 b3: display stripped leading number */
+    uint8_t        loose_root     : 1; /* 81 b4: Music "Loose tracks" virtual album / loose wav */
+    uint8_t        wav_probed     : 1; /* 81 b5: 512 B WAV header has been read */
+    uint8_t        in_record_ns   : 1; /* 81 b6: 1 when file lives in /record-ns */
+    uint8_t        reserved_bits  : 1; /* 81 b7 */
+    uint8_t        parent_hdr_idx;     /* 82: 0xFF = root/Other/flat, else header row idx */
+    uint8_t        title_off;          /* 83: byte offset into filename[] after stripped prefix */
 } ui_file_entry_t;
+_Static_assert(sizeof(ui_file_entry_t) <= 88u, "ui_file_entry_t must be <= 88 bytes");
 
 #define UI_BT_BG_OFF    0u
 #define UI_BT_BG_CONN   1u
@@ -225,11 +245,22 @@ typedef struct {
 
     /* Home */
     uint8_t        home_focus;      /* 0 .. active_tiles - 1 (def 1=Files) */
-    uint8_t        rec_count_valid; /* 1 when rec_count holds /record+/cassini total */
+    uint8_t        rec_count_valid; /* 1 when rec_count holds /record+/record-ns total */
     uint8_t        last_in_books;   /* 1 when last_file lives under /audiobooks */
-    uint16_t       rec_count;       /* /record + /cassini item count for Files Home card */
+    uint8_t        last_lib;        /* OPENFW_LIB_{FILES,BOOKS,MUSIC} */
+    uint16_t       rec_count;       /* /record + /record-ns item count for Files Home card */
     uint16_t       books_count;     /* /audiobooks item count (>0 enables Books tile on Home) */
-    uint16_t       music_count;     /* /music item count (>0 enables Music tile on Home; 0 for now) */
+    uint16_t       music_count;     /* /music album count (>0 enables Music tile on Home) */
+    uint16_t       books_authors;   /* /audiobooks distinct author count */
+    uint16_t       music_albums;    /* /music album count */
+    uint16_t       music_tracks;    /* /music total track count */
+    uint16_t       books_resume_idx;
+    uint16_t       books_resume_total;
+    uint16_t       music_resume_idx;
+    uint16_t       music_resume_total;
+    uint8_t        music_resume_shuffle;
+    char           books_resume_title[24];
+    char           music_resume_title[24];
     int            has_last;
     ui_file_entry_t last_file;
 
@@ -271,6 +302,7 @@ typedef struct {
      * ui_model_nav() and the next render pushes the page in nav_dir. */
     uint8_t        nav_seq;
     uint8_t        nav_dir;         /* UI_NAV_FORWARD / UI_NAV_BACK */
+    uint8_t        files_is_grouped;/* 1 at Books/Music grouped roots */
 
     /* Player */
     ui_file_entry_t play_file;
@@ -288,6 +320,13 @@ typedef struct {
     uint8_t        play_has_prev;    /* set by caller: a previous file exists */
     uint8_t        play_has_next;    /* set by caller: a next file exists */
     uint8_t        play_autoplay;    /* set by caller: continue with the next file at end of track */
+    uint8_t        play_is_shuffle;  /* 1 when playing via Music Shuffle all */
+    uint8_t        player_hide_cwx;  /* 1 to hide .cwx text view and show standard player */
+    uint8_t        player_track_first;/* 1 for release-edge PREV/NEXT track skip + hold scrub */
+    uint16_t       play_item_idx;    /* 1-based chapter/track index */
+    uint16_t       play_item_total;  /* folder chapter/track count (or total shuffle tracks) */
+    char           play_ctx_tag[16]; /* e.g. "3/10" or "🔀" */
+    char           play_ctx_title[24]; /* Book title, Album title, or Shuffle Artist */
     void         (*play_tick_cb)(uint32_t now_ms); /* optional, called by the player after each UI tick */
     cwx_tr_slot_t  tr_lines[CWX_TR_VIEW_LINES]; /* [0]=above, [1..4]=visible, [5]=below */
     int8_t         tr_active_slot;   /* 1..4 active row in tr_lines[], or -1 */
@@ -316,6 +355,8 @@ typedef struct {
     uint8_t        vbus_present;
     uint8_t        usb_read_act;
     uint8_t        usb_write_act;
+    uint16_t       file_sel_ord;    /* 1-based selectable ordinal (excluding headers) */
+    uint16_t       file_sel_total;  /* total selectable items (excluding headers) */
     uint64_t       usb_tx_bytes;    /* device -> host (IN) */
     uint64_t       usb_rx_bytes;    /* host -> device (OUT) */
 
@@ -375,10 +416,10 @@ static inline uint8_t ui_home_build_tiles(const ui_model_t *m, uint8_t out_tiles
     uint8_t n = 0u;
     out_tiles[n++] = (uint8_t)UI_HOME_TILE_LAST;
     out_tiles[n++] = (uint8_t)UI_HOME_TILE_FILES;
-    if (m && m->books_count > 0u) {
+    if (m && m->sd_ok && m->books_count > 0u) {
         out_tiles[n++] = (uint8_t)UI_HOME_TILE_BOOKS;
     }
-    if (m && m->music_count > 0u) {
+    if (m && m->sd_ok && m->music_count > 0u) {
         out_tiles[n++] = (uint8_t)UI_HOME_TILE_MUSIC;
     }
     out_tiles[n++] = (uint8_t)UI_HOME_TILE_SETUP;
@@ -425,8 +466,15 @@ typedef struct {
     uint16_t      crc16;
 } openfw_persist_t;
 
-#define OPENFW_PERSIST_LOC_MAGIC   0x314C464Fu /* "OFL1" little-endian */
-#define OPENFW_PERSIST_LOC_VERSION 1u
+#define OPENFW_PERSIST_LOC_MAGIC_V1   0x314C464Fu /* "OFL1" little-endian */
+#define OPENFW_PERSIST_LOC_VERSION_V1 1u
+#define OPENFW_PERSIST_LOC_MAGIC      0x324C464Fu /* "OFL2" little-endian */
+#define OPENFW_PERSIST_LOC_VERSION    2u
+
+#define OPENFW_LIB_FILES              0u
+#define OPENFW_LIB_BOOKS              1u
+#define OPENFW_LIB_MUSIC              2u
+#define OPENFW_LIB_COUNT              3u
 
 typedef struct {
     uint32_t magic;
@@ -440,6 +488,27 @@ typedef struct {
     uint16_t crc16;
 } openfw_persist_loc_t;
 
+typedef struct {
+    char     dir[160];       /* e.g. "/audiobooks/Stevenson/Jekyll Hyde" */
+    char     filename[64];   /* e.g. "03 Dr Jekyll Was Quite at Ease.wav" */
+    uint32_t resume_sec;     /* Files & Books: saved sec; Music: always 0 */
+    uint16_t item_idx;       /* 1-based chapter/track index */
+    uint16_t item_total;     /* folder chapter/track count */
+    uint8_t  valid;          /* 1 when populated */
+    uint8_t  shuffle;        /* Music: 1 if last session was Shuffle all */
+    uint16_t reserved;
+} openfw_lib_cursor_t;       /* 236 bytes */
+
+typedef struct {
+    uint32_t            magic;      /* "OFL2" (0x324C464Fu) */
+    uint16_t            version;    /* 2 */
+    uint8_t             active_lib; /* 0=Files, 1=Books, 2=Music */
+    uint8_t             reserved0;
+    openfw_lib_cursor_t lib[OPENFW_LIB_COUNT];
+    uint16_t            reserved1;
+    uint16_t            crc16;
+} openfw_persist_loc_v2_t;          /* 720 bytes */
+
 int ui_persist_load(exfat_vol_t *vol, ui_settings_t *cfg,
                     char *last_file, uint32_t *last_resume, int *has_last);
 int ui_persist_save(exfat_vol_t *vol, const ui_settings_t *cfg,
@@ -449,5 +518,7 @@ int ui_persist_load_loc(exfat_vol_t *vol, char *last_file, uint32_t file_cap,
                         uint32_t *last_resume, int *has_last);
 int ui_persist_save_loc(exfat_vol_t *vol, const char *last_file,
                         const char *last_dir, uint32_t last_resume, int has_last);
+int ui_persist_load_loc_v2(exfat_vol_t *vol, openfw_persist_loc_v2_t *out);
+int ui_persist_save_loc_v2(exfat_vol_t *vol, const openfw_persist_loc_v2_t *loc);
 
 #endif /* OPENFW_UI_H */

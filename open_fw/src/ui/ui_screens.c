@@ -11,6 +11,7 @@
  */
 #include <stdint.h>
 #include "board_config.h"
+#include "openfw.h"
 #include "openfw_ui.h"
 #include "ui_port.h"
 #include "ui_theme.h"
@@ -25,7 +26,8 @@ static lv_obj_t               *s_home_bound_view  = NULL;
 static lv_obj_t               *s_home_bound_strip = NULL;
 static uint8_t                 s_home_prev_n      = 0u;
 static uint8_t                 s_home_prev_tiles[UI_HOME_MAX_TILES];
-static uint8_t                 s_home_win_start   = 0u;
+static uint8_t                 s_home_tx[UI_HOME_MAX_TILES];
+static uint8_t                 s_home_tw[UI_HOME_MAX_TILES];
 static uint8_t                 s_home_prev_focus  = 0u;
 static const ui_spectrogram_t *s_last_spec_ptr    = NULL;
 static uint32_t                s_last_spec_sig    = 0u;
@@ -40,7 +42,7 @@ static int32_t s_tr_pill_target_y = -1;
 static int32_t s_tr_pill_target_w = -1;
 static int     s_tr_pill_visible  = 0;
 
-static void anim_set_y_cb(void *obj, int32_t v) { lv_obj_set_y((lv_obj_t *)obj, v); }
+OPENFW_UI_FASTFUNC static void anim_set_y_cb(void *obj, int32_t v) { lv_obj_set_y((lv_obj_t *)obj, v); }
 
 static void start_ease_out_anim(lv_obj_t *obj, lv_anim_exec_xcb_t cb,
                                 int32_t from, int32_t to, uint32_t dur_ms)
@@ -63,65 +65,317 @@ static void start_ease_out_anim(lv_obj_t *obj, lv_anim_exec_xcb_t cb,
 /* =========================================================================
  * Common Formatting & Helpers
  * ========================================================================= */
-static const char *sound_mode_name(uint8_t mode)
+static const char *sound_mode_name(uint8_t lang, uint8_t mode)
 {
-    if (mode == 0u) return ui_tr(UI_STR_SND_RAW);
-    if (mode == 1u) return ui_tr(UI_STR_SND_CLARITY);
-    return ui_tr(UI_STR_SND_BYPASS);
+    if (mode == 0u) return ui_tr_lang(lang, UI_STR_SND_RAW);
+    if (mode == 1u) return ui_tr_lang(lang, UI_STR_SND_CLARITY);
+    return ui_tr_lang(lang, UI_STR_SND_BYPASS);
 }
 
-static const char *skip_mode_name(uint8_t mode)
+static const char *skip_mode_name(uint8_t lang, uint8_t mode)
 {
-    return ui_tr(mode == UI_SKIP_TRACK ? UI_STR_SKIP_TRACK : UI_STR_SKIP_SPEED);
+    return ui_tr_lang(lang, mode == UI_SKIP_TRACK ? UI_STR_SKIP_TRACK : UI_STR_SKIP_SPEED);
 }
 
-static const char *screen_off_name(uint8_t idx)
+static const char *screen_off_name(uint8_t lang, uint8_t idx)
 {
     if (idx == 0u) return "15s";
     if (idx == 1u) return "30s";
     if (idx == 2u) return "1m";
     if (idx == 3u) return "5m";
-    if (idx == 4u) return ui_tr(UI_STR_NEVER);
+    if (idx == 4u) return ui_tr_lang(lang, UI_STR_NEVER);
     return "30s";
+}
+
+static int is_ascii_digit(char c)
+{
+    return (c >= '0' && c <= '9') ? 1 : 0;
+}
+
+static int has_wav_ext_ci(const char *s, int len)
+{
+    if (!s || len < 4) return 0;
+    char c0 = s[len - 4], c1 = s[len - 3], c2 = s[len - 2], c3 = s[len - 1];
+    if (c1 >= 'A' && c1 <= 'Z') c1 = (char)(c1 + ('a' - 'A'));
+    if (c2 >= 'A' && c2 <= 'Z') c2 = (char)(c2 + ('a' - 'A'));
+    if (c3 >= 'A' && c3 <= 'Z') c3 = (char)(c3 + ('a' - 'A'));
+    return (c0 == '.' && c1 == 'w' && c2 == 'a' && c3 == 'v') ? 1 : 0;
 }
 
 static int is_generic_recording_name(const char *name)
 {
-    if (!name || name[0] == '\0') return 1;
-    /* "REC_..." (case-insensitive) or timestamp "202..." -> show friendly date label */
-    char c0 = name[0], c1 = name[1], c2 = name[2], c3 = name[3];
-    if (c0 >= 'a' && c0 <= 'z') c0 = (char)(c0 - ('a' - 'A'));
-    if (c1 >= 'a' && c1 <= 'z') c1 = (char)(c1 - ('a' - 'A'));
-    if (c2 >= 'a' && c2 <= 'z') c2 = (char)(c2 - ('a' - 'A'));
-    if (c0 == 'R' && c1 == 'E' && c2 == 'C' && c3 == '_') return 1;
-    if (c0 >= '0' && c0 <= '9' && c1 >= '0' && c1 <= '9' &&
-        c2 >= '0' && c2 <= '9' && c3 >= '0' && c3 <= '9') {
-        return 1;
+    if (!name || name[0] == '\0') return 0;
+    int len = (int)lv_strlen(name);
+    if (!has_wav_ext_ci(name, len)) return 0;
+    int stem = len - 4;
+    /* 1. Device-generated REC_<4+ digits>.wav (case-insensitive) */
+    if (stem >= 8) {
+        char c0 = name[0], c1 = name[1], c2 = name[2];
+        if (c0 >= 'a' && c0 <= 'z') c0 = (char)(c0 - ('a' - 'A'));
+        if (c1 >= 'a' && c1 <= 'z') c1 = (char)(c1 - ('a' - 'A'));
+        if (c2 >= 'a' && c2 <= 'z') c2 = (char)(c2 - ('a' - 'A'));
+        if (c0 == 'R' && c1 == 'E' && c2 == 'C' && name[3] == '_') {
+            int ok = 1;
+            for (int i = 4; i < stem; i++) {
+                if (!is_ascii_digit(name[i])) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) return 1;
+        }
+    }
+    /* 2. YYYYMMDD_HHMMSS.wav */
+    if (stem == 15 && name[8] == '_') {
+        int ok = 1;
+        for (int i = 0; i < 15; i++) {
+            if (i != 8 && !is_ascii_digit(name[i])) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok) return 1;
+    }
+    /* 3. YYYY-MM-DD_HH-MM-SS.wav */
+    if (stem == 19 && name[4] == '-' && name[7] == '-' && name[10] == '_' &&
+        name[13] == '-' && name[16] == '-') {
+        int ok = 1;
+        for (int i = 0; i < 19; i++) {
+            if (i != 4 && i != 7 && i != 10 && i != 13 && i != 16 && !is_ascii_digit(name[i])) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok) return 1;
     }
     return 0;
 }
 
-static void format_file_title(char *dst, int cap,
+static int str_eq_ci_local(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        char ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int utf8_char_bytes(const char *s)
+{
+    uint8_t b0 = (uint8_t)s[0];
+    if (b0 < 0x80u) return 1;
+    if ((b0 & 0xE0u) == 0xC0u && (s[1] & 0xC0u) == 0x80u) return 2;
+    if ((b0 & 0xF0u) == 0xE0u && (s[1] & 0xC0u) == 0x80u && (s[2] & 0xC0u) == 0x80u) return 3;
+    if ((b0 & 0xF8u) == 0xF0u && (s[1] & 0xC0u) == 0x80u && (s[2] & 0xC0u) == 0x80u && (s[3] & 0xC0u) == 0x80u) return 4;
+    return 1;
+}
+
+static void trunc_utf8_px(char *dst, int cap, const char *src, int32_t max_px, const lv_font_t *font)
+{
+    if (!dst || cap <= 0) return;
+    if (!src || src[0] == '\0' || max_px <= 0) {
+        dst[0] = '\0';
+        return;
+    }
+    uint32_t slen = (uint32_t)lv_strlen(src);
+    if (lv_text_get_width(src, slen, font, 0) <= max_px && (int)slen < cap) {
+        lv_memcpy(dst, src, slen + 1u);
+        return;
+    }
+    int32_t ell_w = lv_text_get_width("...", 3u, font, 0);
+    int32_t lim   = max_px - ell_w;
+    if (lim < 0) lim = 0;
+
+    int best = 0;
+    int pos  = 0;
+    while (src[pos] != '\0') {
+        int step = utf8_char_bytes(&src[pos]);
+        if (pos + step > cap - 4) break;
+        if (lv_text_get_width(src, (uint32_t)(pos + step), font, 0) > lim) break;
+        pos += step;
+        best = pos;
+    }
+    while (best > 0 && dst && src[best - 1] == ' ') {
+        best--;
+    }
+    if (best > 0) {
+        lv_memcpy(dst, src, (size_t)best);
+    }
+    if (best + 3 < cap) {
+        dst[best++] = '.';
+        dst[best++] = '.';
+        dst[best++] = '.';
+    }
+    dst[best] = '\0';
+}
+
+static void utf8_to_upper(char *dst, int cap, const char *src)
+{
+    if (!dst || cap <= 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    int out = 0;
+    const uint8_t *p = (const uint8_t *)src;
+    while (*p != '\0') {
+        uint32_t cp = 0u;
+        int step = utf8_char_bytes((const char *)p);
+        if (step == 1 && p[0] >= 0x80u) {
+            if (out + 1 >= cap) break;
+            dst[out++] = (char)*p++;
+            continue;
+        }
+        if (step == 1) {
+            cp = p[0];
+        } else if (step == 2) {
+            cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
+        } else if (step == 3) {
+            cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu);
+        } else {
+            cp = 0xFFFDu;
+        }
+        p += step;
+
+        if (cp >= 'a' && cp <= 'z') {
+            cp -= 0x20u;
+        } else if (cp >= 0x00E0u && cp <= 0x00FEu && cp != 0x00F7u) {
+            cp -= 0x20u;
+        } else if (cp == 0x0131u) {
+            cp = 'I';
+        } else if (cp == 0x017Fu) {
+            cp = 'S';
+        } else if (cp >= 0x0101u && cp <= 0x0137u && (cp & 1u) != 0u) {
+            cp -= 1u;
+        } else if (cp >= 0x013Au && cp <= 0x0148u && (cp & 1u) == 0u) {
+            cp -= 1u;
+        } else if (cp >= 0x014Bu && cp <= 0x0177u && (cp & 1u) != 0u) {
+            cp -= 1u;
+        } else if (cp >= 0x017Au && cp <= 0x017Eu && (cp & 1u) == 0u) {
+            cp -= 1u;
+        } else if (cp == 0x0219u || cp == 0x021Bu) {
+            cp -= 1u;
+        } else if (cp == 0x03C2u) {
+            cp = 0x03A3u;
+        } else if (cp == 0x03CAu) {
+            cp = 0x03AAu;
+        } else if (cp == 0x03CBu) {
+            cp = 0x03ABu;
+        } else if (cp >= 0x03B1u && cp <= 0x03C9u) {
+            cp -= 0x20u;
+        } else if (cp == 0x03ACu) {
+            cp = 0x0386u;
+        } else if (cp == 0x03ADu) {
+            cp = 0x0388u;
+        } else if (cp == 0x03AEu) {
+            cp = 0x0389u;
+        } else if (cp == 0x03AFu) {
+            cp = 0x038Au;
+        } else if (cp == 0x03CCu) {
+            cp = 0x038Cu;
+        } else if (cp == 0x03CDu) {
+            cp = 0x038Eu;
+        } else if (cp == 0x03CEu) {
+            cp = 0x038Fu;
+        } else if (cp >= 0x0430u && cp <= 0x044Fu) {
+            cp -= 0x20u;
+        } else if (cp >= 0x0450u && cp <= 0x045Fu) {
+            cp -= 0x50u;
+        } else if (cp == 0x0491u) {
+            cp = 0x0490u;
+        }
+
+        if (cp < 0x80u) {
+            if (out + 1 >= cap) break;
+            dst[out++] = (char)cp;
+        } else if (cp < 0x800u) {
+            if (out + 2 >= cap) break;
+            dst[out++] = (char)(0xC0u | (cp >> 6));
+            dst[out++] = (char)(0x80u | (cp & 0x3Fu));
+        } else {
+            if (out + 3 >= cap) break;
+            dst[out++] = (char)(0xE0u | (cp >> 12));
+            dst[out++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[out++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+    }
+    dst[out] = '\0';
+}
+
+static void clean_copy_name(char *dst, int cap, const char *src, int len)
+{
+    if (!dst || cap <= 0) return;
+    int out = 0;
+    for (int i = 0; i < len && src[i] != '\0' && out < cap - 1;) {
+        int step = utf8_char_bytes(&src[i]);
+        if (step == 1) {
+            char c = src[i++];
+            if (c == '_') c = ' ';
+            if (c == ' ' && (out == 0 || dst[out - 1] == ' ')) continue;
+            dst[out++] = c;
+        } else {
+            if (i + step > len || out + step >= cap) break;
+            for (int k = 0; k < step; k++) dst[out++] = src[i + k];
+            i += step;
+        }
+    }
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
+static void format_file_title(char *dst, int cap, uint8_t lang,
                               const rtc_datetime_t *now, const ui_file_entry_t *f)
 {
     if (!dst || cap <= 0) return;
-    if (!f || is_generic_recording_name(f->filename)) {
-        ui_format_date_label(dst, cap, now, f ? &f->dt : now);
+    if (!f) {
+        ui_format_date_label_lang(dst, cap, now, now, lang);
         return;
     }
-    int len = 0;
-    while (f->filename[len] != '\0') len++;
+    if (f->is_header) {
+        const char *hdr = (f->loose_root && str_eq_ci_local(f->filename, "Other"))
+                        ? ui_tr_lang(lang, UI_STR_OTHER_GROUP)
+                        : f->filename;
+        lv_snprintf(dst, (size_t)cap, "%s", hdr);
+        return;
+    }
+    if (f->mark == UI_MARK_SHUFFLE) {
+        lv_snprintf(dst, (size_t)cap, "%s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
+        return;
+    }
+    if (f->is_dir) {
+        if (f->loose_root) {
+            lv_snprintf(dst, (size_t)cap, "%s", ui_tr_lang(lang, UI_STR_LOOSE_TRACKS));
+            return;
+        }
+        int len = (int)lv_strlen(f->filename);
+        clean_copy_name(dst, cap, f->filename, len);
+        if (dst[0] == '\0') lv_snprintf(dst, (size_t)cap, "%s", f->filename);
+        return;
+    }
+    if (f->title_off > 0u) {
+        int full_len = (int)lv_strlen(f->filename);
+        int off = (int)f->title_off;
+        if (off < full_len) {
+            const char *sub = f->filename + off;
+            int slen = full_len - off;
+            if (slen >= 4 && sub[slen - 4] == '.') slen -= 4;
+            clean_copy_name(dst, cap, sub, slen);
+            if (dst[0] != '\0') return;
+        }
+    }
+    if ((f->in_record_dir || f->in_record_ns) && is_generic_recording_name(f->filename)) {
+        ui_format_date_label_lang(dst, cap, now, &f->dt, lang);
+        return;
+    }
+    int len = (int)lv_strlen(f->filename);
     if (len >= 4 && f->filename[len - 4] == '.') {
         len -= 4;
     }
-    int out = 0;
-    for (int i = 0; i < len && out < cap - 1; i++) {
-        char c = f->filename[i];
-        if (c == '_') c = ' ';
-        if (c == ' ' && (out == 0 || dst[out - 1] == ' ')) continue;
-        dst[out++] = c;
-    }
-    dst[out] = '\0';
+    clean_copy_name(dst, cap, f->filename, len);
+    if (dst[0] == '\0') lv_snprintf(dst, (size_t)cap, "%s", f->filename);
 }
 
 void ui_settings_defaults(ui_settings_t *cfg)
@@ -150,12 +404,12 @@ static uint32_t hash_str_nonzero(const char *s)
     return h ? h : 1u;
 }
 
-static uint32_t spec_signature(const ui_spectrogram_t *sp)
+OPENFW_UI_FASTFUNC static uint32_t spec_signature(const ui_spectrogram_t *sp)
 {
     if (!sp) return 0u;
     uint32_t h = 2166136261u ^ (uint32_t)sp->col_count;
     h *= 16777619u;
-    static const uint32_t sample_cols[3] = { 0u, UI_SPEC_W / 2u, UI_SPEC_W - 1u };
+    static OPENFW_FAST_RODATA const uint32_t sample_cols[3] = { 0u, UI_SPEC_W / 2u, UI_SPEC_W - 1u };
     for (uint32_t ci = 0u; ci < 3u; ci++) {
         uint32_t c = sample_cols[ci];
         h ^= (uint32_t)sp->markers[c];
@@ -208,7 +462,7 @@ static void set_changed_text_color(lv_obj_t *obj, lv_color_t color)
     }
 }
 
-static void set_changed_bg_color(lv_obj_t *obj, lv_color_t color)
+OPENFW_UI_FASTFUNC static void set_changed_bg_color(lv_obj_t *obj, lv_color_t color)
 {
     if (!obj) return;
     if (!lv_color_eq(lv_obj_get_style_bg_color(obj, LV_PART_MAIN), color)) {
@@ -245,6 +499,14 @@ static void set_changed_text_align(lv_obj_t *obj, lv_text_align_t align)
     if (!obj) return;
     if (lv_obj_get_style_text_align(obj, LV_PART_MAIN) != align) {
         lv_obj_set_style_text_align(obj, align, 0);
+    }
+}
+
+static void set_changed_text_font(lv_obj_t *obj, const lv_font_t *font)
+{
+    if (!obj || !font) return;
+    if (lv_obj_get_style_text_font(obj, LV_PART_MAIN) != font) {
+        lv_obj_set_style_text_font(obj, font, 0);
     }
 }
 
@@ -296,41 +558,54 @@ static void set_hidden(lv_obj_t *obj, bool hidden)
     }
 }
 
-static void bind_status_bar(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_obj_t *sub,
-                            lv_obj_t *r_lbl, lv_obj_t *hp, lv_obj_t *batt,
-                            lv_obj_t *batt_fill, lv_obj_t *batt_nub,
-                            const ui_model_t *m, uint16_t bg565, uint16_t fg565,
-                            ui_icon_t icon, uint16_t icon565,
-                            const char *left_txt, const char *sub_txt,
-                            const char *right_txt, int no_clock)
+static int32_t status_max_x(const ui_model_t *m, int no_clock, int no_hp)
+{
+    int32_t x = 139;
+    if (!no_clock) {
+        char clk[8];
+        ui_format_clock(clk, (int)sizeof(clk), m->now.hour, m->now.minute);
+        int32_t clk_w = lv_text_get_width(clk, (uint32_t)lv_strlen(clk), &ui_font_sm, 0);
+        x -= clk_w + 4;
+        if (m->hp_plugged && !no_hp) {
+            x -= 11;
+        }
+    }
+    return x - 4;
+}
+
+static void bind_status_bar_ex(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_obj_t *sub,
+                               lv_obj_t *r_lbl, lv_obj_t *hp, lv_obj_t *batt,
+                               lv_obj_t *batt_fill, lv_obj_t *batt_nub,
+                               const ui_model_t *m, uint16_t bg565, uint16_t fg565,
+                               ui_icon_t icon, uint16_t icon565,
+                               const char *left_txt, const char *sub_txt,
+                               const char *right_txt, int no_clock, int no_hp)
 {
     if (!bar) return;
     set_changed_bg_color(bar, ui_color_from_rgb565(bg565));
 
+    int32_t left_start = 3;
     if (ic) {
         if (icon != UI_ICON_NONE) {
+            const char *glyph = ui_icon_glyph(icon);
+            int32_t ic_w = lv_text_get_width(glyph, (uint32_t)lv_strlen(glyph), &ui_font_sm, 0);
             set_hidden(ic, false);
-            set_changed_text(ic, ui_icon_glyph(icon));
+            set_changed_width(ic, ic_w + 2);
+            set_changed_text(ic, glyph);
             set_changed_text_color(ic, ui_color_from_rgb565(icon565));
-            if (lbl) set_changed_x(lbl, 14);
+            left_start = 3 + ic_w + 3;
+            if (lbl) set_changed_x(lbl, left_start);
         } else {
             set_hidden(ic, true);
-            if (lbl) set_changed_x(lbl, 3);
+            if (lbl) set_changed_x(lbl, left_start);
         }
     }
 
-    if (lbl) {
-        set_changed_text(lbl, left_txt ? left_txt : "");
-        set_changed_text_color(lbl, ui_color_from_rgb565(fg565));
-    }
-
-    if (sub) {
-        if (sub_txt && sub_txt[0] != '\0') {
-            set_hidden(sub, false);
-            set_changed_text(sub, sub_txt);
-        } else {
-            set_hidden(sub, true);
-        }
+    int32_t clk_w = 0;
+    char clk[8] = "";
+    if (!no_clock) {
+        ui_format_clock(clk, (int)sizeof(clk), m->now.hour, m->now.minute);
+        clk_w = lv_text_get_width(clk, (uint32_t)lv_strlen(clk), &ui_font_sm, 0);
     }
 
     if (r_lbl) {
@@ -340,21 +615,65 @@ static void bind_status_bar(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_obj_t
                 set_changed_text(r_lbl, right_txt);
                 set_changed_text_color(r_lbl, ui_color_from_rgb565(fg565));
                 set_changed_x(r_lbl, 86);
+                set_changed_width(r_lbl, 52);
             } else {
                 set_hidden(r_lbl, true);
             }
         } else {
-            char clk[8];
-            ui_format_clock(clk, (int)sizeof(clk), m->now.hour, m->now.minute);
             set_hidden(r_lbl, false);
             set_changed_text(r_lbl, clk);
             set_changed_text_color(r_lbl, lv_color_hex(UI_HEX_DIM));
-            set_changed_x(r_lbl, m->hp_plugged ? 70 : 86);
+            set_changed_x(r_lbl, 139 - clk_w);
+            set_changed_width(r_lbl, clk_w);
         }
     }
 
     if (hp) {
-        set_hidden(hp, !m->hp_plugged || no_clock);
+        bool show_hp = m->hp_plugged && !no_clock && !no_hp;
+        set_hidden(hp, !show_hp);
+        if (show_hp) {
+            set_changed_text(hp, ui_icon_glyph(UI_ICON_HP));
+            set_changed_x(hp, 139 - clk_w - 11);
+            set_changed_width(hp, 10);
+        }
+    }
+
+    int32_t max_x = status_max_x(m, no_clock, no_hp);
+    if (no_clock && right_txt && right_txt[0] != '\0') {
+        max_x = 84;
+    }
+
+    if (lbl) {
+        char l_trunc[64];
+        const char *lsrc = left_txt ? left_txt : "";
+        if (sub && sub_txt && sub_txt[0] != '\0') {
+            int32_t sub_w = lv_text_get_width(sub_txt, (uint32_t)lv_strlen(sub_txt), &ui_font_sm, 0);
+            int32_t avail = max_x - left_start - 4 - sub_w;
+            if (avail < 24) avail = 24;
+            trunc_utf8_px(l_trunc, (int)sizeof(l_trunc), lsrc, avail, &ui_font_sm);
+            int32_t lw = lv_text_get_width(l_trunc, (uint32_t)lv_strlen(l_trunc), &ui_font_sm, 0);
+            set_changed_text(lbl, l_trunc);
+            set_changed_text_color(lbl, ui_color_from_rgb565(fg565));
+            set_changed_width(lbl, lw + 2);
+            set_hidden(sub, false);
+            set_changed_text(sub, sub_txt);
+            set_changed_text_color(sub, lv_color_hex(UI_HEX_DIM));
+            set_changed_x(sub, left_start + lw + 4);
+            set_changed_width(sub, sub_w + 2);
+        } else {
+            int32_t avail = max_x - left_start;
+            if (no_clock && (!right_txt || right_txt[0] == '\0')) {
+                avail = 139 - left_start;
+            }
+            if (avail < 24) avail = 24;
+            trunc_utf8_px(l_trunc, (int)sizeof(l_trunc), lsrc, avail, &ui_font_sm);
+            set_changed_text(lbl, l_trunc);
+            set_changed_text_color(lbl, ui_color_from_rgb565(fg565));
+            set_changed_width(lbl, avail + 2);
+            if (sub) set_hidden(sub, true);
+        }
+    } else if (sub) {
+        set_hidden(sub, true);
     }
 
     uint8_t pct = (m->batt_pct > 100u) ? 100u : m->batt_pct;
@@ -372,7 +691,19 @@ static void bind_status_bar(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_obj_t
     }
 }
 
-static void bind_vmeter_segs(lv_obj_t *segs[8], uint8_t pct, uint8_t peak_pct, int clip_latch)
+static void bind_status_bar(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_obj_t *sub,
+                            lv_obj_t *r_lbl, lv_obj_t *hp, lv_obj_t *batt,
+                            lv_obj_t *batt_fill, lv_obj_t *batt_nub,
+                            const ui_model_t *m, uint16_t bg565, uint16_t fg565,
+                            ui_icon_t icon, uint16_t icon565,
+                            const char *left_txt, const char *sub_txt,
+                            const char *right_txt, int no_clock)
+{
+    bind_status_bar_ex(bar, ic, lbl, sub, r_lbl, hp, batt, batt_fill, batt_nub,
+                       m, bg565, fg565, icon, icon565, left_txt, sub_txt, right_txt, no_clock, 0);
+}
+
+OPENFW_UI_FASTFUNC static void bind_vmeter_segs(lv_obj_t *segs[8], uint8_t pct, uint8_t peak_pct, int clip_latch)
 {
     if (pct > 100u)      pct = 100u;
     if (peak_pct > 100u) peak_pct = 100u;
@@ -421,20 +752,27 @@ static void bind_scrollbar(lv_obj_t *thumb, int total, int scroll, int visible, 
 /* =========================================================================
  * Per-Screen Data Binders
  * ========================================================================= */
-/* Match home_strip carousel animation cadence with home_details. */
-static void home_strip_scroll_event(lv_event_t *event)
+OPENFW_FASTFUNC static void home_mark_geom_for_tile(uint8_t idx, int32_t *out_x, int32_t *out_w)
 {
-    if (lv_event_get_code(event) == LV_EVENT_SCROLL_BEGIN) {
-        lv_anim_t *anim = lv_event_get_param(event);
-        if (anim) {
-            lv_anim_set_duration(anim, 90u);
-            lv_anim_set_path_cb(anim, lv_anim_path_ease_in_out);
-        }
+    uint8_t n = s_home_prev_n;
+    if (n == 0u) {
+        *out_x = 31;
+        *out_w = 14;
+        return;
     }
+    if (idx >= n) idx = (uint8_t)(n - 1u);
+    int32_t tx = (int32_t)s_home_tx[idx];
+    int32_t tw = (int32_t)s_home_tw[idx];
+    int32_t pad = (tw * 22 + 50) / 100;
+    if (pad < 4) pad = 4;
+    int32_t w = tw - 2 * pad;
+    if (w < 8) w = 8;
+    *out_x = tx + pad;
+    *out_w = w;
 }
 
 /* The footer and underline share one native scroll animation. */
-static void home_scroll_event(lv_event_t *event)
+OPENFW_FASTFUNC static void home_scroll_event(lv_event_t *event)
 {
     if (lv_event_get_code(event) == LV_EVENT_SCROLL_BEGIN) {
         lv_anim_t *anim = lv_event_get_param(event);
@@ -445,14 +783,22 @@ static void home_scroll_event(lv_event_t *event)
         return;
     }
     lv_obj_t *view = lv_event_get_target(event);
-    int32_t first_x = lv_obj_get_x(objects.home_tile_0);
-    int32_t stride = lv_obj_get_x(objects.home_tile_1) - first_x;
-    int32_t center = (lv_obj_get_width(objects.home_tile_0) -
-                      lv_obj_get_width(objects.home_focus_mark)) / 2;
     int32_t width = lv_obj_get_width(view);
-    if (width > 0) {
-        lv_obj_set_x(objects.home_focus_mark, first_x + center +
-                     (lv_obj_get_scroll_x(view) * stride + width / 2) / width);
+    if (width > 0 && s_home_prev_n > 0u) {
+        int32_t sx = lv_obj_get_scroll_x(view);
+        if (sx < 0) sx = 0;
+        int32_t max_sx = (int32_t)(s_home_prev_n - 1u) * width;
+        if (sx > max_sx) sx = max_sx;
+        uint8_t i0 = (uint8_t)(sx / width);
+        uint8_t i1 = (i0 + 1u < s_home_prev_n) ? (uint8_t)(i0 + 1u) : i0;
+        int32_t frac = sx - (int32_t)i0 * width;
+        int32_t x0, w0, x1, w1;
+        home_mark_geom_for_tile(i0, &x0, &w0);
+        home_mark_geom_for_tile(i1, &x1, &w1);
+        int32_t mx = x0 + ((x1 - x0) * frac + width / 2) / width;
+        int32_t mw = w0 + ((w1 - w0) * frac + width / 2) / width;
+        lv_obj_set_x(objects.home_focus_mark, mx);
+        lv_obj_set_width(objects.home_focus_mark, mw);
     }
 }
 
@@ -475,94 +821,15 @@ static void bt_xfer_sizes(char *dst, int cap, uint32_t done, uint32_t total)
     lv_snprintf(dst, (uint32_t)cap, "%s / %s", ds, ts);
 }
 
-static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
-                             lv_obj_t *title, lv_obj_t *detail)
-{
-    char l1[64] = "", l2[64] = "";
-    uint32_t col1 = UI_HEX_TEXT;
-    if (!m->sd_ok) {
-        lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_STORAGE_ERROR));
-        lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_CONNECT_USB_CHECK));
-        col1 = UI_HEX_RED;
-    } else if (tile_id == UI_HOME_TILE_LAST) {
-        if (!m->has_last) {
-            lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_NOTHING_PLAYED));
-            col1 = UI_HEX_DIM;
-        } else {
-            char dt_s[32], dur_s[12], res_s[12];
-            format_file_title(dt_s, (int)sizeof(dt_s), &m->now, &m->last_file);
-            ui_format_duration(dur_s, (int)sizeof(dur_s), m->last_file.duration_sec);
-            lv_snprintf(l1, sizeof(l1), "%s \xC2\xB7 %s", dt_s, dur_s);
-            if (m->last_file.resume_sec > 0u) {
-                ui_format_duration(res_s, (int)sizeof(res_s), m->last_file.resume_sec);
-                lv_snprintf(l2, sizeof(l2), ui_tr(UI_STR_RESUME_AT_FMT), res_s);
-            } else {
-                lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_PLAY_FROM_START));
-            }
-        }
-    } else if (tile_id == UI_HOME_TILE_FILES) {
-        char free_s[20];
-        int rc = m->rec_count_valid ? (int)m->rec_count : m->file_count;
-        ui_format_free_time(free_s, (int)sizeof(free_s), m->sd_free_sec);
-        lv_snprintf(l1, sizeof(l1), "%d %s", rc,
-                    ui_tr((rc == 1) ? UI_STR_RECORDING_ONE : UI_STR_RECORDING_MANY));
-        lv_snprintf(l2, sizeof(l2), ui_tr(UI_STR_SPACE_LEFT_FMT), free_s);
-    } else if (tile_id == UI_HOME_TILE_BOOKS) {
-        lv_snprintf(l1, sizeof(l1), "%u %s", (unsigned)m->books_count,
-                    ui_tr((m->books_count == 1u) ? UI_STR_BOOK_ONE : UI_STR_BOOK_MANY));
-        if (m->has_last && m->last_in_books) {
-            format_file_title(l2, (int)sizeof(l2), &m->now, &m->last_file);
-        } else {
-            lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_AUDIOBOOKS));
-        }
-    } else if (tile_id == UI_HOME_TILE_MUSIC) {
-        lv_snprintf(l1, sizeof(l1), "%u %s", (unsigned)m->music_count, ui_tr(UI_STR_TILE_MUSIC));
-        lv_snprintf(l2, sizeof(l2), "%s", ui_tr(UI_STR_PLAY_FROM_START));
-    } else if (tile_id == UI_HOME_TILE_SETUP) {
-        lv_snprintf(l1, sizeof(l1), "%s \xC2\xB7 %s",
-                    (m->cfg.channels == 1u) ? "1ch" : "2ch",
-                    sound_mode_name(m->cfg.sound_mode));
-        lv_snprintf(l2, sizeof(l2), "%s", ui_tr(m->cfg.vor_enabled ? UI_STR_VOR_ON : UI_STR_VOR_OFF));
-    } else {
-#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
-        if (m->bt_bg_state == UI_BT_BG_XFER) {
-            lv_snprintf(l1, sizeof(l1), "%s %s", m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC", m->bt_xfer_name);
-            col1 = m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN;
-            bt_xfer_sizes(l2, (int)sizeof(l2), m->bt_xfer_done, m->bt_xfer_total);
-        } else if (m->bt_bg_state == UI_BT_BG_QUEUE && m->bt_sync_pending > 0u) {
-            lv_snprintf(l1, sizeof(l1), "%s", ui_tr_bt(UI_BT_STR_TRANSCRIBING));
-            col1 = UI_HEX_CYAN;
-            lv_snprintf(l2, sizeof(l2), ui_tr_bt(UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
-        } else if (m->bt_bg_state == UI_BT_BG_CONN || m->bt_bg_syncing) {
-            lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_BT_FILE_SYNC));
-            col1 = UI_HEX_CYAN;
-            lv_snprintf(l2, sizeof(l2), "%s", ui_tr_bt(UI_BT_STR_CONNECTING));
-        } else if (m->bt_auto_sync && m->bt_unsynced_count > 0u) {
-            lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_BT_FILE_SYNC));
-            lv_snprintf(l2, sizeof(l2), ui_tr_bt(UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_unsynced_count);
-        } else {
-            lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_BT_FILE_SYNC));
-            lv_snprintf(l2, sizeof(l2), ui_tr(UI_STR_DEVICE_NAME_FMT), m->bt_name[0] ? m->bt_name : "HW_76");
-        }
-#else
-        lv_snprintf(l1, sizeof(l1), "%s", ui_tr(UI_STR_BT_FILE_SYNC));
-        lv_snprintf(l2, sizeof(l2), ui_tr(UI_STR_DEVICE_NAME_FMT), m->bt_name[0] ? m->bt_name : "HW_76");
-#endif
-    }
-    set_changed_text(title, l1);
-    set_changed_text_color(title, lv_color_hex(col1));
-    set_changed_text(detail, l2);
-}
-
 static const char *home_tile_icon(ui_home_tile_id_t id)
 {
     switch (id) {
-    case UI_HOME_TILE_LAST:  return "\xE2\x96\xB6";
-    case UI_HOME_TILE_FILES: return "=";
-    case UI_HOME_TILE_BOOKS: return "\xC2\xA7";
-    case UI_HOME_TILE_MUSIC: return "~";
-    case UI_HOME_TILE_SETUP: return "*";
-    case UI_HOME_TILE_SYNC:  default: return "BT";
+    case UI_HOME_TILE_LAST:  return ui_icon_glyph(UI_ICON_PLAY);
+    case UI_HOME_TILE_FILES: return ui_icon_glyph(UI_ICON_FILES);
+    case UI_HOME_TILE_BOOKS: return ui_icon_glyph(UI_ICON_BOOK);
+    case UI_HOME_TILE_MUSIC: return ui_icon_glyph(UI_ICON_MUSIC);
+    case UI_HOME_TILE_SETUP: return ui_icon_glyph(UI_ICON_SETUP);
+    case UI_HOME_TILE_SYNC:  default: return ui_icon_glyph(UI_ICON_BT);
     }
 }
 
@@ -578,12 +845,183 @@ static ui_str_id_t home_tile_label_id(ui_home_tile_id_t id)
     }
 }
 
+static void format_detail_title_suffix(char *dst, int cap, const char *title, const char *suffix)
+{
+    if (!dst || cap <= 0) return;
+    const char *sep = " \xC2\xB7 ";
+    int32_t sep_w = lv_text_get_width(sep, 4u, &ui_font_sm, 0);
+    int32_t suf_w = suffix ? lv_text_get_width(suffix, (uint32_t)lv_strlen(suffix), &ui_font_sm, 0) : 0;
+    int32_t avail = 152 - sep_w - suf_w;
+    if (avail < 24) avail = 24;
+    char tbuf[48];
+    trunc_utf8_px(tbuf, (int)sizeof(tbuf), title ? title : "", avail, &ui_font_sm);
+    if (suffix && suffix[0] != '\0') {
+        lv_snprintf(dst, (size_t)cap, "%s%s%s", tbuf, sep, suffix);
+    } else {
+        lv_snprintf(dst, (size_t)cap, "%s", tbuf);
+    }
+}
+
+static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
+                             lv_obj_t *title, lv_obj_t *detail)
+{
+    uint8_t lang = m->cfg.lang;
+    const char *l1 = ui_tr_lang(lang, home_tile_label_id(tile_id));
+    char l2[80] = "";
+    uint32_t col2 = UI_HEX_DIM;
+
+    if (!m->sd_ok) {
+        lv_snprintf(l2, sizeof(l2), "%s", ui_tr_lang(lang, UI_STR_STORAGE_ERR_USB));
+        col2 = UI_HEX_RED;
+    } else if (tile_id == UI_HOME_TILE_LAST) {
+        if (!m->has_last) {
+            lv_snprintf(l2, sizeof(l2), "%s", ui_tr_lang(lang, UI_STR_NOTHING_PLAYED));
+        } else if (m->last_lib == OPENFW_LIB_BOOKS || m->last_in_books) {
+            char ttl[32], res_s[12], ch_s[40];
+            if (m->books_resume_title[0] != '\0') {
+                lv_snprintf(ttl, sizeof(ttl), "%s", m->books_resume_title);
+            } else {
+                format_file_title(ttl, (int)sizeof(ttl), lang, &m->now, &m->last_file);
+            }
+            if (m->last_file.resume_sec > 0u) {
+                ui_format_duration(res_s, (int)sizeof(res_s), m->last_file.resume_sec);
+                lv_snprintf(ch_s, sizeof(ch_s), "%s %s", ui_tr_lang(lang, UI_STR_RESUME), res_s);
+                format_detail_title_suffix(l2, (int)sizeof(l2), ttl, ch_s);
+            } else if (m->books_resume_idx > 0u && m->books_resume_total > 0u) {
+                lv_snprintf(ch_s, sizeof(ch_s), ui_tr_lang(lang, UI_STR_CH_OF_FMT),
+                            (unsigned)m->books_resume_idx, (unsigned)m->books_resume_total);
+                format_detail_title_suffix(l2, (int)sizeof(l2), ttl, ch_s);
+            } else {
+                ui_format_duration(res_s, (int)sizeof(res_s), m->last_file.duration_sec);
+                format_detail_title_suffix(l2, (int)sizeof(l2), ttl, res_s);
+            }
+        } else if (m->last_lib == OPENFW_LIB_MUSIC) {
+            if (m->music_resume_shuffle) {
+                char trk_s[32];
+                if (m->music_tracks > 0u) {
+                    lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRACKS_FMT), (unsigned)m->music_tracks);
+                    lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), trk_s);
+                } else {
+                    lv_snprintf(l2, sizeof(l2), "%s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
+                }
+            } else if (m->music_resume_title[0] != '\0' && m->music_resume_idx > 0u && m->music_resume_total > 0u) {
+                char trk_s[32];
+                const char *mt = str_eq_ci_local(m->music_resume_title, "Loose tracks")
+                               ? ui_tr_lang(lang, UI_STR_LOOSE_TRACKS) : m->music_resume_title;
+                lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRK_OF_FMT),
+                            (unsigned)m->music_resume_idx, (unsigned)m->music_resume_total);
+                format_detail_title_suffix(l2, (int)sizeof(l2), mt, trk_s);
+            } else {
+                char dt_s[32], dur_s[12];
+                format_file_title(dt_s, (int)sizeof(dt_s), lang, &m->now, &m->last_file);
+                ui_format_duration(dur_s, (int)sizeof(dur_s), m->last_file.duration_sec);
+                format_detail_title_suffix(l2, (int)sizeof(l2), dt_s, dur_s);
+            }
+        } else {
+            char dt_s[32], dur_s[12], res_s[32];
+            format_file_title(dt_s, (int)sizeof(dt_s), lang, &m->now, &m->last_file);
+            if (m->last_file.resume_sec > 0u) {
+                ui_format_duration(dur_s, (int)sizeof(dur_s), m->last_file.resume_sec);
+                lv_snprintf(res_s, sizeof(res_s), "%s %s", ui_tr_lang(lang, UI_STR_RESUME), dur_s);
+                format_detail_title_suffix(l2, (int)sizeof(l2), dt_s, res_s);
+            } else {
+                ui_format_duration(dur_s, (int)sizeof(dur_s), m->last_file.duration_sec);
+                format_detail_title_suffix(l2, (int)sizeof(l2), dt_s, dur_s);
+            }
+        }
+    } else if (tile_id == UI_HOME_TILE_FILES) {
+        char free_s[20], left_s[32];
+        int rc = m->rec_count_valid ? (int)m->rec_count : m->file_count;
+        ui_format_free_time(free_s, (int)sizeof(free_s), m->sd_free_sec);
+        lv_snprintf(left_s, sizeof(left_s), ui_tr_lang(lang, UI_STR_LEFT_FMT), free_s);
+        lv_snprintf(l2, sizeof(l2), "%d %s \xC2\xB7 %s", rc,
+                    ui_tr_lang(lang, (rc == 1) ? UI_STR_RECORDING_ONE : UI_STR_RECORDING_MANY), left_s);
+    } else if (tile_id == UI_HOME_TILE_BOOKS) {
+        if (m->books_resume_idx > 0u && m->books_resume_total > 0u && m->books_resume_title[0] != '\0') {
+            char ch_s[32];
+            lv_snprintf(ch_s, sizeof(ch_s), ui_tr_lang(lang, UI_STR_CH_OF_FMT),
+                        (unsigned)m->books_resume_idx, (unsigned)m->books_resume_total);
+            format_detail_title_suffix(l2, (int)sizeof(l2), m->books_resume_title, ch_s);
+        } else if (m->books_authors > 0u) {
+            lv_snprintf(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_BOOKS_AUTHORS_FMT),
+                        (unsigned)m->books_count, (unsigned)m->books_authors);
+        } else {
+            lv_snprintf(l2, sizeof(l2), "%u %s", (unsigned)m->books_count,
+                        ui_tr_lang(lang, (m->books_count == 1u) ? UI_STR_BOOK_ONE : UI_STR_BOOK_MANY));
+        }
+    } else if (tile_id == UI_HOME_TILE_MUSIC) {
+        if (m->music_resume_shuffle) {
+            if (m->music_tracks > 0u) {
+                char trk_s[32];
+                lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRACKS_FMT), (unsigned)m->music_tracks);
+                lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), trk_s);
+            } else {
+                lv_snprintf(l2, sizeof(l2), "%s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
+            }
+        } else if (m->music_resume_idx > 0u && m->music_resume_total > 0u && m->music_resume_title[0] != '\0') {
+            char trk_s[32];
+            const char *mt = str_eq_ci_local(m->music_resume_title, "Loose tracks")
+                           ? ui_tr_lang(lang, UI_STR_LOOSE_TRACKS) : m->music_resume_title;
+            lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRK_OF_FMT),
+                        (unsigned)m->music_resume_idx, (unsigned)m->music_resume_total);
+            format_detail_title_suffix(l2, (int)sizeof(l2), mt, trk_s);
+        } else {
+            lv_snprintf(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_MUSIC_STATS_FMT),
+                        (unsigned)m->music_tracks, (unsigned)m->music_albums);
+        }
+    } else if (tile_id == UI_HOME_TILE_SETUP) {
+        lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s \xC2\xB7 %s",
+                    (m->cfg.channels == 1u) ? "1ch" : "2ch",
+                    sound_mode_name(lang, m->cfg.sound_mode),
+                    ui_tr_lang(lang, m->cfg.vor_enabled ? UI_STR_ON : UI_STR_OFF));
+    } else {
+        const char *dev = m->bt_name[0] ? m->bt_name : "HW_76";
+#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+        if (m->bt_bg_state == UI_BT_BG_XFER) {
+            char sz[28], nm[32];
+            const char *arr = m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC";
+            bt_xfer_sizes(sz, (int)sizeof(sz), m->bt_xfer_done, m->bt_xfer_total);
+            int32_t sz_w = lv_text_get_width(sz, (uint32_t)lv_strlen(sz), &ui_font_sm, 0);
+            int32_t fix_w = lv_text_get_width(arr, (uint32_t)lv_strlen(arr), &ui_font_sm, 0) +
+                            lv_text_get_width("  \xC2\xB7 ", 5u, &ui_font_sm, 0) + sz_w;
+            int32_t nm_max = 152 - fix_w;
+            if (nm_max < 32) nm_max = 32;
+            trunc_utf8_px(nm, (int)sizeof(nm), m->bt_xfer_name, nm_max, &ui_font_sm);
+            lv_snprintf(l2, sizeof(l2), "%s %s \xC2\xB7 %s", arr, nm, sz);
+            col2 = m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN;
+        } else if (m->bt_bg_state == UI_BT_BG_QUEUE && m->bt_sync_pending > 0u) {
+            char qs[32];
+            lv_snprintf(qs, sizeof(qs), ui_tr_bt_lang(lang, UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
+            lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", ui_tr_bt_lang(lang, UI_BT_STR_TRANSCRIBING), qs);
+            col2 = UI_HEX_CYAN;
+        } else if (m->bt_bg_state == UI_BT_BG_CONN || m->bt_bg_syncing) {
+            lv_snprintf(l2, sizeof(l2), "%s", ui_tr_bt_lang(lang, UI_BT_STR_CONNECTING));
+            col2 = UI_HEX_CYAN;
+        } else if (m->bt_unsynced_count > 0u) {
+            char uns[32];
+            lv_snprintf(uns, sizeof(uns), ui_tr_lang(lang, UI_STR_UNSYNCED_FMT), (unsigned)m->bt_unsynced_count);
+            lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", uns, dev);
+            col2 = UI_HEX_AMBER;
+        } else {
+            lv_snprintf(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_DEVICE_NAME_FMT), dev);
+        }
+#else
+        lv_snprintf(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_DEVICE_NAME_FMT), dev);
+#endif
+    }
+    set_changed_text(title, l1);
+    set_changed_text_color(title, lv_color_hex(UI_HEX_TEXT));
+    set_changed_text(detail, l2);
+    set_changed_text_color(detail, lv_color_hex(col2));
+}
+
 static void bind_home(const ui_model_t *m, bool entering)
 {
+    uint8_t lang = m->cfg.lang;
     char date_str[28];
     lv_snprintf(date_str, sizeof(date_str), "%s %u %s",
-                ui_weekday_name(m->now.year, m->now.month, m->now.day),
-                (unsigned)m->now.day, ui_month_name(m->now.month));
+                ui_weekday_name_lang(lang, m->now.year, m->now.month, m->now.day),
+                (unsigned)m->now.day, ui_month_name_lang(lang, m->now.month));
     bind_status_bar(objects.home_bar, objects.home_bar_ic, objects.home_bar_l, objects.home_bar_sub,
                     objects.home_bar_r, objects.home_bar_hp, objects.home_batt,
                     objects.home_batt_fill, objects.home_batt_nub,
@@ -621,42 +1059,43 @@ static void bind_home(const ui_model_t *m, bool entering)
         }
     }
 
+    int32_t gap = 2;
+    int32_t total_gap = gap * (int32_t)(n_tiles - 1u);
+    int32_t base_w = (154 - total_gap) / (int32_t)n_tiles;
+    int32_t rem = (154 - total_gap) - base_w * (int32_t)n_tiles;
+    int32_t cur_x = 0;
+    for (uint8_t i = 0u; i < n_tiles; i++) {
+        int32_t tw = base_w + ((int32_t)i < rem ? 1 : 0);
+        s_home_tx[i] = (uint8_t)cur_x;
+        s_home_tw[i] = (uint8_t)tw;
+        cur_x += tw + gap;
+    }
+
     for (uint8_t i = 0u; i < UI_HOME_MAX_TILES; i++) {
         bool hidden = (i >= n_tiles);
         set_hidden(tiles[i], hidden);
         set_hidden(titles[i], hidden);
         set_hidden(details[i], hidden);
+        set_hidden(lbls[i], true);
         if (!hidden) {
             ui_home_tile_id_t tid = (ui_home_tile_id_t)tile_ids[i];
-            set_changed_text(lbls[i], ui_tr(home_tile_label_id(tid)));
-#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+            set_changed_x(tiles[i], (int32_t)s_home_tx[i]);
+            set_changed_y(tiles[i], 0);
+            set_changed_width(tiles[i], (int32_t)s_home_tw[i]);
+            set_changed_height(tiles[i], 30);
+            set_changed_x(ics[i], 0);
+            set_changed_width(ics[i], (int32_t)s_home_tw[i]);
+            set_changed_height(ics[i], 16);
             if (tid != UI_HOME_TILE_SYNC) {
-                set_changed_text(ics[i], home_tile_icon(tid));
+                set_changed_y(ics[i], 7);
             }
-#else
+            set_changed_text(lbls[i], ui_tr_lang(lang, home_tile_label_id(tid)));
             set_changed_text(ics[i], home_tile_icon(tid));
-#endif
-        }
-    }
-
-    uint8_t win_start = 0u;
-    if (n_tiles > 4u) {
-        win_start = (entering || layout_changed) ? 0u : s_home_win_start;
-        if (focus < win_start) {
-            win_start = focus;
-        } else if (focus > (uint8_t)(win_start + 3u)) {
-            win_start = (uint8_t)(focus - 3u);
-        }
-        if (win_start > (uint8_t)(n_tiles - 4u)) {
-            win_start = (uint8_t)(n_tiles - 4u);
         }
     }
 
     if (entering || layout_changed || focus != s_home_prev_focus) {
         for (uint8_t i = 0u; i < n_tiles; i++) {
-            if (!entering && !layout_changed && i != s_home_prev_focus && i != focus) {
-                continue;
-            }
             bool selected = (i == focus);
             set_changed_bg_color(tiles[i], lv_color_hex(selected ? UI_HEX_PILL : UI_HEX_TILE));
             lv_color_t ink = lv_color_hex(selected ? UI_HEX_TEXT : UI_HEX_DIM);
@@ -669,7 +1108,6 @@ static void bind_home(const ui_model_t *m, bool entering)
         if (strip != s_home_bound_strip) {
             s_home_bound_strip = strip;
             lv_obj_set_scrollbar_mode(strip, LV_SCROLLBAR_MODE_OFF);
-            lv_obj_add_event_cb(strip, home_strip_scroll_event, LV_EVENT_SCROLL_BEGIN, NULL);
         }
         if (view != s_home_bound_view) {
             s_home_bound_view = view;
@@ -677,66 +1115,86 @@ static void bind_home(const ui_model_t *m, bool entering)
             lv_obj_add_event_cb(view, home_scroll_event, LV_EVENT_SCROLL_BEGIN, NULL);
             lv_obj_add_event_cb(view, home_scroll_event, LV_EVENT_SCROLL, NULL);
         }
-        int32_t first_x = lv_obj_get_style_x(tiles[0], LV_PART_MAIN);
-        int32_t stride  = lv_obj_get_style_x(tiles[1], LV_PART_MAIN) - first_x;
-        if (entering || layout_changed) {
-            int32_t center = (lv_obj_get_style_width(tiles[0], LV_PART_MAIN) -
-                              lv_obj_get_style_width(objects.home_focus_mark, LV_PART_MAIN)) / 2;
-            set_changed_x(objects.home_focus_mark, first_x + center + (int32_t)focus * stride);
-            lv_obj_update_layout(strip);
-            lv_obj_update_layout(view);
-        }
-        if (entering || layout_changed || win_start != s_home_win_start) {
-            lv_obj_scroll_to_x(strip, (int32_t)win_start * stride,
-                               (entering || layout_changed) ? LV_ANIM_OFF : LV_ANIM_ON);
-        }
-        lv_obj_scroll_to_x(view, focus * lv_obj_get_style_width(view, LV_PART_MAIN),
-                           (entering || layout_changed) ? LV_ANIM_OFF : LV_ANIM_ON);
 
         s_home_prev_n = n_tiles;
         for (uint8_t i = 0u; i < UI_HOME_MAX_TILES; i++) {
             s_home_prev_tiles[i] = (i < n_tiles) ? tile_ids[i] : 0xFFu;
         }
-        s_home_win_start  = win_start;
         s_home_prev_focus = focus;
+
+        set_changed_y(objects.home_focus_mark, 27);
+        set_changed_height(objects.home_focus_mark, 2);
+        if (entering || layout_changed) {
+            int32_t mx, mw;
+            home_mark_geom_for_tile(focus, &mx, &mw);
+            set_changed_x(objects.home_focus_mark, mx);
+            set_changed_width(objects.home_focus_mark, mw);
+            lv_obj_update_layout(strip);
+            lv_obj_update_layout(view);
+        }
+        lv_obj_scroll_to_x(strip, 0, LV_ANIM_OFF);
+        lv_obj_scroll_to_x(view, (int32_t)focus * lv_obj_get_style_width(view, LV_PART_MAIN),
+                           (entering || layout_changed) ? LV_ANIM_OFF : LV_ANIM_ON);
     }
-#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+
     {
         uint8_t sync_idx = (uint8_t)(n_tiles - 1u);
-        char ic_sync[12] = "BT";
-        uint32_t ic_col = (focus == sync_idx) ? UI_HEX_TEXT : UI_HEX_DIM;
+        int32_t sync_x = (int32_t)s_home_tx[sync_idx];
+        int32_t sync_w = (int32_t)s_home_tw[sync_idx];
+        bool sync_sel = (focus == sync_idx);
+        uint32_t ic_col = sync_sel ? UI_HEX_TEXT : UI_HEX_DIM;
+        int32_t ic_y = 7;
+        bool show_bar = false;
+        bool show_pip = false;
+        uint32_t bar_col = UI_HEX_CYAN;
+        uint32_t pip_col = UI_HEX_CYAN;
+        int32_t bar_pct = 0;
+
+#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         if (m->bt_bg_state == UI_BT_BG_XFER) {
-            if (!m->bt_xfer_up && m->bt_xfer_total > 0u) {
-                lv_snprintf(ic_sync, sizeof(ic_sync), "\xE2\x96\xBC%u%%", (unsigned)(m->bt_pct > 99u ? 99u : m->bt_pct));
-                if (lv_text_get_width(ic_sync, (uint32_t)lv_strlen(ic_sync), &ui_font_md, 0) > 35) {
-                    lv_snprintf(ic_sync, sizeof(ic_sync), "%u%%", (unsigned)(m->bt_pct > 99u ? 99u : m->bt_pct));
-                }
-            } else {
-                lv_snprintf(ic_sync, sizeof(ic_sync), "%sBT", m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC");
-            }
-            if (focus != sync_idx) {
-                ic_col = m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN;
-            }
+            uint32_t scol = m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN;
+            if (!sync_sel) ic_col = scol;
+            ic_y = 3;
+            show_bar = true;
+            bar_col = scol;
+            bar_pct = (m->bt_xfer_total > 0u) ? (int32_t)(m->bt_pct > 100u ? 100u : m->bt_pct) : 25;
+            if (bar_pct < 12) bar_pct = 12;
         } else if (m->bt_bg_state == UI_BT_BG_QUEUE && m->bt_sync_pending > 0u) {
-            lv_snprintf(ic_sync, sizeof(ic_sync), "Q:%u", (unsigned)(m->bt_sync_pending > 99u ? 99u : m->bt_sync_pending));
-            if (focus != sync_idx) {
-                ic_col = UI_HEX_CYAN;
-            }
+            if (!sync_sel) ic_col = UI_HEX_CYAN;
+            show_pip = true;
+            pip_col = UI_HEX_CYAN;
         } else if (m->bt_bg_state == UI_BT_BG_CONN || m->bt_bg_syncing) {
-            lv_snprintf(ic_sync, sizeof(ic_sync), "BT\xE2\x80\xA6");
-            if (focus != sync_idx) {
-                ic_col = UI_HEX_CYAN;
-            }
-        } else if (m->bt_auto_sync && m->bt_unsynced_count > 0u) {
-            lv_snprintf(ic_sync, sizeof(ic_sync), "Q:%u", (unsigned)(m->bt_unsynced_count > 99u ? 99u : m->bt_unsynced_count));
-            if (focus != sync_idx) {
-                ic_col = UI_HEX_AMBER;
-            }
+            if (!sync_sel) ic_col = UI_HEX_CYAN;
+            show_pip = true;
+            pip_col = UI_HEX_CYAN;
+        } else if (m->bt_unsynced_count > 0u) {
+            if (!sync_sel) ic_col = UI_HEX_AMBER;
+            show_pip = true;
+            pip_col = UI_HEX_AMBER;
         }
-        set_changed_text(ics[sync_idx], ic_sync);
-        set_changed_text_color(ics[sync_idx], lv_color_hex(ic_col));
-    }
 #endif
+        set_changed_text(ics[sync_idx], ui_icon_glyph(UI_ICON_BT));
+        set_changed_y(ics[sync_idx], ic_y);
+        set_changed_text_color(ics[sync_idx], lv_color_hex(ic_col));
+
+        set_hidden(objects.home_sync_bar, !show_bar);
+        if (show_bar) {
+            set_changed_x(objects.home_sync_bar, sync_x + 4);
+            set_changed_y(objects.home_sync_bar, sync_sel ? 21 : 23);
+            set_changed_width(objects.home_sync_bar, sync_w - 8);
+            set_changed_height(objects.home_sync_bar, 2);
+            set_changed_bg_color(objects.home_sync_bar, lv_color_hex(sync_sel ? 0x12325Cu : UI_HEX_OFF));
+            set_changed_ind_bg_color(objects.home_sync_bar, lv_color_hex(bar_col));
+            set_changed_bar_value(objects.home_sync_bar, bar_pct);
+        }
+
+        set_hidden(objects.home_sync_pip, !show_pip);
+        if (show_pip) {
+            set_changed_x(objects.home_sync_pip, sync_x + sync_w - 6);
+            set_changed_y(objects.home_sync_pip, 2);
+            set_changed_bg_color(objects.home_sync_pip, lv_color_hex(pip_col));
+        }
+    }
 
     for (uint8_t page = 0u; page < n_tiles; page++) {
         bind_home_detail(m, (ui_home_tile_id_t)tile_ids[page], titles[page], details[page]);
@@ -745,16 +1203,17 @@ static void bind_home(const ui_model_t *m, bool entering)
 
 static void bind_rec(const ui_model_t *m, bool entering)
 {
+    uint8_t lang = m->cfg.lang;
     char badge[24];
     lv_snprintf(badge, sizeof(badge), "%s \xC2\xB7 %s",
-                (m->cfg.channels == 1u) ? "1ch" : "2ch", sound_mode_name(m->cfg.sound_mode));
+                (m->cfg.channels == 1u) ? "1ch" : "2ch", sound_mode_name(lang, m->cfg.sound_mode));
 
     if (m->rec_vor_wait) {
         bind_status_bar(objects.rec_bar, objects.rec_bar_ic, objects.rec_bar_l, objects.rec_bar_sub,
                         objects.rec_bar_r, objects.rec_bar_hp, objects.rec_batt,
                         objects.rec_batt_fill, objects.rec_batt_nub,
                         m, UI_COL_AMBER, UI_COL_BLACK, UI_ICON_PAUSE, UI_COL_BLACK,
-                        ui_tr(UI_STR_WAITING_VOICE), NULL, NULL, 1);
+                        ui_tr_lang(lang, UI_STR_WAITING_VOICE), NULL, NULL, 1);
     } else {
         bind_status_bar(objects.rec_bar, objects.rec_bar_ic, objects.rec_bar_l, objects.rec_bar_sub,
                         objects.rec_bar_r, objects.rec_bar_hp, objects.rec_batt,
@@ -772,7 +1231,7 @@ static void bind_rec(const ui_model_t *m, bool entering)
     set_hidden(objects.rec_gain_pill, true);
 
     ui_format_free_time(free_s, (int)sizeof(free_s), m->sd_free_sec);
-    lv_snprintf(ftxt, sizeof(ftxt), ui_tr(UI_STR_LEFT_FMT), free_s);
+    lv_snprintf(ftxt, sizeof(ftxt), ui_tr_lang(lang, UI_STR_LEFT_FMT), free_s);
     set_changed_text(objects.rec_free_lbl, ftxt);
     set_changed_text_color(objects.rec_free_lbl,
                            lv_color_hex((m->sd_free_sec < 600u) ? UI_HEX_AMBER : UI_HEX_DIM));
@@ -827,7 +1286,7 @@ static void bind_rec(const ui_model_t *m, bool entering)
         set_hidden(objects.rec_foot_bar, true);
         set_hidden(objects.rec_foot_right, true);
         set_hidden(objects.rec_foot_left, false);
-        set_changed_text(objects.rec_foot_left, ui_tr(UI_STR_RESUMES_SPEAK));
+        set_changed_text(objects.rec_foot_left, ui_tr_lang(lang, UI_STR_RESUMES_SPEAK));
         set_changed_text_color(objects.rec_foot_left, lv_color_hex(UI_HEX_DIM));
         set_changed_text_align(objects.rec_foot_left, LV_TEXT_ALIGN_CENTER);
         set_changed_width(objects.rec_foot_left, 152);
@@ -846,16 +1305,15 @@ static void bind_rec(const ui_model_t *m, bool entering)
             set_changed_text(objects.rec_foot_right, mb);
             set_changed_text_color(objects.rec_foot_right, lv_color_hex(UI_HEX_CYAN));
         } else {
-            set_changed_text(objects.rec_foot_right, ui_tr(UI_STR_OK_MARK));
+            set_changed_text(objects.rec_foot_right, ui_tr_lang(lang, UI_STR_OK_MARK));
             set_changed_text_color(objects.rec_foot_right, lv_color_hex(UI_HEX_DIM));
         }
     }
 }
 
-void ui_rec_update_live_sync(const ui_model_t *m)
+OPENFW_UI_FASTFUNC void ui_rec_update_live_sync(const ui_model_t *m)
 {
     if (!m || s_active_eez_scr != SCREEN_ID_REC) return;
-    ui_i18n_set_lang(m->cfg.lang);
     if (m->spec && objects.rec_spec_img) {
         lv_obj_invalidate(objects.rec_spec_img);
         s_last_spec_ptr = m->spec;
@@ -875,47 +1333,54 @@ void ui_rec_update_live_sync(const ui_model_t *m)
 
 static void bind_rec_err(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     if (!m->sd_ok) {
         bind_status_bar(objects.rec_err_bar, objects.rec_err_bar_ic, objects.rec_err_bar_l, objects.rec_err_bar_sub,
                         objects.rec_err_bar_r, objects.rec_err_bar_hp, objects.rec_err_batt,
                         objects.rec_err_batt_fill, objects.rec_err_batt_nub,
-                        m, UI_COL_DRED, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr(UI_STR_NOT_RECORDING), NULL, NULL, 1);
-        set_changed_text(objects.rec_err_title, ui_tr(UI_STR_STORAGE_ERROR));
+                        m, UI_COL_DRED, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_NOT_RECORDING), NULL, NULL, 1);
+        set_changed_text(objects.rec_err_title, ui_tr_lang(lang, UI_STR_STORAGE_ERROR));
         set_changed_text_color(objects.rec_err_title, lv_color_hex(UI_HEX_RED));
-        set_changed_text(objects.rec_err_l1, ui_tr(UI_STR_NOTHING_RECORDED));
-        set_changed_text(objects.rec_err_l2, ui_tr(UI_STR_SLIDE_REC_OFF_USB));
-        set_changed_text(objects.rec_err_l3, ui_tr(UI_STR_USB_CHECK_STORAGE));
+        set_changed_text(objects.rec_err_l1, ui_tr_lang(lang, UI_STR_NOTHING_RECORDED));
+        set_changed_text(objects.rec_err_l2, ui_tr_lang(lang, UI_STR_SLIDE_REC_OFF_USB));
+        set_changed_text(objects.rec_err_l3, ui_tr_lang(lang, UI_STR_USB_CHECK_STORAGE));
     } else {
         bind_status_bar(objects.rec_err_bar, objects.rec_err_bar_ic, objects.rec_err_bar_l, objects.rec_err_bar_sub,
                         objects.rec_err_bar_r, objects.rec_err_bar_hp, objects.rec_err_batt,
                         objects.rec_err_batt_fill, objects.rec_err_batt_nub,
-                        m, UI_COL_FAINT, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr(UI_STR_STOPPED), NULL, NULL, 1);
-        set_changed_text(objects.rec_err_title, m->rec_stop_reason[0] ? m->rec_stop_reason : ui_tr(UI_STR_STORAGE_FULL));
+                        m, UI_COL_FAINT, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_STOPPED), NULL, NULL, 1);
+        set_changed_text(objects.rec_err_title, m->rec_stop_reason[0] ? m->rec_stop_reason : ui_tr_lang(lang, UI_STR_STORAGE_FULL));
         set_changed_text_color(objects.rec_err_title, lv_color_hex(UI_HEX_AMBER));
-        char l1[56], dur[16], l2[40];
-        lv_snprintf(l1, sizeof(l1), ui_tr(UI_STR_SAVED_FILE_FMT), m->rec_filename);
-        ui_format_duration(dur, (int)sizeof(dur), m->rec_sec);
-        lv_snprintf(l2, sizeof(l2), ui_tr(UI_STR_RECORDED_FMT), dur);
-        set_changed_text(objects.rec_err_l1, l1);
-        set_changed_text(objects.rec_err_l2, l2);
-        set_changed_text(objects.rec_err_l3, ui_tr(UI_STR_SLIDE_REC_CONT));
+        if (m->rec_filename[0] != '\0') {
+            char l1[56], dur[16], l2[40];
+            lv_snprintf(l1, sizeof(l1), ui_tr_lang(lang, UI_STR_SAVED_FILE_FMT), m->rec_filename);
+            ui_format_duration(dur, (int)sizeof(dur), m->rec_sec);
+            lv_snprintf(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_RECORDED_FMT), dur);
+            set_changed_text(objects.rec_err_l1, l1);
+            set_changed_text(objects.rec_err_l2, l2);
+        } else {
+            set_changed_text(objects.rec_err_l1, ui_tr_lang(lang, UI_STR_NOTHING_RECORDED));
+            set_changed_text(objects.rec_err_l2, "");
+        }
+        set_changed_text(objects.rec_err_l3, ui_tr_lang(lang, UI_STR_SLIDE_REC_CONT));
     }
 }
 
 static void bind_saved(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     bind_status_bar(objects.saved_bar, objects.saved_bar_ic, objects.saved_bar_l, objects.saved_bar_sub,
                     objects.saved_bar_r, objects.saved_bar_hp, objects.saved_batt,
                     objects.saved_batt_fill, objects.saved_batt_nub,
-                    m, UI_COL_GREEN, UI_COL_BLACK, UI_ICON_CHECK, UI_COL_BLACK, ui_tr(UI_STR_SAVED), NULL, NULL, 1);
+                    m, UI_COL_GREEN, UI_COL_BLACK, UI_ICON_CHECK, UI_COL_BLACK, ui_tr_lang(lang, UI_STR_SAVED), NULL, NULL, 1);
     char dur[16], dt_s[32], meta[48];
     ui_format_duration(dur, (int)sizeof(dur), m->saved_sec);
-    ui_format_date_label(dt_s, (int)sizeof(dt_s), &m->now, &m->saved_dt);
+    ui_format_date_label_lang(dt_s, (int)sizeof(dt_s), &m->now, &m->saved_dt, lang);
     lv_snprintf(meta, sizeof(meta), "%s \xC2\xB7 %s", dt_s, (m->saved_channels == 1u) ? "1ch" : "2ch");
     set_changed_text(objects.saved_dur, dur);
     set_changed_text(objects.saved_meta, meta);
     set_changed_text(objects.saved_file, m->saved_filename);
-    set_changed_text(objects.saved_footer, ui_tr(UI_STR_SAVED_FOOTER));
+    set_changed_text(objects.saved_footer, ui_tr_lang(lang, UI_STR_SAVED_FOOTER));
     set_changed_bar_value(objects.saved_prog, (int32_t)m->saved_frac_pct);
 }
 
@@ -935,21 +1400,137 @@ static int same_stem_ci(const char *a, const char *b)
 
 static void bind_files(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     int sel_disp = m->file_sel;
     if (sel_disp < 0) sel_disp = 0;
     if (m->file_count > 0 && sel_disp >= m->file_count) sel_disp = m->file_count - 1;
 
-    char sub[16];
-    lv_snprintf(sub, sizeof(sub), "%d / %d", sel_disp + 1, m->file_count);
+    bool is_grouped_root = (m->files_is_grouped != 0u);
+    bool is_library      = (is_grouped_root || m->files_title[0] != '\0');
+
+    int sel_n = sel_disp + 1;
+    int total = m->file_count;
+    if (is_grouped_root && m->file_sel_total > 0u) {
+        total = (int)m->file_sel_total;
+        sel_n = (m->file_sel_ord > 0u) ? (int)m->file_sel_ord : 1;
+    } else if (is_grouped_root && m->files && m->files_offset == 0 &&
+               (m->files_cap <= 0 || m->files_cap >= m->file_count)) {
+        int n_sel = 0;
+        int cur_n = 0;
+        for (int i = 0; i < m->file_count; i++) {
+            if (!m->files[i].is_header) {
+                n_sel++;
+                if (i <= sel_disp) cur_n = n_sel;
+            }
+        }
+        if (n_sel > 0) {
+            total = n_sel;
+            sel_n = (cur_n > 0) ? cur_n : 1;
+        }
+    }
+
+    const char *bar_title = m->files_title[0]
+                          ? (str_eq_ci_local(m->files_title, "Loose tracks")
+                                 ? ui_tr_lang(lang, UI_STR_LOOSE_TRACKS)
+                                 : m->files_title)
+                          : ui_tr_lang(lang, UI_STR_FILES);
+    char sub[24];
+    lv_snprintf(sub, sizeof(sub), (total >= 100) ? "%d/%d" : "%d / %d", sel_n, total);
     bind_status_bar(objects.files_bar, objects.files_bar_ic, objects.files_bar_l, objects.files_bar_sub,
                     objects.files_bar_r, objects.files_bar_hp, objects.files_batt,
                     objects.files_batt_fill, objects.files_batt_nub,
                     m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT,
-                    m->files_title[0] ? m->files_title : ui_tr(UI_STR_FILES), sub, NULL, 0);
-    set_changed_text(objects.files_footer, ui_tr(UI_STR_FILES_FOOTER));
+                    bar_title, sub, NULL, 0);
+
+    if (!is_library) {
+        set_changed_text(objects.files_footer, ui_tr_lang(lang, UI_STR_FILES_FOOTER));
+    } else {
+        char foot[80] = "";
+        int sel_rel = m->file_sel - m->files_offset;
+        if (!m->files || m->file_sel < 0 || m->file_sel >= m->file_count || sel_rel < 0 ||
+            (m->files_cap > 0 && sel_rel >= m->files_cap)) {
+            lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_OPEN));
+        } else {
+            const ui_file_entry_t *sf = &m->files[sel_rel];
+            if (sf->is_header) {
+                foot[0] = '\0';
+            } else if (sf->mark == UI_MARK_SHUFFLE) {
+                if (sf->duration_sec > 0u) {
+                    char trk_s[32];
+                    lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRACKS_FMT), (unsigned)sf->duration_sec);
+                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_PLAY), trk_s);
+                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %s", trk_s);
+                    }
+                } else {
+                    lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
+                }
+            } else if (sf->is_dir) {
+                if (sf->mark == UI_MARK_DONE) {
+                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s",
+                                ui_tr_lang(lang, UI_STR_OPEN), ui_tr_lang(lang, UI_STR_FINISHED));
+                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %s", ui_tr_lang(lang, UI_STR_FINISHED));
+                    }
+                } else if (sf->mark == UI_MARK_PLAY && sf->resume_sec > 0u && sf->duration_sec > 0u) {
+                    char ch_s[32];
+                    lv_snprintf(ch_s, sizeof(ch_s), ui_tr_lang(lang, UI_STR_CH_OF_FMT),
+                                (unsigned)sf->resume_sec, (unsigned)sf->duration_sec);
+                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), ch_s);
+                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %u/%u",
+                                    (unsigned)sf->resume_sec, (unsigned)sf->duration_sec);
+                    }
+                } else if (sf->duration_sec > 0u) {
+                    char cnt_s[32];
+                    bool is_books = str_eq_ci_local(m->files_title, ui_tr_lang(lang, UI_STR_AUDIOBOOKS)) ||
+                                    str_eq_ci_local(m->files_title, ui_tr_lang(lang, UI_STR_TILE_BOOKS)) ||
+                                    str_eq_ci_local(m->files_title, "Books");
+                    lv_snprintf(cnt_s, sizeof(cnt_s),
+                                ui_tr_lang(lang, is_books ? UI_STR_CHAPTERS_FMT : UI_STR_TRACKS_FMT),
+                                (unsigned)sf->duration_sec);
+                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), cnt_s);
+                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %u", (unsigned)sf->duration_sec);
+                    }
+                } else {
+                    lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_OPEN));
+                }
+            } else {
+                char pos_s[16], dur_s[16];
+                if (sf->resume_sec > 0u) {
+                    ui_format_duration(pos_s, (int)sizeof(pos_s), sf->resume_sec);
+                    if (sf->duration_sec > 0u) {
+                        ui_format_duration(dur_s, (int)sizeof(dur_s), sf->duration_sec);
+                        lv_snprintf(foot, sizeof(foot), "OK %s %s / %s",
+                                    ui_tr_lang(lang, UI_STR_RESUME), pos_s, dur_s);
+                        if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                            lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %s / %s", pos_s, dur_s);
+                        }
+                    } else {
+                        lv_snprintf(foot, sizeof(foot), "OK %s %s", ui_tr_lang(lang, UI_STR_RESUME), pos_s);
+                        if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                            lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %s", pos_s);
+                        }
+                    }
+                } else if (sf->duration_sec > 0u) {
+                    ui_format_duration(dur_s, (int)sizeof(dur_s), sf->duration_sec);
+                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_PLAY), dur_s);
+                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %s", dur_s);
+                    }
+                } else {
+                    lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_PLAY));
+                }
+            }
+        }
+        set_changed_text(objects.files_footer, foot);
+    }
 
     lv_obj_t *rows[3]   = { objects.files_row_0, objects.files_row_1, objects.files_row_2 };
     lv_obj_t *dots[3]   = { objects.files_dot_0, objects.files_dot_1, objects.files_dot_2 };
+    lv_obj_t *marks[3]  = { objects.files_mark_0, objects.files_mark_1, objects.files_mark_2 };
+    lv_obj_t *rules[3]  = { objects.files_hdr_rule_0, objects.files_hdr_rule_1, objects.files_hdr_rule_2 };
     lv_obj_t *names[3]  = { objects.files_name_0, objects.files_name_1, objects.files_name_2 };
     lv_obj_t *badges[3] = { objects.files_badge_0, objects.files_badge_1, objects.files_badge_2 };
     lv_obj_t *durs[3]   = { objects.files_dur_0, objects.files_dur_1, objects.files_dur_2 };
@@ -964,8 +1545,87 @@ static void bind_files(const ui_model_t *m)
         }
         set_hidden(rows[r], false);
         const ui_file_entry_t *f = &m->files[rel];
+
+        if (f->is_header) {
+            char raw_hdr[64], up_hdr[80], hdr_lbl[80];
+            format_file_title(raw_hdr, (int)sizeof(raw_hdr), lang, &m->now, f);
+            utf8_to_upper(up_hdr, (int)sizeof(up_hdr), raw_hdr);
+            trunc_utf8_px(hdr_lbl, (int)sizeof(hdr_lbl), up_hdr, 132, &ui_font_sm);
+
+            set_changed_bg_opa(rows[r], LV_OPA_TRANSP);
+            set_hidden(dots[r], true);
+            set_hidden(marks[r], true);
+            set_hidden(badges[r], true);
+            set_hidden(durs[r], true);
+
+            set_changed_text_font(names[r], &ui_font_sm);
+            set_changed_x(names[r], 3);
+            set_changed_y(names[r], 2);
+            set_changed_width(names[r], 134);
+            set_changed_height(names[r], 13);
+            set_changed_text(names[r], hdr_lbl);
+            set_changed_text_color(names[r], lv_color_hex(UI_HEX_DIM));
+
+            int32_t hw = lv_text_get_width(hdr_lbl, (uint32_t)lv_strlen(hdr_lbl), &ui_font_sm, 0);
+            int32_t rx = 3 + hw + 5;
+            int32_t rw = 149 - rx;
+            if (rw >= 6) {
+                set_hidden(rules[r], false);
+                set_changed_x(rules[r], rx);
+                set_changed_y(rules[r], 8);
+                set_changed_width(rules[r], rw);
+                set_changed_height(rules[r], 1);
+                set_changed_bg_color(rules[r], lv_color_hex(UI_HEX_FAINT));
+            } else {
+                set_hidden(rules[r], true);
+            }
+            continue;
+        }
+
         int sel = (idx == m->file_sel);
         set_changed_bg_opa(rows[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP);
+        set_hidden(rules[r], true);
+        set_changed_text_font(names[r], &ui_font_md);
+        set_changed_y(names[r], 0);
+        set_changed_height(names[r], 16);
+
+        char dt_lbl[64];
+        format_file_title(dt_lbl, (int)sizeof(dt_lbl), lang, &m->now, f);
+
+        if (is_library) {
+            set_hidden(dots[r], true);
+            set_hidden(badges[r], true);
+            set_hidden(durs[r], true);
+
+            if (f->mark == UI_MARK_PLAY) {
+                set_hidden(marks[r], false);
+                set_changed_text(marks[r], ui_icon_glyph(UI_ICON_PLAY));
+                set_changed_text_color(marks[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_CYAN));
+            } else if (f->mark == UI_MARK_DONE) {
+                set_hidden(marks[r], false);
+                set_changed_text(marks[r], ui_icon_glyph(UI_ICON_CHECK));
+                set_changed_text_color(marks[r], lv_color_hex(sel ? UI_HEX_DIM : UI_HEX_MUTE));
+            } else if (f->mark == UI_MARK_SHUFFLE) {
+                set_hidden(marks[r], false);
+                set_changed_text(marks[r], ui_icon_glyph(UI_ICON_SHUFFLE));
+                set_changed_text_color(marks[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_CYAN));
+            } else {
+                set_hidden(marks[r], true);
+            }
+
+            set_changed_x(names[r], 12);
+            set_changed_width(names[r], 134);
+            set_changed_text(names[r], dt_lbl);
+            set_changed_text_color(names[r],
+                                   lv_color_hex((f->mark == UI_MARK_DONE && !sel) ? UI_HEX_DIM : UI_HEX_TEXT));
+            continue;
+        }
+
+        set_hidden(marks[r], true);
+        set_hidden(dots[r], false);
+        set_hidden(durs[r], false);
+        set_changed_x(names[r], 12);
+        set_changed_text_color(names[r], lv_color_hex(UI_HEX_TEXT));
 
         if (f->is_dir) {
             set_changed_bg_opa(dots[r], LV_OPA_COVER);
@@ -977,8 +1637,7 @@ static void bind_files(const ui_model_t *m)
             set_changed_bg_opa(dots[r], LV_OPA_TRANSP);
         }
 
-        char dt_lbl[28], dur[16];
-        format_file_title(dt_lbl, (int)sizeof(dt_lbl), &m->now, f);
+        char dur[16];
         if (f->is_dir) {
             if (f->duration_sec > 0u) {
                 lv_snprintf(dur, sizeof(dur), "%u \xE2\x96\xB6", (unsigned)f->duration_sec);
@@ -988,12 +1647,10 @@ static void bind_files(const ui_model_t *m)
         } else {
             ui_format_duration(dur, (int)sizeof(dur), f->duration_sec);
         }
-        set_changed_text(names[r], dt_lbl);
-        set_changed_text(durs[r], dur);
-        set_changed_text_color(durs[r], lv_color_hex(f->is_dir ? (sel ? UI_HEX_TEXT : UI_HEX_AMBER)
-                                                               : (sel ? UI_HEX_CYAN : UI_HEX_DIM)));
 
+        bool show_badge = false;
         if (!f->is_dir && f->has_transcript) {
+            show_badge = true;
             set_hidden(badges[r], false);
             set_changed_text(badges[r], "T");
             set_changed_bg_color(badges[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_FAINT));
@@ -1001,12 +1658,14 @@ static void bind_files(const ui_model_t *m)
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         } else if (!f->is_dir && f->in_record_dir && is_generic_recording_name(f->filename)) {
             if (m->bt_bg_state == UI_BT_BG_XFER && same_stem_ci(f->filename, m->bt_xfer_name)) {
+                show_badge = true;
                 set_hidden(badges[r], false);
                 set_changed_text(badges[r], m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC");
                 set_changed_bg_color(badges[r], lv_color_hex(m->bt_xfer_up ? UI_HEX_AMBER : UI_HEX_CYAN));
                 set_changed_text_color(badges[r], lv_color_hex(UI_HEX_BLACK));
             } else if (m->bt_auto_sync && (m->bt_bg_state != UI_BT_BG_OFF || m->bt_unsynced_count > 0u)) {
                 int live = m->bt_bg_state != UI_BT_BG_OFF;
+                show_badge = true;
                 set_hidden(badges[r], false);
                 set_changed_text(badges[r], "\xE2\x80\xA6");
                 set_changed_bg_color(badges[r], lv_color_hex(live ? UI_HEX_PILL_HI : UI_HEX_OFF));
@@ -1018,6 +1677,29 @@ static void bind_files(const ui_model_t *m)
         } else {
             set_hidden(badges[r], true);
         }
+
+        int32_t dur_tw  = lv_text_get_width(dur, (uint32_t)lv_strlen(dur), &ui_font_sm, 0);
+        int32_t dur_w   = 29;
+        int32_t dur_x   = 118;
+        int32_t badge_x = 106;
+        int32_t name_w  = 92;
+        if (dur_tw > 29) {
+            dur_w = dur_tw + 2;
+            if (dur_w > 48) dur_w = 48;
+            dur_x   = 147 - dur_w;
+            badge_x = dur_x - 12;
+            name_w  = (show_badge ? badge_x : dur_x) - 14;
+            if (name_w > 92) name_w = 92;
+            if (name_w < 48) name_w = 48;
+        }
+        set_changed_width(names[r], name_w);
+        set_changed_x(badges[r], badge_x);
+        set_changed_x(durs[r], dur_x);
+        set_changed_width(durs[r], dur_w);
+        set_changed_text(names[r], dt_lbl);
+        set_changed_text(durs[r], dur);
+        set_changed_text_color(durs[r], lv_color_hex(f->is_dir ? (sel ? UI_HEX_TEXT : UI_HEX_AMBER)
+                                                               : (sel ? UI_HEX_CYAN : UI_HEX_DIM)));
     }
     bind_scrollbar(objects.files_scroll_thumb, m->file_count, m->file_scroll, 3, 50);
 }
@@ -1044,9 +1726,28 @@ static void format_vol_label(char *dst, size_t cap, const char *src_tag, uint8_t
 
 static void format_model_vol(char *dst, size_t cap, const ui_model_t *m)
 {
-    const char *tag = m->play_bt_audio ? "BT" : (m->hp_plugged ? "HP" : "SPK");
+    const char *tag = m->play_bt_audio ? "BT"
+                    : (m->hp_plugged ? ui_icon_glyph(UI_ICON_HP) : ui_icon_glyph(UI_ICON_SPK));
     uint8_t     vol = m->play_bt_audio ? m->play_bt_vol : (m->hp_plugged ? m->cfg.hp_vol : m->cfg.spk_vol);
     format_vol_label(dst, cap, tag, vol);
+}
+
+static void player_format_tag(const ui_model_t *m, char *tag, size_t cap)
+{
+    if (!tag || cap == 0u) return;
+    if (m->play_is_shuffle) {
+        lv_snprintf(tag, cap, "%s", ui_icon_glyph(UI_ICON_SHUFFLE));
+    } else if (m->play_ctx_tag[0] != '\0') {
+        if (lv_strcmp(m->play_ctx_tag, "\xF0\x9F\x94\x80") == 0) {
+            lv_snprintf(tag, cap, "%s", ui_icon_glyph(UI_ICON_SHUFFLE));
+        } else {
+            lv_snprintf(tag, cap, "%s", m->play_ctx_tag);
+        }
+    } else if (m->play_item_idx > 0u && m->play_item_total > 0u) {
+        lv_snprintf(tag, cap, "%u/%u", (unsigned)m->play_item_idx, (unsigned)m->play_item_total);
+    } else {
+        tag[0] = '\0';
+    }
 }
 
 /* "2×", "−4×" (U+2212 minus) */
@@ -1076,16 +1777,23 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
         ic     = UI_ICON_STOP;
         ic_hex = UI_HEX_DIM;
     }
-    set_changed_text(objects.ptr_bar_ic, ui_icon_glyph(ic));
+    const char *ic_txt = ui_icon_glyph(ic);
+    int32_t ic_w = lv_text_get_width(ic_txt, (uint32_t)lv_strlen(ic_txt), &ui_font_sm, 0);
+    set_changed_width(objects.ptr_bar_ic, ic_w + 2);
+    set_changed_text(objects.ptr_bar_ic, ic_txt);
     set_changed_text_color(objects.ptr_bar_ic, lv_color_hex(ic_hex));
 
     char pos_s[12];
     ui_format_duration(pos_s, (int)sizeof(pos_s), pos);
+    int32_t pos_x = 2 + ic_w + 2;
+    int32_t pos_w = lv_text_get_width(pos_s, (uint32_t)lv_strlen(pos_s), &ui_font_sm, 0);
+    set_changed_x(objects.ptr_bar_l, pos_x);
+    set_changed_width(objects.ptr_bar_l, pos_w + 2);
     set_changed_text(objects.ptr_bar_l, pos_s);
     set_changed_text_color(objects.ptr_bar_l,
                            lv_color_hex((m->play_state == 2u) ? UI_HEX_MUTE : UI_HEX_TEXT));
 
-    int32_t dot_x = (pos >= 3600u) ? 51 : 43;
+    int32_t dot_x = pos_x + pos_w + 3;
     if (m->play_vol_hi) {
         char vbuf[16];
         format_model_vol(vbuf, sizeof(vbuf), m);
@@ -1098,35 +1806,76 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
         format_speed(spd, sizeof(spd), m->play_scrub_speed < 0 ? -m->play_scrub_speed : m->play_scrub_speed);
         lv_snprintf(sbuf, sizeof(sbuf), "%s %s",
                     (m->play_scrub_speed > 0) ? "\xE2\x96\xB6\xE2\x96\xB6" : "\xE2\x97\x80\xE2\x97\x80", spd);
+        int32_t sub_w = 139 - dot_x;
+        if (sub_w < 16) sub_w = 16;
         set_hidden(objects.ptr_vol_pill, true);
         set_hidden(objects.ptr_spk_dot, true);
         set_hidden(objects.ptr_bar_sub, false);
         set_changed_x(objects.ptr_bar_sub, dot_x);
-        set_changed_width(objects.ptr_bar_sub, 139 - dot_x);
+        set_changed_width(objects.ptr_bar_sub, sub_w);
         set_changed_text(objects.ptr_bar_sub, sbuf);
         set_changed_text_color(objects.ptr_bar_sub, lv_color_hex(UI_HEX_AMBER));
     } else {
         set_hidden(objects.ptr_vol_pill, true);
         if (m->tr_speaker_name[0] != '\0') {
+            char tag[16], tag_s[20], spk_t[24], sub_buf[40];
+            player_format_tag(m, tag, sizeof(tag));
+            int32_t sub_x = dot_x + 7;
+            int32_t sub_w = 139 - sub_x;
+            if (sub_w < 16) sub_w = 16;
+            if (tag[0] != '\0') {
+                lv_snprintf(tag_s, sizeof(tag_s), " \xC2\xB7 %s", tag);
+                int32_t tag_w = lv_text_get_width(tag_s, (uint32_t)lv_strlen(tag_s), &ui_font_sm, 0);
+                int32_t spk_max = sub_w - tag_w;
+                if (spk_max >= 16) {
+                    trunc_utf8_px(spk_t, (int)sizeof(spk_t), m->tr_speaker_name, spk_max, &ui_font_sm);
+                    lv_snprintf(sub_buf, sizeof(sub_buf), "%s%s", spk_t, tag_s);
+                } else {
+                    lv_snprintf(sub_buf, sizeof(sub_buf), "%s", tag);
+                }
+            } else {
+                trunc_utf8_px(sub_buf, (int)sizeof(sub_buf), m->tr_speaker_name, sub_w, &ui_font_sm);
+            }
             lv_color_t spk_col = tr_speaker_lv_color(m->tr_speaker, m->tr_speaker_color);
             set_hidden(objects.ptr_spk_dot, false);
             set_changed_x(objects.ptr_spk_dot, dot_x);
             set_changed_bg_color(objects.ptr_spk_dot, spk_col);
             set_hidden(objects.ptr_bar_sub, false);
-            set_changed_x(objects.ptr_bar_sub, dot_x + 7);
-            set_changed_width(objects.ptr_bar_sub, 139 - (dot_x + 7));
-            set_changed_text(objects.ptr_bar_sub, m->tr_speaker_name);
+            set_changed_x(objects.ptr_bar_sub, sub_x);
+            set_changed_width(objects.ptr_bar_sub, sub_w);
+            set_changed_text(objects.ptr_bar_sub, sub_buf);
             set_changed_text_color(objects.ptr_bar_sub, spk_col);
         } else {
-            char tmp[12], dur_s[16];
+            char tmp[12], dur_s[36], tag[16];
             ui_format_duration(tmp, (int)sizeof(tmp), dur);
-            lv_snprintf(dur_s, sizeof(dur_s), "/ %s", tmp);
+            player_format_tag(m, tag, sizeof(tag));
+            int32_t sub_x = dot_x;
+            int32_t sub_w = 139 - sub_x;
+            if (sub_w < 16) sub_w = 16;
+            if (tag[0] != '\0') {
+                lv_snprintf(dur_s, sizeof(dur_s), "/ %s \xC2\xB7 %s", tmp, tag);
+                if (lv_text_get_width(dur_s, (uint32_t)lv_strlen(dur_s), &ui_font_sm, 0) > sub_w) {
+                    lv_snprintf(dur_s, sizeof(dur_s), "/%s \xC2\xB7 %s", tmp, tag);
+                    if (lv_text_get_width(dur_s, (uint32_t)lv_strlen(dur_s), &ui_font_sm, 0) > sub_w) {
+                        lv_snprintf(dur_s, sizeof(dur_s), "/%s\xC2\xB7%s", tmp, tag);
+                        if (lv_text_get_width(dur_s, (uint32_t)lv_strlen(dur_s), &ui_font_sm, 0) > sub_w) {
+                            lv_snprintf(dur_s, sizeof(dur_s), "\xC2\xB7 %s", tag);
+                        }
+                    }
+                }
+                set_changed_text_color(objects.ptr_bar_sub, lv_color_hex(UI_HEX_CYAN));
+            } else {
+                lv_snprintf(dur_s, sizeof(dur_s), "/ %s", tmp);
+                if (lv_text_get_width(dur_s, (uint32_t)lv_strlen(dur_s), &ui_font_sm, 0) > sub_w) {
+                    lv_snprintf(dur_s, sizeof(dur_s), "/%s", tmp);
+                }
+                set_changed_text_color(objects.ptr_bar_sub, lv_color_hex(UI_HEX_DIM));
+            }
             set_hidden(objects.ptr_spk_dot, true);
             set_hidden(objects.ptr_bar_sub, false);
-            set_changed_x(objects.ptr_bar_sub, dot_x);
-            set_changed_width(objects.ptr_bar_sub, 139 - dot_x);
+            set_changed_x(objects.ptr_bar_sub, sub_x);
+            set_changed_width(objects.ptr_bar_sub, sub_w);
             set_changed_text(objects.ptr_bar_sub, dur_s);
-            set_changed_text_color(objects.ptr_bar_sub, lv_color_hex(UI_HEX_DIM));
         }
     }
 
@@ -1203,7 +1952,7 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
             if (i == 2) {
                 set_hidden(lines[i], false);
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
-                set_changed_text(lines[i], ui_tr_bt(UI_BT_STR_NO_SPEECH));
+                set_changed_text(lines[i], ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_NO_SPEECH));
 #else
                 set_changed_text(lines[i], "No speech");
 #endif
@@ -1338,47 +2087,113 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
 
 static void bind_player(const ui_model_t *m, bool entering)
 {
+    uint8_t lang = m->cfg.lang;
     uint32_t dur = m->play_file.duration_sec ? m->play_file.duration_sec : 1u;
     uint32_t pos = (m->play_pos_sec <= dur) ? m->play_pos_sec : dur;
     int32_t  pct = (int32_t)((pos * 100u) / dur);
 
-    if (m->play_has_transcript) {
+    if (m->play_has_transcript && !m->player_hide_cwx) {
         bind_player_tr(m, entering);
         return;
     }
 
+    char tag[16];
+    player_format_tag(m, tag, sizeof(tag));
+
+    const char *ctx = "";
+    if (m->play_ctx_title[0] != '\0') {
+        if (m->play_file.loose_root && str_eq_ci_local(m->play_ctx_title, "Loose tracks")) {
+            ctx = ui_tr_lang(lang, UI_STR_LOOSE_TRACKS);
+        } else if (tag[0] != '\0' ||
+                   (!str_eq_ci_local(m->play_ctx_title, "record") &&
+                    !str_eq_ci_local(m->play_ctx_title, "record-ns"))) {
+            ctx = m->play_ctx_title;
+        }
+    }
+
     int speed  = m->play_scrub_speed;                 /* 0 = 1x */
     int silent = speed >= UI_SPEED_SILENT || speed <= -UI_SPEED_SILENT;
-    ui_icon_t st_ic = (m->play_state == 0u) ? UI_ICON_PLAY : (m->play_state == 1u ? UI_ICON_PAUSE : UI_ICON_STOP);
-    uint16_t  st_c  = (m->play_state == 0u) ? UI_COL_CYAN : (m->play_state == 1u ? UI_COL_AMBER : UI_COL_DIM);
-    const char *st_t = (m->play_state == 0u) ? ui_tr(UI_STR_PLAYING)
-                     : (m->play_state == 1u ? ui_tr(UI_STR_PAUSED) : ui_tr(UI_STR_END));
+    ui_icon_t st_ic;
+    uint16_t  st_c;
+    char      left_txt[64];
+    int32_t   max_x = status_max_x(m, 0, 1);
+
     if (speed != 0) {
-        st_ic = (speed > 0) ? UI_ICON_RIGHT : UI_ICON_LEFT;
+        st_ic = (speed > 0) ? UI_ICON_FFW : UI_ICON_REW;
         st_c  = UI_COL_AMBER;
-        st_t  = ui_tr(silent ? UI_STR_SEEKING : (speed > 0 ? UI_STR_FAST : UI_STR_REVERSE));
+        const char *sw = ui_tr_lang(lang, silent ? UI_STR_SEEKING : (speed > 0 ? UI_STR_FAST : UI_STR_REVERSE));
+        if (tag[0] != '\0') {
+            lv_snprintf(left_txt, sizeof(left_txt), "%s %s", sw, tag);
+        } else {
+            lv_snprintf(left_txt, sizeof(left_txt), "%s", sw);
+        }
+    } else if (m->play_state == 2u) {
+        st_ic = UI_ICON_STOP;
+        st_c  = UI_COL_DIM;
+        if (tag[0] != '\0') {
+            lv_snprintf(left_txt, sizeof(left_txt), "%s %s", ui_tr_lang(lang, UI_STR_END), tag);
+        } else {
+            lv_snprintf(left_txt, sizeof(left_txt), "%s", ui_tr_lang(lang, UI_STR_END));
+        }
+    } else {
+        st_ic = (m->play_state == 0u) ? UI_ICON_PLAY : UI_ICON_PAUSE;
+        st_c  = (m->play_state == 0u) ? UI_COL_CYAN : UI_COL_AMBER;
+        const char *ic_g = ui_icon_glyph(st_ic);
+        int32_t left_start = 3 + lv_text_get_width(ic_g, (uint32_t)lv_strlen(ic_g), &ui_font_sm, 0) + 3;
+        int32_t sep_w = lv_text_get_width(" \xC2\xB7 ", 4u, &ui_font_sm, 0);
+        if (tag[0] != '\0') {
+            int32_t tag_w = lv_text_get_width(tag, (uint32_t)lv_strlen(tag), &ui_font_sm, 0);
+            int32_t avail = max_x - left_start - tag_w - sep_w;
+            if (ctx[0] != '\0' && avail >= 24) {
+                lv_snprintf(left_txt, sizeof(left_txt), "%s \xC2\xB7 %s", tag, ctx);
+            } else {
+                lv_snprintf(left_txt, sizeof(left_txt), "%s", tag);
+            }
+        } else if (ctx[0] != '\0') {
+            const char *st_t = ui_tr_lang(lang, m->play_state == 0u ? UI_STR_PLAYING : UI_STR_PAUSED);
+            int32_t st_w  = lv_text_get_width(st_t, (uint32_t)lv_strlen(st_t), &ui_font_sm, 0);
+            int32_t avail = max_x - left_start - st_w - sep_w;
+            if (avail >= 24) {
+                lv_snprintf(left_txt, sizeof(left_txt), "%s \xC2\xB7 %s", st_t, ctx);
+            } else {
+                lv_snprintf(left_txt, sizeof(left_txt), "%s", st_t);
+            }
+        } else {
+            lv_snprintf(left_txt, sizeof(left_txt), "%s",
+                        ui_tr_lang(lang, m->play_state == 0u ? UI_STR_PLAYING : UI_STR_PAUSED));
+        }
     }
-    bind_status_bar(objects.play_bar, objects.play_bar_ic, objects.play_bar_l, objects.play_bar_sub,
-                    objects.play_bar_r, objects.play_bar_hp, objects.play_batt,
-                    objects.play_batt_fill, objects.play_batt_nub,
-                    m, UI_COL_BAR, st_c, st_ic, st_c, st_t, NULL, NULL, 0);
 
-    char dt_s[32], vbuf[16], pos_s[14], tmp[12], tot_s[16], ftxt[64];
-    format_file_title(dt_s, (int)sizeof(dt_s), &m->now, &m->play_file);
-    set_changed_text(objects.player_date, dt_s);
+    bind_status_bar_ex(objects.play_bar, objects.play_bar_ic, objects.play_bar_l, objects.play_bar_sub,
+                       objects.play_bar_r, objects.play_bar_hp, objects.play_batt,
+                       objects.play_batt_fill, objects.play_batt_nub,
+                       m, UI_COL_BAR, st_c, st_ic, st_c, left_txt, NULL, NULL, 0, 1);
 
+    char dt_s[64], vbuf[16], pos_s[14], tmp[12], tot_s[16], ftxt[64];
     format_model_vol(vbuf, sizeof(vbuf), m);
+    const char *pill_txt = vbuf;
     if (speed != 0 && !m->play_vol_hi) {
         /* Speed dial: the pill shows the speed; amber when seeking silently. */
         format_speed(vbuf, sizeof(vbuf), speed);
-        set_changed_text(objects.player_vol_lbl, vbuf);
+        pill_txt = vbuf;
+        set_changed_text(objects.player_vol_lbl, pill_txt);
         set_changed_bg_color(objects.player_vol_pill, lv_color_hex(silent ? UI_HEX_AMBER : UI_HEX_TILE));
         set_changed_text_color(objects.player_vol_lbl, lv_color_hex(silent ? UI_HEX_BLACK : UI_HEX_AMBER));
     } else {
-        set_changed_text(objects.player_vol_lbl, vbuf);
+        set_changed_text(objects.player_vol_lbl, pill_txt);
         set_changed_bg_color(objects.player_vol_pill, lv_color_hex(m->play_vol_hi ? UI_HEX_CYAN : UI_HEX_TILE));
         set_changed_text_color(objects.player_vol_lbl, lv_color_hex(m->play_vol_hi ? UI_HEX_BLACK : UI_HEX_DIM));
     }
+    int32_t vw = lv_text_get_width(pill_txt, (uint32_t)lv_strlen(pill_txt), &ui_font_sm, 0) + 12;
+    if (vw < 34) vw = 34;
+    if (vw > 52) vw = 52;
+    set_changed_x(objects.player_vol_pill, 156 - vw);
+    set_changed_width(objects.player_vol_pill, vw);
+    set_changed_width(objects.player_vol_lbl, vw);
+
+    format_file_title(dt_s, (int)sizeof(dt_s), lang, &m->now, &m->play_file);
+    set_changed_width(objects.player_date, 156 - vw - 8);
+    set_changed_text(objects.player_date, dt_s);
 
     ui_format_duration(pos_s, (int)sizeof(pos_s), pos);
     ui_format_duration(tmp, (int)sizeof(tmp), dur);
@@ -1392,12 +2207,12 @@ static void bind_player(const ui_model_t *m, bool entering)
     set_changed_bar_value(objects.player_prog, pct);
 
     if (m->play_state == 2u) {
-        set_changed_text(objects.player_footer, ui_tr(m->play_has_next ? UI_STR_OK_REPLAY_NEXT : UI_STR_OK_REPLAY));
+        set_changed_text(objects.player_footer, ui_tr_lang(lang, m->play_has_next ? UI_STR_OK_REPLAY_NEXT : UI_STR_OK_REPLAY));
     } else {
-        if (m->cfg.skip_mode == UI_SKIP_TRACK) {
+        if (speed == 0 && (m->player_track_first || m->cfg.skip_mode == UI_SKIP_TRACK)) {
             lv_snprintf(ftxt, sizeof(ftxt), "\xE2\x97\x80 %s \xC2\xB7 OK %s \xC2\xB7 \xE2\x96\xB6 %s",
-                        ui_tr(UI_STR_PREV), ui_tr((m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY),
-                        ui_tr(UI_STR_NEXT));
+                        ui_tr_lang(lang, UI_STR_PREV), ui_tr_lang(lang, (m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY),
+                        ui_tr_lang(lang, UI_STR_NEXT));
         } else {
             /* "◀ −1× · OK Pause · 2× ▶"; away from 1x OK reads "1×". A side
              * at the end of the dial is left out. */
@@ -1413,7 +2228,7 @@ static void bind_player(const ui_model_t *m, bool entering)
                 lv_snprintf(rs, sizeof(rs), " \xC2\xB7 %s \xE2\x96\xB6", tmp);
             }
             if (speed != 0) lv_snprintf(ok, sizeof(ok), "OK 1\xC3\x97");
-            else lv_snprintf(ok, sizeof(ok), "OK %s", ui_tr((m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY));
+            else lv_snprintf(ok, sizeof(ok), "OK %s", ui_tr_lang(lang, (m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY));
             lv_snprintf(ftxt, sizeof(ftxt), "%s%s%s", ls, ok, rs);
         }
         set_changed_text(objects.player_footer, ftxt);
@@ -1422,10 +2237,11 @@ static void bind_player(const ui_model_t *m, bool entering)
 
 static void bind_delete(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     bind_status_bar(objects.del_bar, objects.del_bar_ic, objects.del_bar_l, objects.del_bar_sub,
                     objects.del_bar_r, objects.del_bar_hp, objects.del_batt,
                     objects.del_batt_fill, objects.del_batt_nub,
-                    m, UI_COL_RED, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_DELETE_Q), NULL, NULL, 1);
+                    m, UI_COL_RED, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_DELETE_Q), NULL, NULL, 1);
     const ui_file_entry_t *f = &m->play_file;
     int rel = m->file_sel - m->files_offset;
     if (m->files && m->file_sel >= 0 && m->file_sel < m->file_count && rel >= 0 &&
@@ -1433,40 +2249,41 @@ static void bind_delete(const ui_model_t *m)
         f = &m->files[rel];
     }
     char dt_s[32], dur_s[12], sub[52];
-    format_file_title(dt_s, (int)sizeof(dt_s), &m->now, f);
+    format_file_title(dt_s, (int)sizeof(dt_s), lang, &m->now, f);
     ui_format_duration(dur_s, (int)sizeof(dur_s), f->duration_sec);
     lv_snprintf(sub, sizeof(sub), "%s \xC2\xB7 %s", dur_s, f->filename);
     set_changed_text(objects.del_date, dt_s);
     set_changed_text(objects.del_sub, sub);
     set_changed_bar_value(objects.del_hold_bar, (int32_t)m->del_hold_pct);
-    set_changed_text(objects.del_footer, ui_tr(m->del_holding ? UI_STR_KEEP_HOLD_OK : UI_STR_DEL_FOOTER));
+    set_changed_text(objects.del_footer, ui_tr_lang(lang, m->del_holding ? UI_STR_KEEP_HOLD_OK : UI_STR_DEL_FOOTER));
     set_changed_text_color(objects.del_footer, lv_color_hex(m->del_holding ? UI_HEX_TEXT : UI_HEX_DIM));
 }
 
 static void format_setting_val(const ui_model_t *m, int idx, char *val, int vcap, int *adj)
 {
+    uint8_t lang = m->cfg.lang;
     static const uint8_t brt_pct[5] = { 20u, 40u, 60u, 80u, 100u };
     *adj = 1;
     switch (idx) {
-    case 0: lv_snprintf(val, (size_t)vcap, "%s", sound_mode_name(m->cfg.sound_mode)); break;
+    case 0: lv_snprintf(val, (size_t)vcap, "%s", sound_mode_name(lang, m->cfg.sound_mode)); break;
     case 1: lv_snprintf(val, (size_t)vcap, "%s", (m->cfg.channels == 1u) ? "1ch" : "2ch"); break;
-    case 2: lv_snprintf(val, (size_t)vcap, "%s", ui_tr(m->cfg.vor_enabled ? UI_STR_ON : UI_STR_OFF)); break;
+    case 2: lv_snprintf(val, (size_t)vcap, "%s", ui_tr_lang(lang, m->cfg.vor_enabled ? UI_STR_ON : UI_STR_OFF)); break;
     case 3: lv_snprintf(val, (size_t)vcap, "%u%%", (unsigned)brt_pct[m->cfg.brightness_idx < 5u ? m->cfg.brightness_idx : 3u]); break;
-    case 4: lv_snprintf(val, (size_t)vcap, "%s", screen_off_name(m->cfg.screen_off_idx)); break;
+    case 4: lv_snprintf(val, (size_t)vcap, "%s", screen_off_name(lang, m->cfg.screen_off_idx)); break;
     case 5: ui_format_clock(val, vcap, m->now.hour, m->now.minute); *adj = 0; break;
-    case 6: lv_snprintf(val, (size_t)vcap, "%s", skip_mode_name(m->cfg.skip_mode)); break;
+    case 6: lv_snprintf(val, (size_t)vcap, "%s", skip_mode_name(lang, m->cfg.skip_mode)); break;
     case 7: lv_snprintf(val, (size_t)vcap, "%s", ui_lang_native_name(m->cfg.lang)); break;
-    case 8: lv_snprintf(val, (size_t)vcap, "%s", ui_tr(m->vbus_present ? UI_STR_CONNECT : UI_STR_UNPLUGGED)); *adj = 0; break;
+    case 8: lv_snprintf(val, (size_t)vcap, "%s", ui_tr_lang(lang, m->vbus_present ? UI_STR_CONNECT : UI_STR_UNPLUGGED)); *adj = 0; break;
 #ifdef UI_SET_ROW_AOUT
     case UI_SET_ROW_AOUT:
-        lv_snprintf(val, (size_t)vcap, "%s", ui_tr_bt(m->bt_out_mode == 1u ? UI_BT_STR_OUT_BT
-                                                      : m->bt_out_mode == 2u ? UI_BT_STR_OUT_BOTH : UI_BT_STR_OUT_SPEAKER));
+        lv_snprintf(val, (size_t)vcap, "%s", ui_tr_bt_lang(lang, m->bt_out_mode == 1u ? UI_BT_STR_OUT_BT
+                                                                : m->bt_out_mode == 2u ? UI_BT_STR_OUT_BOTH : UI_BT_STR_OUT_SPEAKER));
         break;
     case UI_SET_ROW_AUTO_SYNC:
-        lv_snprintf(val, (size_t)vcap, "%s", ui_tr(m->bt_auto_sync ? UI_STR_ON : UI_STR_OFF));
+        lv_snprintf(val, (size_t)vcap, "%s", ui_tr_lang(lang, m->bt_auto_sync ? UI_STR_ON : UI_STR_OFF));
         break;
     case UI_SET_ROW_AUTO_OFF:
-        lv_snprintf(val, (size_t)vcap, "%s", m->bt_auto_off == 0u ? ui_tr(UI_STR_OFF)
+        lv_snprintf(val, (size_t)vcap, "%s", m->bt_auto_off == 0u ? ui_tr_lang(lang, UI_STR_OFF)
                                              : m->bt_auto_off == 1u ? "2m"
                                              : m->bt_auto_off == 3u ? "15m" : "5m");
         break;
@@ -1478,6 +2295,7 @@ static void format_setting_val(const ui_model_t *m, int idx, char *val, int vcap
 
 static void bind_settings(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     /* i18n labels of every row but Audio output/Auto sync/Auto off (BT=1 inserts those at UI_SET_ROW_AOUT..UI_SET_ROW_AUTO_OFF) */
     static const ui_str_id_t label_ids[] = {
         UI_STR_SET_SOUND, UI_STR_SET_MICS, UI_STR_SET_VOR,
@@ -1499,7 +2317,7 @@ static void bind_settings(const ui_model_t *m)
     bind_status_bar(objects.set_bar, objects.set_bar_ic, objects.set_bar_l, objects.set_bar_sub,
                     objects.set_bar_r, objects.set_bar_hp, objects.set_batt,
                     objects.set_batt_fill, objects.set_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_SETTINGS), sub, NULL, 0);
+                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_SETTINGS), sub, NULL, 0);
 
     lv_obj_t *rows[3] = { objects.set_row_0, objects.set_row_1, objects.set_row_2 };
     lv_obj_t *lbls[3] = { objects.set_lbl_0, objects.set_lbl_1, objects.set_lbl_2 };
@@ -1519,16 +2337,16 @@ static void bind_settings(const ui_model_t *m)
         }
 #ifdef UI_SET_ROW_AOUT
         if (idx == UI_SET_ROW_AOUT) {
-            set_changed_text(lbls[r], ui_tr_bt(UI_BT_STR_AUDIO_OUTPUT));
+            set_changed_text(lbls[r], ui_tr_bt_lang(lang, UI_BT_STR_AUDIO_OUTPUT));
         } else if (idx == UI_SET_ROW_AUTO_SYNC) {
-            set_changed_text(lbls[r], ui_tr_bt(UI_BT_STR_AUTO_SYNC));
+            set_changed_text(lbls[r], ui_tr_bt_lang(lang, UI_BT_STR_AUTO_SYNC));
         } else if (idx == UI_SET_ROW_AUTO_OFF) {
-            set_changed_text(lbls[r], ui_tr_bt(UI_BT_STR_AUTO_OFF));
+            set_changed_text(lbls[r], ui_tr_bt_lang(lang, UI_BT_STR_AUTO_OFF));
         } else {
-            set_changed_text(lbls[r], ui_tr(label_ids[idx > UI_SET_ROW_AUTO_OFF ? idx - 3 : idx]));
+            set_changed_text(lbls[r], ui_tr_lang(lang, label_ids[idx > UI_SET_ROW_AUTO_OFF ? idx - 3 : idx]));
         }
 #else
-        set_changed_text(lbls[r], ui_tr(label_ids[idx]));
+        set_changed_text(lbls[r], ui_tr_lang(lang, label_ids[idx]));
 #endif
 
         const char *val_str;
@@ -1570,26 +2388,26 @@ static void bind_settings(const ui_model_t *m)
     set_hidden(objects.set_foot_vu_box, true);
     set_hidden(objects.set_foot_desc, false);
     if (m->set_edit_clock != 0u) {
-        set_changed_text(objects.set_foot_desc, ui_tr(UI_STR_CLOCK_EDIT_FOOT));
+        set_changed_text(objects.set_foot_desc, ui_tr_lang(lang, UI_STR_CLOCK_EDIT_FOOT));
     } else {
-        const char *desc = ui_tr(UI_STR_DESC_ABOUT);
+        const char *desc = ui_tr_lang(lang, UI_STR_DESC_ABOUT);
         switch (m->set_sel) {
-        case 0: desc = ui_tr((m->cfg.sound_mode == 0u) ? UI_STR_DESC_SND_RAW :
-                             (m->cfg.sound_mode == 1u ? UI_STR_DESC_SND_CLARITY : UI_STR_DESC_SND_BYPASS)); break;
-        case 1: desc = ui_tr((m->cfg.channels == 1u) ? UI_STR_DESC_MIC_1CH : UI_STR_DESC_MIC_2CH); break;
-        case 2: desc = ui_tr(UI_STR_DESC_VOR); break;
-        case 3: desc = ui_tr(UI_STR_DESC_BRIGHTNESS); break;
-        case 4: desc = ui_tr(UI_STR_DESC_SCREEN_OFF); break;
-        case 5: desc = ui_tr(UI_STR_DESC_CLOCK); break;
-        case 6: desc = ui_tr(UI_STR_DESC_SKIP); break;
-        case 7: desc = ui_tr(UI_STR_DESC_LANGUAGE); break;
-        case 8: desc = ui_tr(m->vbus_present ? UI_STR_DESC_USB_MOUNT : UI_STR_DESC_USB_PLUG); break;
+        case 0: desc = ui_tr_lang(lang, (m->cfg.sound_mode == 0u) ? UI_STR_DESC_SND_RAW :
+                                        (m->cfg.sound_mode == 1u ? UI_STR_DESC_SND_CLARITY : UI_STR_DESC_SND_BYPASS)); break;
+        case 1: desc = ui_tr_lang(lang, (m->cfg.channels == 1u) ? UI_STR_DESC_MIC_1CH : UI_STR_DESC_MIC_2CH); break;
+        case 2: desc = ui_tr_lang(lang, UI_STR_DESC_VOR); break;
+        case 3: desc = ui_tr_lang(lang, UI_STR_DESC_BRIGHTNESS); break;
+        case 4: desc = ui_tr_lang(lang, UI_STR_DESC_SCREEN_OFF); break;
+        case 5: desc = ui_tr_lang(lang, UI_STR_DESC_CLOCK); break;
+        case 6: desc = ui_tr_lang(lang, UI_STR_DESC_SKIP); break;
+        case 7: desc = ui_tr_lang(lang, UI_STR_DESC_LANGUAGE); break;
+        case 8: desc = ui_tr_lang(lang, m->vbus_present ? UI_STR_DESC_USB_MOUNT : UI_STR_DESC_USB_PLUG); break;
 #ifdef UI_SET_ROW_AOUT
-        case UI_SET_ROW_AOUT: desc = ui_tr_bt(UI_BT_STR_DESC_AUDIO_OUTPUT); break;
-        case UI_SET_ROW_AUTO_SYNC: desc = ui_tr_bt(UI_BT_STR_DESC_AUTO_SYNC); break;
-        case UI_SET_ROW_AUTO_OFF: desc = ui_tr_bt(UI_BT_STR_DESC_AUTO_OFF); break;
+        case UI_SET_ROW_AOUT: desc = ui_tr_bt_lang(lang, UI_BT_STR_DESC_AUDIO_OUTPUT); break;
+        case UI_SET_ROW_AUTO_SYNC: desc = ui_tr_bt_lang(lang, UI_BT_STR_DESC_AUTO_SYNC); break;
+        case UI_SET_ROW_AUTO_OFF: desc = ui_tr_bt_lang(lang, UI_BT_STR_DESC_AUTO_OFF); break;
 #endif
-        case UI_SET_HSPROBE: desc = ui_tr(UI_STR_DESC_HSPROBE); break;
+        case UI_SET_HSPROBE: desc = ui_tr_lang(lang, UI_STR_DESC_HSPROBE); break;
         default: break;
         }
         set_changed_text(objects.set_foot_desc, desc);
@@ -1643,10 +2461,11 @@ static void bind_list(const ui_model_t *m)
 
 static void bind_about(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     bind_status_bar(objects.about_bar, objects.about_bar_ic, objects.about_bar_l, objects.about_bar_sub,
                     objects.about_bar_r, objects.about_bar_hp, objects.about_batt,
                     objects.about_batt_fill, objects.about_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_SET_ABOUT), NULL, NULL, 0);
+                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_SET_ABOUT), NULL, NULL, 0);
     set_changed_text(objects.about_title, BOARD_FW_TITLE_STR);
     set_changed_text_color(objects.about_title, lv_color_hex(UI_HEX_TEXT));
     if (lv_label_get_long_mode(objects.about_storage) != LV_LABEL_LONG_WRAP) {
@@ -1655,30 +2474,31 @@ static void bind_about(const ui_model_t *m)
     }
     uint32_t gb10 = (m->sd_total_mb * 10u) / 1024u;
     char st[52], bt[52];
-    lv_snprintf(st, sizeof(st), ui_tr(UI_STR_ABOUT_STORAGE_FMT),
+    lv_snprintf(st, sizeof(st), ui_tr_lang(lang, UI_STR_ABOUT_STORAGE_FMT),
                 (unsigned)(gb10 / 10u), (unsigned)(gb10 % 10u), (unsigned)(m->sd_free_sec / 3600u));
-    lv_snprintf(bt, sizeof(bt), ui_tr(UI_STR_ABOUT_BATT_FMT),
+    lv_snprintf(bt, sizeof(bt), ui_tr_lang(lang, UI_STR_ABOUT_BATT_FMT),
                 (unsigned)(m->batt_mv / 1000u), (unsigned)((m->batt_mv % 1000u) / 10u), (unsigned)m->batt_pct);
     set_changed_text(objects.about_storage, st);
     set_changed_text(objects.about_batt_lbl, bt);
-    set_changed_text(objects.about_footer, ui_tr(UI_STR_ABOUT_FOOTER));
+    set_changed_text(objects.about_footer, ui_tr_lang(lang, UI_STR_ABOUT_FOOTER));
 }
 
 /* Headset button probe: reuses the About screen objects (title, 2 text rows, footer). */
 static void bind_hsprobe(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     char sub[8];
     lv_snprintf(sub, sizeof(sub), "%us", (unsigned)m->hsp_secs_left);
     bind_status_bar(objects.about_bar, objects.about_bar_ic, objects.about_bar_l, objects.about_bar_sub,
                     objects.about_bar_r, objects.about_bar_hp, objects.about_batt,
                     objects.about_batt_fill, objects.about_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_SET_HSPROBE), sub, NULL, 0);
+                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_SET_HSPROBE), sub, NULL, 0);
     char t1[48], t2[48];
     if (m->hsp_prompt != 0u) {
-        lv_snprintf(t1, sizeof(t1), ui_tr(UI_STR_HSP_PRESS_FMT), (unsigned)m->hsp_prompt);
+        lv_snprintf(t1, sizeof(t1), ui_tr_lang(lang, UI_STR_HSP_PRESS_FMT), (unsigned)m->hsp_prompt);
         set_changed_text_color(objects.about_title, lv_color_hex(UI_HEX_AMBER));
     } else {
-        lv_snprintf(t1, sizeof(t1), ui_tr(UI_STR_HSP_WAIT_FMT), (unsigned)m->hsp_secs_left);
+        lv_snprintf(t1, sizeof(t1), ui_tr_lang(lang, UI_STR_HSP_WAIT_FMT), (unsigned)m->hsp_secs_left);
         set_changed_text_color(objects.about_title, lv_color_hex(UI_HEX_TEXT));
     }
     set_changed_text(objects.about_title, t1);
@@ -1686,22 +2506,23 @@ static void bind_hsprobe(const ui_model_t *m)
         lv_obj_set_user_data(objects.about_storage, NULL);
         lv_label_set_long_mode(objects.about_storage, LV_LABEL_LONG_DOT);
     }
-    set_changed_text(objects.about_storage, ui_tr(UI_STR_HSP_HINT));
+    set_changed_text(objects.about_storage, ui_tr_lang(lang, UI_STR_HSP_HINT));
     /* TODO(i18n): plug state words */
     const char *plug = (m->hsp_plug > 0) ? "YES" : (m->hsp_plug == 0 ? "no" : "?");
-    lv_snprintf(t2, sizeof(t2), ui_tr(UI_STR_HSP_PLUG_FMT), plug, (unsigned)m->hsp_phase);
+    lv_snprintf(t2, sizeof(t2), ui_tr_lang(lang, UI_STR_HSP_PLUG_FMT), plug, (unsigned)m->hsp_phase);
     set_changed_text(objects.about_batt_lbl, t2);
-    set_changed_text(objects.about_footer, ui_tr(UI_STR_HSP_FOOTER));
+    set_changed_text(objects.about_footer, ui_tr_lang(lang, UI_STR_HSP_FOOTER));
 }
 
 static void bind_usb(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     bind_status_bar(objects.usb_bar, objects.usb_bar_ic, objects.usb_bar_l, objects.usb_bar_sub,
                     objects.usb_bar_r, objects.usb_bar_hp, objects.usb_batt,
                     objects.usb_batt_fill, objects.usb_batt_nub,
                     m, UI_COL_BAR, UI_COL_CYAN, UI_ICON_NONE, UI_COL_TEXT, "USB", NULL, NULL, 1);
-    set_changed_text(objects.usb_title, ui_tr(UI_STR_SET_USB_DISK));
-    set_changed_text(objects.usb_eject_lbl, ui_tr(UI_STR_USB_EJECT));
+    set_changed_text(objects.usb_title, ui_tr_lang(lang, UI_STR_SET_USB_DISK));
+    set_changed_text(objects.usb_eject_lbl, ui_tr_lang(lang, UI_STR_USB_EJECT));
     char tx_s[16], rx_s[16], tx_f[24], rx_f[24], bp[12];
     ui_format_bytes_short(tx_s, (int)sizeof(tx_s), m->usb_tx_bytes);
     ui_format_bytes_short(rx_s, (int)sizeof(rx_s), m->usb_rx_bytes);
@@ -1728,10 +2549,11 @@ static void bind_usb(const ui_model_t *m)
 
 static void bind_bt(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     bind_status_bar(objects.bt_bar, objects.bt_bar_ic, objects.bt_bar_l, objects.bt_bar_sub,
                     objects.bt_bar_r, objects.bt_bar_hp, objects.bt_batt,
                     objects.bt_batt_fill, objects.bt_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_BT_SYNC), NULL, NULL, 0);
+                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_BT_SYNC), NULL, NULL, 0);
     int xfer_view = (m->bt_state == 2u);
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     if (m->bt_prompt) {
@@ -1751,26 +2573,26 @@ static void bind_bt(const ui_model_t *m)
         lv_label_set_long_mode(objects.bt_l1_lbl, LV_LABEL_LONG_DOT);
     }
     char l2s[32];
-    const char *l2 = ui_tr(UI_STR_BT_OPEN_APP);
+    const char *l2 = ui_tr_lang(lang, UI_STR_BT_OPEN_APP);
     uint32_t l2_col = UI_HEX_MUTE;
     if (m->bt_prompt) {
-        lv_snprintf(l2s, sizeof(l2s), ui_tr_bt(UI_BT_STR_PAIR_Q_FMT), (unsigned)m->bt_prompt_s);
+        lv_snprintf(l2s, sizeof(l2s), ui_tr_bt_lang(lang, UI_BT_STR_PAIR_Q_FMT), (unsigned)m->bt_prompt_s);
         set_changed_text(objects.bt_name_lbl, m->bt_digits);
         set_changed_text(objects.bt_l1_lbl, m->bt_peer);
         set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_TEXT));
         set_changed_text(objects.bt_l2_lbl, l2s);
         set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(UI_HEX_AMBER));
-        set_changed_text(objects.bt_footer, ui_tr_bt(UI_BT_STR_PAIR_KEYS));
+        set_changed_text(objects.bt_footer, ui_tr_bt_lang(lang, UI_BT_STR_PAIR_KEYS));
         set_hidden(objects.bt_l2_lbl, false);
         set_hidden(objects.bt_prog, true);
         return;
     }
     if (m->bt_state == 0u && m->bt_window_s > 0u) {
-        lv_snprintf(l2s, sizeof(l2s), ui_tr_bt(UI_BT_STR_PAIR_OPEN_FMT), (unsigned)m->bt_window_s);
+        lv_snprintf(l2s, sizeof(l2s), ui_tr_bt_lang(lang, UI_BT_STR_PAIR_OPEN_FMT), (unsigned)m->bt_window_s);
         l2 = l2s;
         l2_col = UI_HEX_CYAN;
     } else if (m->bt_state == 1u && m->bt_bonded) {
-        l2 = ui_tr_bt(UI_BT_STR_BONDED);
+        l2 = ui_tr_bt_lang(lang, UI_BT_STR_BONDED);
         l2_col = UI_HEX_GREEN;
     }
     set_changed_text(objects.bt_name_lbl, m->bt_name[0] ? m->bt_name : "HW_76");
@@ -1778,41 +2600,41 @@ static void bind_bt(const ui_model_t *m)
         set_changed_text(objects.bt_l2_lbl, l2);
         set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(l2_col));
     }
-    set_changed_text(objects.bt_footer, ui_tr(UI_STR_BT_FOOTER));
+    set_changed_text(objects.bt_footer, ui_tr_lang(lang, UI_STR_BT_FOOTER));
 #else
     set_changed_text(objects.bt_name_lbl, m->bt_name[0] ? m->bt_name : "HW_76");
     if (!xfer_view) {
-        set_changed_text(objects.bt_l2_lbl, ui_tr(UI_STR_BT_OPEN_APP));
+        set_changed_text(objects.bt_l2_lbl, ui_tr_lang(lang, UI_STR_BT_OPEN_APP));
         set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(UI_HEX_MUTE));   /* after a transfer's sizes */
     }
-    set_changed_text(objects.bt_footer, ui_tr(UI_STR_BT_FOOTER));
+    set_changed_text(objects.bt_footer, ui_tr_lang(lang, UI_STR_BT_FOOTER));
 #endif
     if (m->bt_state == 0u) {
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         if (m->bt_window_s == 0u && m->bt_sync_pending > 0u) {
-            set_changed_text(objects.bt_l1_lbl, ui_tr_bt(UI_BT_STR_TRANSCRIBING));
+            set_changed_text(objects.bt_l1_lbl, ui_tr_bt_lang(lang, UI_BT_STR_TRANSCRIBING));
             set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_CYAN));
-            lv_snprintf(l2s, sizeof(l2s), ui_tr_bt(UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
+            lv_snprintf(l2s, sizeof(l2s), ui_tr_bt_lang(lang, UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
             set_changed_text(objects.bt_l2_lbl, l2s);
             set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(UI_HEX_AMBER));
         } else
 #endif
         {
-            set_changed_text(objects.bt_l1_lbl, ui_tr(UI_STR_BT_WAITING));
+            set_changed_text(objects.bt_l1_lbl, ui_tr_lang(lang, UI_STR_BT_WAITING));
             set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_DIM));
         }
         set_hidden(objects.bt_l2_lbl, false);
         set_hidden(objects.bt_prog, true);
     } else if (m->bt_state == 1u) {
         char cs[52];
-        lv_snprintf(cs, sizeof(cs), ui_tr(UI_STR_BT_CONNECTED_FMT), m->bt_peer[0] ? m->bt_peer : ui_tr(UI_STR_PHONE));
+        lv_snprintf(cs, sizeof(cs), ui_tr_lang(lang, UI_STR_BT_CONNECTED_FMT), m->bt_peer[0] ? m->bt_peer : ui_tr_lang(lang, UI_STR_PHONE));
         set_changed_text(objects.bt_l1_lbl, cs);
         set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_GREEN));
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         if (m->bt_sync_pending > 0u) {
-            set_changed_text(objects.bt_l1_lbl, ui_tr_bt(UI_BT_STR_TRANSCRIBING));
+            set_changed_text(objects.bt_l1_lbl, ui_tr_bt_lang(lang, UI_BT_STR_TRANSCRIBING));
             set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_CYAN));
-            lv_snprintf(l2s, sizeof(l2s), ui_tr_bt(UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
+            lv_snprintf(l2s, sizeof(l2s), ui_tr_bt_lang(lang, UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
             set_changed_text(objects.bt_l2_lbl, l2s);
             set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(UI_HEX_AMBER));
             set_hidden(objects.bt_l2_lbl, false);
@@ -1844,14 +2666,15 @@ static void bind_bt(const ui_model_t *m)
 
 static void bind_charge(const ui_model_t *m)
 {
+    uint8_t lang = m->cfg.lang;
     bind_status_bar(objects.chg_bar, objects.chg_bar_ic, objects.chg_bar_l, objects.chg_bar_sub,
                     objects.chg_bar_r, objects.chg_bar_hp, objects.chg_batt,
                     objects.chg_batt_fill, objects.chg_batt_nub,
-                    m, UI_COL_BAR, UI_COL_GREEN, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_CHARGING), NULL, NULL, 0);
+                    m, UI_COL_BAR, UI_COL_GREEN, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_CHARGING), NULL, NULL, 0);
     char bp[16];
     lv_snprintf(bp, sizeof(bp), "+ %u%%", (unsigned)m->batt_pct);
     set_changed_text(objects.chg_pct_lbl, bp);
-    set_changed_text(objects.chg_footer, ui_tr(UI_STR_CHARGE_FOOTER));
+    set_changed_text(objects.chg_footer, ui_tr_lang(lang, UI_STR_CHARGE_FOOTER));
 }
 
 /* =========================================================================
@@ -1864,7 +2687,7 @@ static enum ScreensEnum map_eez_screen(ui_screen_id_t scr, const ui_model_t *m)
     case UI_SCR_REC:      return (!m->sd_ok || m->rec_stopped) ? SCREEN_ID_REC_ERR : SCREEN_ID_REC;
     case UI_SCR_SAVED:    return SCREEN_ID_SAVED;
     case UI_SCR_FILES:    return (m->file_count <= 0 || !m->files) ? SCREEN_ID_FILES_EMPTY : SCREEN_ID_FILES;
-    case UI_SCR_PLAYER:   return m->play_has_transcript ? SCREEN_ID_PLAYER_TR : SCREEN_ID_PLAYER;
+    case UI_SCR_PLAYER:   return (m->play_has_transcript && !m->player_hide_cwx) ? SCREEN_ID_PLAYER_TR : SCREEN_ID_PLAYER;
     case UI_SCR_DELETE:   return SCREEN_ID_DELETE_CONFIRM;
     case UI_SCR_SETTINGS: return SCREEN_ID_SETTINGS;
     case UI_SCR_ABOUT:    return SCREEN_ID_ABOUT;
@@ -1934,7 +2757,7 @@ static ui_transition_t nav_transition(enum ScreensEnum from, enum ScreensEnum to
 void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
 {
     if (!m) return;
-    ui_i18n_set_lang(m->cfg.lang);
+    uint8_t lang = m->cfg.lang;
     ui_port_init();
 #ifndef OPENFW_HOST_MMIO
     uint64_t t_start = us_timer_now();
@@ -1973,9 +2796,9 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
         bind_status_bar(objects.files_e_bar, objects.files_e_bar_ic, objects.files_e_bar_l, objects.files_e_bar_sub,
                         objects.files_e_bar_r, objects.files_e_bar_hp, objects.files_e_batt,
                         objects.files_e_batt_fill, objects.files_e_batt_nub,
-                        m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr(UI_STR_FILES), NULL, NULL, 0);
-        set_changed_text(objects.files_empty_title, ui_tr(UI_STR_NO_RECORDINGS));
-        set_changed_text(objects.files_empty_foot, ui_tr(UI_STR_SLIDE_REC_RECORD));
+                        m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_FILES), NULL, NULL, 0);
+        set_changed_text(objects.files_empty_title, ui_tr_lang(lang, UI_STR_NO_RECORDINGS));
+        set_changed_text(objects.files_empty_foot, ui_tr_lang(lang, UI_STR_SLIDE_REC_RECORD));
         break;
     case SCREEN_ID_PLAYER:
     case SCREEN_ID_PLAYER_TR:      bind_player(m, entering); break;
@@ -1993,9 +2816,9 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
     case SCREEN_ID_BT:             bind_bt(m); break;
     case SCREEN_ID_CHARGE:         bind_charge(m); break;
     case SCREEN_ID_POWER:
-        set_changed_text_static(objects.pwr_title, ui_tr(UI_STR_POWER_OFF));
+        set_changed_text_static(objects.pwr_title, ui_tr_lang(lang, UI_STR_POWER_OFF));
         set_changed_text_static(objects.pwr_sub,
-                                ui_tr(m->power_hold_pct == 100u ? UI_STR_POWERING_OFF : UI_STR_KEEP_HOLD_PWR));
+                                ui_tr_lang(lang, m->power_hold_pct == 100u ? UI_STR_POWERING_OFF : UI_STR_KEEP_HOLD_PWR));
         set_changed_bar_value(objects.pwr_hold_bar, (int32_t)m->power_hold_pct);
         ui_toast_update(NULL, 0u);
         ui_port_render_now();
@@ -2015,6 +2838,11 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
     ui_port_render_now();
 #ifndef OPENFW_HOST_MMIO
     g_ui_last_draw_us = (uint32_t)(us_timer_now() - t_mid);
+    if (g_ui_frames == 0u) {
+        lv_mem_monitor_t mon;
+        lv_mem_monitor(&mon);
+        g_ui_heap_used = (uint32_t)(mon.total_size - mon.free_size);
+    }
 #endif
     if (ui_port_is_animating()) ui_port_task_handler();
 }
