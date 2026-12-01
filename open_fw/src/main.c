@@ -4250,6 +4250,11 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
     if (!g_phone_cfg.auto_sync || !g_sd_mounted || bt_hp_active() || bt_lowbatt_poll(now_ms)) {
         return;
     }
+    if (!g_bt_bg.active && recorder_is_active() && !bt_xrec_plat_entropy_ready()) {
+        /* While recording owns the ADC, an unseeded DRBG cannot collect mic entropy and
+         * would fail every +XREC:CHAL in a reconnect loop. Defer until recording ends. */
+        return;
+    }
     g_bt_bg.sync_idle.timing = 0u;
     if (!g_bt_bg.active) {
         if (!bt_phone_has_bond_files()) {

@@ -34,8 +34,12 @@
 #include "esp_gap_bt_api.h"
 #include "nvs.h"
 #include "osi/alarm.h"
+#include "osi/allocator.h"
 #include "osi/config.h"
 #include "osi/fixed_queue.h"
+#include "btm_int.h"
+#include "l2c_int.h"
+#include "port_int.h"
 #include "bt_ctrl.h"
 #include "fake_rom.h"
 #include "host_env.h"
@@ -653,6 +657,62 @@ static void scenario_config_parse_and_shrink(const baseline_t *base)
  * for an unknown handle (e.g. racing ahead of Connection Complete or late on a detached handle) caused
  * l2c_rcv_acl_data() to read a 9th byte (cmd_code) past the end of the heap-allocated BT_HDR while still needing to
  * return the C2H ACL credit. */
+static void scenario_reconnect_queues(void)
+{
+    CHECK(do_init() == ESP_OK, "reconnect queues init");
+    CHECK(do_enable() == ESP_OK, "reconnect queues enable");
+    /* The stack is idle. A server port keeps its handle across an RFCOMM close. */
+    BD_ADDR peer = {1, 2, 3, 4, 5, 6};
+    tPORT *port = port_allocate_port(2, peer);
+    CHECK(port != NULL, "allocate test port");
+    if (port) {
+        port->keep_port_handle = TRUE;
+        bth_heap_fail_arm(1, true);
+        port_release_port(port);
+        bth_heap_fail_disarm();
+        CHECK(port->rx.queue && port->tx.queue, "retained port lost its queues");
+        port->keep_port_handle = FALSE;
+        port_release_port(port);
+    }
+    bth_heap_fail_arm(1, true);
+    btm_sec_dev_rec_cback_event(NULL, BTM_SUCCESS, FALSE);
+    bth_heap_fail_disarm();
+    CHECK(btm_cb.sec_pending_q != NULL, "security completion lost its live request queue (empty)");
+    btm_sec_dev_rec_cback_event(NULL, BTM_SUCCESS, FALSE);
+
+    /* Non-empty sec_pending_q under OOM: must drain in-place and keep sec_pending_q alive. */
+    tBTM_SEC_QUEUE_ENTRY *qe = (tBTM_SEC_QUEUE_ENTRY *)osi_calloc(sizeof(*qe));
+    CHECK(qe != NULL, "allocate sec_pending_q test entry");
+    if (qe != NULL) {
+        memcpy(qe->bd_addr, peer, BD_ADDR_LEN);
+        qe->psm = BT_PSM_RFCOMM;
+        CHECK(fixed_queue_enqueue(btm_cb.sec_pending_q, qe, FIXED_QUEUE_MAX_TIMEOUT), "enqueue sec_pending_q");
+        bth_heap_fail_arm(1, true);
+        btm_sec_dev_rec_cback_event(NULL, BTM_SUCCESS, FALSE);
+        bth_heap_fail_disarm();
+        CHECK(btm_cb.sec_pending_q != NULL, "security completion lost its live request queue (non-empty)");
+        CHECK(fixed_queue_is_empty(btm_cb.sec_pending_q), "sec_pending_q entry was not drained under OOM");
+    }
+
+    /* l2cu_allocate_ccb() under OOM on each queue allocation must fail cleanly without a NULL-queue CCB. */
+    bool ccb_ok = false;
+    for (int fail_at = 1; fail_at <= 32; fail_at++) {
+        bth_heap_fail_arm(fail_at, true);
+        tL2C_CCB *ccb = l2cu_allocate_ccb(NULL, 0);
+        bth_heap_fail_disarm();
+        if (ccb != NULL) {
+            CHECK(ccb->xmit_hold_q != NULL && ccb->fcrb.srej_rcv_hold_q != NULL &&
+                  ccb->fcrb.retrans_q != NULL && ccb->fcrb.waiting_for_ack_q != NULL,
+                  "l2cu_allocate_ccb returned a CCB with a NULL queue");
+            l2cu_release_ccb(ccb);
+            ccb_ok = true;
+            break;
+        }
+    }
+    CHECK(ccb_ok, "l2cu_allocate_ccb did not recover after OOM sweep");
+    do_teardown();
+}
+
 static void scenario_short_acl_unknown_handle(const baseline_t *base)
 {
     bth_log("[0f] patch 0033: 4-byte zero-payload L2CAP ACL on unknown handle returns C2H credit without over-read\n");
@@ -870,6 +930,9 @@ void bth_test_task(void *arg)
     } else if (strcmp(mode, "patch32") == 0) {
         scenario_config_parse_and_shrink(&base);
         rc = g_fail ? 1 : 0;
+    } else if (strcmp(mode, "reconnect-queues") == 0) {
+        scenario_reconnect_queues();
+        rc = g_fail ? 1 : 0;
     } else if (strcmp(mode, "patch33") == 0) {
         scenario_short_acl_unknown_handle(&base);
         rc = g_fail ? 1 : 0;
@@ -918,6 +981,7 @@ void bth_test_task(void *arg)
         }
         if (g_fail == 0) {
             scenario_short_acl_unknown_handle(&base);
+            scenario_reconnect_queues();
         }
         if (g_fail == 0) {
             scenario_enable_gap_disable(&base);

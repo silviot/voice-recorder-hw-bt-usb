@@ -129,13 +129,23 @@ void port_set_defaults (tPORT *p_port)
     /*  p_port->credit_rx_max  = PORT_CREDIT_RX_MAX;            Determined later */
     /*  p_port->credit_rx_low  = PORT_CREDIT_RX_LOW;            Determined later */
 
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+    /* patch 0050: keep already-allocated queues when resetting a retained server port */
+    fixed_queue_t *tx_q = p_port->tx.queue;
+    fixed_queue_t *rx_q = p_port->rx.queue;
+#endif
     memset (&p_port->local_ctrl, 0, sizeof (p_port->local_ctrl));
     memset (&p_port->peer_ctrl, 0, sizeof (p_port->peer_ctrl));
     memset (&p_port->rx, 0, sizeof (p_port->rx));
     memset (&p_port->tx, 0, sizeof (p_port->tx));
 
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+    p_port->tx.queue = tx_q != NULL ? tx_q : fixed_queue_new(QUEUE_SIZE_MAX);
+    p_port->rx.queue = rx_q != NULL ? rx_q : fixed_queue_new(QUEUE_SIZE_MAX);
+#else
     p_port->tx.queue = fixed_queue_new(QUEUE_SIZE_MAX);
     p_port->rx.queue = fixed_queue_new(QUEUE_SIZE_MAX);
+#endif
 }
 
 /*******************************************************************************
@@ -243,10 +253,20 @@ void port_release_port (tPORT *p_port)
             rfc_check_mcb_active (p_port->rfc.p_mcb);
         }
         rfc_port_timer_stop (p_port);
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+        /* patch 0050: retained server ports reuse their drained queues instead of free+realloc */
+        if (!p_port->keep_port_handle) {
+            fixed_queue_free(p_port->tx.queue, NULL);
+            p_port->tx.queue = NULL;
+            fixed_queue_free(p_port->rx.queue, NULL);
+            p_port->rx.queue = NULL;
+        }
+#else
         fixed_queue_free(p_port->tx.queue, NULL);
         p_port->tx.queue = NULL;
         fixed_queue_free(p_port->rx.queue, NULL);
         p_port->rx.queue = NULL;
+#endif
 
         RFCOMM_TRACE_DEBUG ("port_release_port:p_port->keep_port_handle:%d", p_port->keep_port_handle);
         if ( p_port->keep_port_handle ) {

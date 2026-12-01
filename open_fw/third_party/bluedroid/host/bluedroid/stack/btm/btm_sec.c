@@ -2896,6 +2896,56 @@ void btm_sec_check_pending_reqs (void)
         /* Now, re-submit anything in the mux queue */
         bq = btm_cb.sec_pending_q;
 
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+        /* patch 0050: skip swap when empty, and never install NULL on OOM */
+        if (bq == NULL || fixed_queue_is_empty(bq)) {
+            return;
+        }
+        fixed_queue_t *new_q = fixed_queue_new(QUEUE_SIZE_MAX);
+        if (new_q != NULL) {
+            btm_cb.sec_pending_q = new_q;
+            while ((p_e = (tBTM_SEC_QUEUE_ENTRY *)fixed_queue_dequeue(bq, 0)) != NULL) {
+                /* Check that the ACL is still up before starting security procedures */
+                if (btm_bda_to_acl(p_e->bd_addr, p_e->transport) != NULL) {
+                    if (p_e->psm != 0) {
+                        BTM_TRACE_EVENT("%s PSM:0x%04x Is_Orig:%u mx_proto_id:%u mx_chan_id:%u\n",
+                                        __FUNCTION__, p_e->psm, p_e->is_orig,
+                                        p_e->mx_proto_id, p_e->mx_chan_id);
+
+                        btm_sec_mx_access_request (p_e->bd_addr, p_e->psm, p_e->is_orig,
+                                                   p_e->mx_proto_id, p_e->mx_chan_id,
+                                                   p_e->p_callback, p_e->p_ref_data);
+                    } else {
+                        BTM_SetEncryption(p_e->bd_addr, p_e->transport, p_e->p_callback,
+                                          p_e->p_ref_data);
+                    }
+                }
+
+                osi_free (p_e);
+            }
+            fixed_queue_free(bq, NULL);
+        } else {
+            size_t pending = fixed_queue_length(bq);
+            while (pending-- > 0 && (p_e = (tBTM_SEC_QUEUE_ENTRY *)fixed_queue_dequeue(bq, 0)) != NULL) {
+                if (btm_bda_to_acl(p_e->bd_addr, p_e->transport) != NULL) {
+                    if (p_e->psm != 0) {
+                        BTM_TRACE_EVENT("%s PSM:0x%04x Is_Orig:%u mx_proto_id:%u mx_chan_id:%u\n",
+                                        __FUNCTION__, p_e->psm, p_e->is_orig,
+                                        p_e->mx_proto_id, p_e->mx_chan_id);
+
+                        btm_sec_mx_access_request (p_e->bd_addr, p_e->psm, p_e->is_orig,
+                                                   p_e->mx_proto_id, p_e->mx_chan_id,
+                                                   p_e->p_callback, p_e->p_ref_data);
+                    } else {
+                        BTM_SetEncryption(p_e->bd_addr, p_e->transport, p_e->p_callback,
+                                          p_e->p_ref_data);
+                    }
+                }
+
+                osi_free (p_e);
+            }
+        }
+#else
         btm_cb.sec_pending_q = fixed_queue_new(QUEUE_SIZE_MAX);
 
 
@@ -2919,6 +2969,7 @@ void btm_sec_check_pending_reqs (void)
             osi_free (p_e);
         }
         fixed_queue_free(bq, NULL);
+#endif
     }
 }
 #endif  ///SMP_INCLUDED == TRUE

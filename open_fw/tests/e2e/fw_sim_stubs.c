@@ -1659,6 +1659,7 @@ uint32_t bt_xrec_ui_sig(void) { return g_fw_sim.bt_sim_cwx_seq + (uint32_t)g_fw_
 int  bt_xrec_ssp_answer(int accept) { (void)accept; return -1; }
 void bt_xrec_set_ssp_auto_accept(int on) { (void)on; }
 int  bt_xrec_plat_start_allowed(void) { return 1; }
+int  bt_xrec_plat_entropy_ready(void) { return 1; }
 int  bt_shutdown(void) { bt_xrec_stop(); return bt_hp_stop(); }
 
 int bt_hp_start(exfat_vol_t *vol, int sd_mounted)

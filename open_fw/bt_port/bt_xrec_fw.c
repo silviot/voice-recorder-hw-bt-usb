@@ -256,6 +256,11 @@ int bt_xrec_plat_entropy(void *out, size_t n)
     return bt_entropy_get(out, n) == BT_ENT_OK ? 0 : -1;
 }
 
+int bt_xrec_plat_entropy_ready(void)
+{
+    return bt_entropy_ready() ? 1 : 0;
+}
+
 /* ============================================ entropy + ROM key material (app task) ============================= */
 static int drbg_rng(void *ctx, void *out, size_t n)
 {
@@ -1175,6 +1180,9 @@ void bt_xrec_plat_park(uint32_t reason)
     }
 }
 
+static volatile uint8_t s_assert_pending;
+static volatile uint32_t s_assert_line;
+
 int bt_xrec_plat_park_poll(void)
 {
     uint32_t reason = s_park_reason;
@@ -1186,7 +1194,8 @@ int bt_xrec_plat_park_poll(void)
         return 1;
     }
     openfw_log_puts("BT parked: recording ended, deferred hard path\n");
-    hard_path_rec(reason, 0u);                           /* no recording left to finalise: fault record + reboot */
+    uint32_t detail = (reason == BT_XREC_FAULT_ASSERT) ? s_assert_line : 0u;
+    hard_path_rec(reason, detail);                       /* no recording left to finalise: fault record + reboot */
 }
 
 /* ============================================ assert() (review STEP10 A9) ====================================== */
@@ -1198,8 +1207,6 @@ int bt_xrec_plat_park_poll(void)
  * BT_ASSERT_BACKSTOP_MS (e.g. blocked on such a lock), the old reboot (0xF0, recording not finalised).
  * From an ISR, a critical section, before any BT session, or a second assert in the app task: the old reboot at once. */
 #define BT_ASSERT_BACKSTOP_MS 1500u
-static volatile uint8_t s_assert_pending;
-static volatile uint32_t s_assert_line;
 
 static void assert_fail(const char *file, int line) __attribute__((noreturn));
 static void assert_fail(const char *file, int line)
