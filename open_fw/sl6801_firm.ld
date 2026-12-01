@@ -223,6 +223,7 @@ SECTIONS
     ASSERT(_srtos_heap0 >= _ebt_bss, ".rtos_heap overlaps .bt_bss")
     ASSERT(_sbt_bss >= _ebt_data && _sbt_data >= _ertos_static, "RTOS_HEAP static sections overlap")
     ASSERT(_ertos_heap0 - _srtos_heap0 >= 0x8000, "heap_5 region below 32 KiB after BT static data")
+    ASSERT((_ertos_heap_lo - _srtos_heap_lo) + (_ertos_heap0 - _srtos_heap0) >= 0x13000, "total heap_5 below 76 KiB (Bluedroid + tasks need headroom)")
 
     /DISCARD/ : {
         *(.ARM.exidx* .ARM.extab* .comment .note*)
