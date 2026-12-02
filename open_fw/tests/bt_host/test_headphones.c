@@ -324,6 +324,26 @@ static struct {
 
 static uint64_t now_us(void) { return (uint64_t)bt_xrec_plat_now_ms() * 1000u; }
 
+/* WAIT() counts loop passes (each at least one tick, more under load), so WAIT(0, ms) can last well over ms. Where a
+ * step must stay inside a session timer, wait on the session's own clock: until cond, at most ms. */
+#define WAIT_CLOCK(cond, ms)                                                                                          \
+    ({                                                                                                                \
+        int ok_ = 0;                                                                                                  \
+        uint32_t t0_ = bt_xrec_plat_now_ms();                                                                         \
+        for (;;) {                                                                                                    \
+            peer_poll();                                                                                              \
+            if (cond) {                                                                                               \
+                ok_ = 1;                                                                                              \
+                break;                                                                                                \
+            }                                                                                                         \
+            if (bt_xrec_plat_now_ms() - t0_ >= (uint32_t)(ms)) {                                                      \
+                break;                                                                                                \
+            }                                                                                                         \
+            vTaskDelay(1);                                                                                            \
+        }                                                                                                             \
+        ok_;                                                                                                          \
+    })
+
 static int acl_send(const uint8_t *f, uint16_t len)
 {
     for (int i = 0; i < 2000; i++) {
@@ -1463,10 +1483,14 @@ int bth_headphones_scenario(const char *img_path)
         s_pev = 0u;
         s_feed = 1;
         SCHECK(WAIT(s_pev & BT_HP_PEV_START_FAILED, 4000), "S5d: cycle 1 no START_FAILED");
-        s_feed = 0;
-        (void)WAIT(0, BT_HP_START_COOLDOWN_MS + 300u);       /* wait past START cooldown so play tries again */
+        /* cycle 2 starts by itself at the cooldown when the ring still holds unmuted audio and demand came while
+         * cycle 1 failed ("the player still waits"), and ends BT_HP_START_RETRY_MS later. Its event is taken from
+         * here on: cleared only after a WAIT(0, cooldown + 300), which lasts longer than its count says, the event
+         * was already gone (ec01eb3: 3 of 3 runs failed here) */
         s_pev = 0u;
-        s_feed = 1;
+        s_feed = 0;
+        (void)WAIT_CLOCK(s_pev & BT_HP_PEV_START_FAILED, BT_HP_START_COOLDOWN_MS + 300u);   /* past the cooldown */
+        s_feed = 1;                                          /* play pressed again (if cycle 2 has not started) */
         SCHECK(WAIT(s_pev & BT_HP_PEV_START_FAILED, 4000), "S5d: cycle 2 no START_FAILED");
         SCHECK(WAIT((bt_hp_get_debug(&d1), d1.disconnects == d0.disconnects + 1u && d1.connects == d0.connects + 1u),
                     20000),
