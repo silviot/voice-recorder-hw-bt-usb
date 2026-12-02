@@ -32,6 +32,15 @@ static void print_json_str(const char *s)
     putchar('"');
 }
 
+static void print_ms_list(const char *name, const uint32_t *list, uint32_t n)
+{
+    printf(",\"%s\":[", name);
+    for (uint32_t i = 0u; i < n && i < SIM_BT_LOG_MAX; i++) {
+        printf("%s%u", i ? "," : "", (unsigned)list[i]);
+    }
+    putchar(']');
+}
+
 static uint32_t parse_key(const char *k)
 {
     if (strcmp(k, "LEFT") == 0)     return KEY_LEFT;
@@ -261,7 +270,13 @@ int main(int argc, char **argv)
                (unsigned)f->dt.year, (unsigned)f->dt.month, (unsigned)f->dt.day,
                (unsigned)f->dt.hour, (unsigned)f->dt.minute, (unsigned)f->dt.second);
     }
-    printf("],\"marks\":[");
+    putchar(']');
+    print_ms_list("bt_starts", g_fw_sim.bt_sim_start_ms, g_fw_sim.bt_sim_starts);
+    print_ms_list("bt_stops", g_fw_sim.bt_sim_stop_ms, g_fw_sim.bt_sim_stops);
+    print_ms_list("bt_hard_paths", g_fw_sim.bt_sim_hard_path_ms, g_fw_sim.bt_sim_hard_paths);
+    print_ms_list("bt_pokes", g_fw_sim.bt_sim_poke_ms, g_fw_sim.bt_sim_pokes);
+    printf(",\"powered_off\":%d", (g_fw_sim.elapsed_ms < g_fw_sim.end_ms) ? 1 : 0);
+    printf(",\"marks\":[");
     for (int i = 0; i < g_fw_sim.num_read_marks; i++) {
         if (i > 0) putchar(',');
         printf("{\"tag\":"); print_json_str(g_fw_sim.read_marks_names[i]);

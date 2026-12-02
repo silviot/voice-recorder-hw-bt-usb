@@ -14,6 +14,7 @@
 #define SIM_MAX_SNAPS      1024
 #define SIM_MAX_FILES      160
 #define SIM_MAX_READ_MARKS 32
+#define SIM_BT_LOG_MAX      64
 
 typedef enum {
     SIM_RCLS_FAT = 0,
@@ -197,6 +198,13 @@ typedef struct {
     uint32_t  bt_sim_fs_seq;
     char      bt_sim_last_cwx_name[32];
     uint8_t   bt_sim_last_cwx_state;
+    /* Radio duty log: elapsed ms of every phone-session start, stop and page, and of every deferred hard path. */
+    uint8_t   bt_sim_parked;
+    uint32_t  bt_sim_starts, bt_sim_stops, bt_sim_hard_paths, bt_sim_pokes;
+    uint32_t  bt_sim_poke_ms[SIM_BT_LOG_MAX];
+    uint32_t  bt_sim_start_ms[SIM_BT_LOG_MAX];
+    uint32_t  bt_sim_stop_ms[SIM_BT_LOG_MAX];
+    uint32_t  bt_sim_hard_path_ms[SIM_BT_LOG_MAX];
 } fw_sim_t;
 
 extern fw_sim_t g_fw_sim;

@@ -43,6 +43,7 @@ extern const lv_font_t ui_font_md;
 
 static exfat_vol_t *s_bt_sim_vol = NULL;
 static int sim_hp_connected;
+static int sim_auto_off_preset = -1;   /* bt:auto_off: the auto power-off choice of SD:/bt_phone_cfg.bin (-1: none) */
 
 static uint16_t sim_col565(lv_color_t c)
 {
@@ -69,6 +70,7 @@ static struct {
     uint32_t rtwi_cmd, rtwi_wdata, rtwi_rdata;
     uint8_t  pmu_regs[256];
     uint8_t  vbus_present;
+    uint8_t  usb_host;     /* a USB host answers on the cable (vbus:1); a charger does not (vbus:2) */
     uint16_t vbat_mv;
     uint32_t gpio_mux[4][4], gpio_out[4], gpio_in[4], gpio_pad_dir[4];
     uint32_t cru_saradc_clk, cru_saradc_rst, saradc_ch1_data, rom_rst_mask;
@@ -533,9 +535,11 @@ void fw_sim_set_vbat_mv(uint32_t mv)
     g_soc.pmu_regs[0x2Eu] = (uint8_t)raw;
 }
 
+/* 0 = unplugged, 1 = USB host (the firmware enters USB disk mode), 2 = charger (power only, no host). */
 void fw_sim_set_vbus(uint32_t present)
 {
     g_soc.vbus_present = present ? 1u : 0u;
+    g_soc.usb_host     = (present == 1u) ? 1u : 0u;
     g_soc.pmu_regs[0x2Au] = !present ? 0x00u : (g_soc.vbat_mv >= 4150u ? 0x40u : 0x04u);
 }
 
@@ -914,6 +918,16 @@ static void dispatch_events_at(uint32_t elapsed_ms)
         case SIM_EV_BT_STATE: {
             if (strcmp(ev->str, "hp_link") == 0) {
                 sim_hp_connected = ev->arg != 0;
+            } else if (strcmp(ev->str, "auto_off") == 0) {
+                /* SD:/bt_phone_cfg.bin as the firmware will load it (fire before boot loads it, e.g. @1) */
+                sim_auto_off_preset = (int)(ev->arg <= 3u ? ev->arg : 2u);
+            } else if (strcmp(ev->str, "park") == 0) {
+                /* a BT fault while a recording runs: the session is silenced and parked (state DEAD) */
+                g_fw_sim.bt_sim_parked = 1u;
+                g_fw_sim.bt_sim_active = 0u;
+                g_fw_sim.bt_sim_stop_countdown = 0u;
+                g_fw_sim.bt_sim_spp_open = 0u;
+                g_fw_sim.bt_sim_xfer_active = 0u;
             } else if (strcmp(ev->str, "off") == 0) {
                 g_fw_sim.bt_sim_active = 0u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;
@@ -1256,7 +1270,7 @@ uint32_t openfw_mmio_rd32(uint32_t addr)
     if (addr == SYSCTL_USB_CTRL_ADDR) return g_soc.sysctl_usb_ctrl;
     if (addr == USB_PHY_CTRL_ADDR) return g_soc.usb_phy_ctrl;
     if (addr == USB_PHY_INTE_ADDR) return g_soc.usb_phy_inte;
-    if (addr == USB_PHY_INT_STATUS_ADDR) return g_soc.vbus_present ? 0x1u : 0x0u;
+    if (addr == USB_PHY_INT_STATUS_ADDR) return g_soc.usb_host ? 0x1u : 0x0u;
     if (addr >= MUSB_FIFO_ADDR(0) && addr <= MUSB_FIFO_ADDR(3)) {
         uint8_t ep = (uint8_t)((addr - MUSB_FIFO_ADDR(0)) >> 2);
         uint32_t w = 0u;
@@ -1569,8 +1583,9 @@ void bt_phone_cfg_defaults(bt_phone_cfg_t *cfg)
 int bt_phone_cfg_load(bt_phone_cfg_t *cfg)
 {
     if (!cfg) return -1;
-    if (!s_phone_cfg_saved) return -1;
+    if (!s_phone_cfg_saved && sim_auto_off_preset < 0) return -1;
     *cfg = s_phone_cfg;
+    if (!s_phone_cfg_saved) cfg->auto_off_idx = (uint8_t)sim_auto_off_preset;
     return 0;
 }
 int bt_phone_cfg_save(const bt_phone_cfg_t *cfg)
@@ -1584,19 +1599,35 @@ int bt_phone_has_bond_files(void) { return 1; }
 
 static int sim_hp_active;
 
+static void bt_sim_note(uint32_t *list, uint32_t *n)
+{
+    if (*n < SIM_BT_LOG_MAX) list[*n] = g_fw_sim.elapsed_ms;
+    (*n)++;
+}
 int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
 {
-    if (sim_hp_active) return -1;
+    if (sim_hp_active || g_fw_sim.bt_sim_parked) return -1;
     s_bt_sim_vol = sd_mounted ? vol : NULL;
+    if (!g_fw_sim.bt_sim_active) bt_sim_note(g_fw_sim.bt_sim_start_ms, &g_fw_sim.bt_sim_starts);
     g_fw_sim.bt_sim_active = 1u;
     g_fw_sim.bt_sim_stop_countdown = 0u;
     return 0;
 }
 void bt_xrec_poll(void)
 {
+    /* Parked (a fault while recording, bt:park): the first poll after the recording ends takes the deferred hard
+     * path. The firmware reboots there (bt_xrec_plat_park_poll); the simulator counts it and lifts the park. */
+    if (g_fw_sim.bt_sim_parked) {
+        if (!recorder_is_active()) {
+            g_fw_sim.bt_sim_parked = 0u;
+            bt_sim_note(g_fw_sim.bt_sim_hard_path_ms, &g_fw_sim.bt_sim_hard_paths);
+        }
+        return;
+    }
     if (g_fw_sim.bt_sim_stop_countdown > 0u) {
         g_fw_sim.bt_sim_stop_countdown--;
         if (g_fw_sim.bt_sim_stop_countdown == 0u) {
+            if (g_fw_sim.bt_sim_active) bt_sim_note(g_fw_sim.bt_sim_stop_ms, &g_fw_sim.bt_sim_stops);
             g_fw_sim.bt_sim_active = 0u;
         }
     }
@@ -1604,9 +1635,14 @@ void bt_xrec_poll(void)
 void bt_xrec_stop(void)
 {
     s_bt_sim_vol = NULL;
+    if (g_fw_sim.bt_sim_active) bt_sim_note(g_fw_sim.bt_sim_stop_ms, &g_fw_sim.bt_sim_stops);
     g_fw_sim.bt_sim_active = 0u;
     g_fw_sim.bt_sim_stop_countdown = 0u;
     g_fw_sim.bt_sim_xfer_active = 0u;
+    g_fw_sim.bt_sim_spp_open = 0u;       /* the session is gone, and its link and sync report with it */
+    g_fw_sim.bt_sim_xrec_auth = 0u;
+    g_fw_sim.bt_sim_sync_seen = 0u;
+    g_fw_sim.bt_sim_sync_pending = 0u;
 }
 void bt_xrec_open_pairing(uint32_t duration_ms) { (void)duration_ms; }
 void bt_xrec_get_status(bt_status_t *out)
@@ -1630,7 +1666,9 @@ void bt_xrec_get_debug(bt_xrec_debug_t *out)
 {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    out->state           = g_fw_sim.bt_sim_active ? BT_XREC_ST_READY : BT_XREC_ST_OFF;
+    out->state           = g_fw_sim.bt_sim_parked ? BT_XREC_ST_DEAD
+                         : g_fw_sim.bt_sim_active ? BT_XREC_ST_READY : BT_XREC_ST_OFF;
+    out->parked          = g_fw_sim.bt_sim_parked;
     out->conn_open       = g_fw_sim.bt_sim_spp_open;
     out->conn_authorized = g_fw_sim.bt_sim_xrec_auth;
 }
@@ -1646,7 +1684,12 @@ void bt_xrec_get_sync_info(bt_xrec_sync_info_t *out)
     snprintf(out->last_cwx_name, sizeof(out->last_cwx_name), "%s", g_fw_sim.bt_sim_last_cwx_name);
 }
 void bt_xrec_clear_sync_done(void) { g_fw_sim.bt_sim_sync_seen = 0u; g_fw_sim.bt_sim_sync_pending = 0u; }
-int  bt_xrec_poke_bonded(const uint8_t hint_bda[6]) { (void)hint_bda; return 0; }
+int  bt_xrec_poke_bonded(const uint8_t hint_bda[6])
+{
+    (void)hint_bda;
+    bt_sim_note(g_fw_sim.bt_sim_poke_ms, &g_fw_sim.bt_sim_pokes);   /* the recorder pages the bonded phone */
+    return 0;
+}
 int  bt_xrec_has_mitm_bond(uint8_t out_bda[6]) { if (out_bda) memset(out_bda, 0x11, 6u); return 1; }
 void bt_xrec_get_ui(bt_xrec_ui_t *out)
 {
@@ -1658,7 +1701,7 @@ void bt_xrec_get_ui(bt_xrec_ui_t *out)
 uint32_t bt_xrec_ui_sig(void) { return g_fw_sim.bt_sim_cwx_seq + (uint32_t)g_fw_sim.bt_sim_active; }
 int  bt_xrec_ssp_answer(int accept) { (void)accept; return -1; }
 void bt_xrec_set_ssp_auto_accept(int on) { (void)on; }
-int  bt_xrec_plat_start_allowed(void) { return 1; }
+int  bt_xrec_plat_start_allowed(void) { return g_fw_sim.bt_sim_parked ? 0 : 1; }
 int  bt_xrec_plat_entropy_ready(void) { return 1; }
 int  bt_shutdown(void) { bt_xrec_stop(); return bt_hp_stop(); }
 
@@ -1726,6 +1769,7 @@ void fw_sim_reset_soc(uint8_t *img, uint32_t sectors, int sd_present, uint32_t v
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     s_aout_mode = AOUT_MODE_SPEAKER;
     s_phone_cfg_saved = 0;
+    sim_auto_off_preset = -1;
     bt_phone_cfg_defaults(&s_phone_cfg);
 #endif
 
