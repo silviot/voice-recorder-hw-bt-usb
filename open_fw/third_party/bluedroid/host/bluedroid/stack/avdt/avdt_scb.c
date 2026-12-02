@@ -621,6 +621,15 @@ tAVDT_SCB *avdt_scb_alloc(tAVDT_CS *p_cs)
 #if AVDT_MULTIPLEXING == TRUE
             /* initialize fragments gueue */
             p_scb->frag_q = fixed_queue_new(QUEUE_SIZE_MAX);
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+            /* patch 0050: never return a live SCB with NULL frag_q on OOM */
+            if (p_scb->frag_q == NULL) {
+                AVDT_TRACE_ERROR("avdt_scb_alloc: frag_q alloc failed");
+                memset(p_scb, 0, sizeof(tAVDT_SCB));
+                p_scb = NULL;
+                break;
+            }
+#endif
 
             if (p_cs->cfg.psc_mask & AVDT_PSC_MUX) {
                 p_scb->cs.cfg.mux_tcid_media = avdt_ad_type_to_tcid(AVDT_CHAN_MEDIA, p_scb);

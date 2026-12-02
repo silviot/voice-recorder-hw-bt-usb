@@ -114,6 +114,7 @@ static uint8_t s_hp_bda[6], s_hp2_bda[6];
 #define CFG_FILE "bt_hp_cfg.bin"
 static uint8_t s_cfg_blob[64];
 static uint32_t s_cfg_len, s_cfg_saves;
+static volatile int s_cfg_fail_once;
 static volatile void *s_att_tx, *s_att_sink;
 static const void *volatile s_att_link;
 
@@ -129,6 +130,10 @@ int bt_hp_plat_cfg_load(uint8_t *buf, uint32_t cap, uint32_t *len)
 
 int bt_hp_plat_cfg_save(const uint8_t *buf, uint32_t len)
 {
+    if (s_cfg_fail_once) {
+        s_cfg_fail_once = 0;
+        return -1;
+    }
     if (len > sizeof(s_cfg_blob)) {
         return -1;
     }
@@ -1256,7 +1261,9 @@ int bth_headphones_scenario(const char *img_path)
     }
     SCHECK(s_att_tx != NULL && s_att_sink != NULL && s_att_link != NULL, "sink not attached to the audio output");
     SCHECK(bt_ctrl_scan_enable() == 0u, "scan enable 0x%02X (want off)", bt_ctrl_scan_enable());
+    uint32_t saves_before_stop = s_cfg_saves;
     stop_session("S1 stop");
+    SCHECK(s_cfg_saves == saves_before_stop, "stopping an unchanged session rewrote settings");
     SCHECK(s_att_tx == NULL, "sink still attached after stop");
     {
         static uint8_t img[BT_STORE_IMAGE_MAX];
@@ -1352,7 +1359,8 @@ int bth_headphones_scenario(const char *img_path)
                HP_MAX_BITPOOL);
         SCHECK(WAIT(UI().rate == 48000u, 2000), "session rate %u", UI().rate);
         SCHECK(strcmp(u.target_name, "HP-Fake") == 0, "target name '%s'", u.target_name);
-        SCHECK(u.has_last && memcmp(u.last, s_hp_bda, 6) == 0, "last headset not stored");
+        /* OPEN is published before the app task finishes saving the peer. */
+        SCHECK(WAIT((u = UI(), u.has_last && memcmp(u.last, s_hp_bda, 6) == 0), 2000), "last headset not stored");
         SCHECK(WAIT(d0.delay_reports >= 1u || (bt_hp_get_debug(&d0), d0.delay_reports >= 1u), 2000),
                "delay report not seen");
         hp_tx_t *t = hp_tx_bd();
@@ -1498,10 +1506,11 @@ int bth_headphones_scenario(const char *img_path)
            H.regs);
     uint32_t sv = H.setvol;
     uint32_t cfg_saves0 = s_cfg_saves;
+    s_cfg_fail_once = 1;    /* transient SD failure during the volume save */
     s_vol31_req = 10u;
     SCHECK(WAIT(H.setvol > sv && H.setvol_last == (10u * 127u + 15u) / 31u, 2000), "SetAbsoluteVolume %u (last %u)",
            H.setvol, H.setvol_last);
-    SCHECK(WAIT(s_cfg_saves > cfg_saves0 && s_cfg_len >= 7u && s_cfg_blob[6] == (10u * 127u + 15u) / 31u, 3000),
+    SCHECK(WAIT(s_cfg_saves > cfg_saves0 && s_cfg_len >= 7u && s_cfg_blob[6] == (10u * 127u + 15u) / 31u, 5500),
            "bt_vol not saved after vol31 change (saves %u -> %u, byte %u)", cfg_saves0, s_cfg_saves,
            s_cfg_len >= 7u ? s_cfg_blob[6] : 0u);
     {

@@ -1341,7 +1341,7 @@ static void on_gap_event(const ev_t *e)
         }
         link_down((uint16_t)e->handle);
         if (s.poke_active && bda_eq(e->bda, s.poke_bda)) {
-            s.poke_active = s.poke_acl_up = s.poke_drop_sent = 0u;
+            s.poke_active = s.poke_acl_up = s.poke_drop_sent = s.poke_busy = 0u;
         }
         if (s.scan_refused) {
             s.scan_retry_at = bt_xrec_plat_now_ms();   /* apply_scan_mode() sends the wanted mode again this poll */
@@ -1475,7 +1475,7 @@ static void on_spp_event(const ev_t *e)
         }
         conn_reset();
         if (s.poke_active && bda_eq(e->bda, s.poke_bda)) {
-            s.poke_active = s.poke_acl_up = s.poke_drop_sent = 0u;
+            s.poke_active = s.poke_acl_up = s.poke_drop_sent = s.poke_busy = 0u;
         }
         s.conn_open = 1u;
         s.conn_handle = e->handle;
@@ -2190,10 +2190,17 @@ void bt_xrec_poll(void)
 #endif
         if ((uint32_t)(now - s.poke_acl_t0) >= hold_ms) {
             s.poke_drop_sent = 1u;
+            s.poke_busy = 0u;
             s.d.poke_acl_drops++;
             bt_xrec_plat_log("BT XREC releasing idle poke ACL");
             bt_xrec_plat_drop_acl(s.poke_bda);
         }
+    } else if (s.poke_busy && (uint32_t)(now - s.poke_acl_t0) >= 20000u) {
+        s.poke_busy = 0u;
+        if (s.poke_active && !s.poke_acl_up) {
+            s.poke_active = s.poke_drop_sent = 0u;
+        }
+        bt_xrec_plat_log("BT XREC poke discovery timed out");
     }
     close_retry_poll(now);
     if (s.state != BT_XREC_ST_CONFIG && s.state != BT_XREC_ST_READY) {

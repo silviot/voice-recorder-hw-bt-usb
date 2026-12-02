@@ -1794,11 +1794,22 @@ static int folder_collect_wav_cb(const exfat_entry_t *entry, void *user)
         ctx->truncated = 1u;
         return 0;
     }
+    int idx;
     if (ctx->count >= ctx->max_items) {
         ctx->truncated = 1u;
-        return 0;
+        int worst = 0;
+        for (int k = 1; k < ctx->count; k++) {
+            if (openfw_str_natcmp_ci(ctx->items[k].filename, ctx->items[worst].filename) > 0) {
+                worst = k;
+            }
+        }
+        if (openfw_str_natcmp_ci(entry->name, ctx->items[worst].filename) >= 0) {
+            return 0;
+        }
+        idx = worst;
+    } else {
+        idx = ctx->count++;
     }
-    int idx = ctx->count++;
     ui_file_entry_t *dst = &ctx->items[idx];
     for (size_t z = 0u; z < sizeof(*dst); z++) ((uint8_t *)dst)[z] = 0u;
     copy_cstr(dst->filename, (int)sizeof(dst->filename), entry->name);
@@ -2539,9 +2550,15 @@ static int run_usb_msc_mode(int auto_mode)
     (void)recorder_stop();
     apm_flush();
 #if OPENFW_BT_HP
+    if (g_bt_bg.active) {
+        bt_bg_stop("usb");
+    }
     g_bt_bg.active     = 0u;
     g_bt_bg.requested  = 0u;
+    g_bt_bg.retry_at_ms = 0u;
     g_ui.bt_bg_syncing = 0u;
+    g_ui.bt_bg_state   = UI_BT_BG_OFF;
+    g_ui.bt_sync_pending = 0u;
     (void)bt_shutdown();      /* headphones/phone mode must not flush bonds while the host owns the card (§6.7) */
 #endif
     sweep_stale_xrec_temps();
@@ -3586,14 +3603,15 @@ static void hp_build(const bt_hp_ui_t *u)
     } else if (active) {
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_NOT_CONNECTED), "", 0);
     }
-    if (u->state == BT_HP_ST_READY) {
+    int can_pick = u->state == BT_HP_ST_READY && u->link == BT_HP_LINK_NONE;
+    if (can_pick || (u->state == BT_HP_ST_READY && u->link == BT_HP_LINK_OPEN)) {
         val[0] = '\0';
         if (u->scanning) {
             p = 0;
             hp_u32_text(val, &p, (int)sizeof(val), u->scan_s_left);
             append_str(val, &p, (int)sizeof(val), " s");
         }
-        HP_ROW(HPR_SEARCH, 0, ui_tr_bt_lang(lang, u->scanning ? UI_BT_STR_SEARCHING : UI_BT_STR_SEARCH), val, 1);
+        HP_ROW(HPR_SEARCH, u->scanning, ui_tr_bt_lang(lang, u->scanning ? UI_BT_STR_SEARCHING : UI_BT_STR_SEARCH), val, 1);
     }
     if (u->has_last && u->state == BT_HP_ST_READY) {   /* the bond is removed by the running stack (STEP10 C8) */
         p = 0;
@@ -3608,7 +3626,7 @@ static void hp_build(const bt_hp_ui_t *u)
         }
         HP_ROW(HPR_FORGET, 0, lbl, "", 0);
     }
-    for (uint32_t i = 0u; i < u->n_found; i++) {
+    for (uint32_t i = 0u; can_pick && i < u->n_found; i++) {
         const bt_hp_found_t *f = &u->found[i];
         if (f->named) {
             copy_cstr(lbl, (int)sizeof(lbl), f->name);
@@ -3706,7 +3724,11 @@ static void hp_act(uint8_t kind, uint8_t arg)
         (void)bt_hp_disconnect();
         break;
     case HPR_SEARCH:
-        (void)bt_hp_scan(BT_HP_SCAN_SECS_DEF);
+        if (arg) {
+            bt_hp_scan_cancel();
+        } else {
+            (void)bt_hp_scan(BT_HP_SCAN_SECS_DEF);
+        }
         break;
     case HPR_FORGET:
         (void)bt_hp_forget();
@@ -4393,11 +4415,15 @@ static void bt_bg_apply_cwx(const char *cwx_name, uint8_t tr_state, int *dirty)
     wav_name[len - 2] = 'a';
     wav_name[len - 1] = 'v';
     uint8_t badge = tr_state ? tr_state : 1u;
+    int newly_transcribed = 0;
     for (int i = 0; i < g_ui.file_count; i++) {
         char ed[MENU_DIR_CAP];
         entry_dir(i, ed, (int)sizeof(ed));
         if (!g_files[i].is_dir && !g_files[i].is_header && str_eq_ci(ed, "/record") &&
             str_eq_ci(g_files[i].filename, wav_name)) {
+            if (g_files[i].has_transcript == 0u) {
+                newly_transcribed = 1;
+            }
             g_files[i].has_transcript = badge;
             if (dirty) {
                 *dirty = 1;
@@ -4411,7 +4437,14 @@ static void bt_bg_apply_cwx(const char *cwx_name, uint8_t tr_state, int *dirty)
             *dirty = 1;
         }
     }
-    refresh_record_unsynced_count();
+    if ((g_record_unsynced_count & UNSYNCED_KNOWN_BIT) != 0u) {
+        uint8_t cnt = (uint8_t)(g_record_unsynced_count & UNSYNCED_COUNT_MASK);
+        if (newly_transcribed && cnt > 0u && cnt < 99u) {
+            g_record_unsynced_count = (uint8_t)(UNSYNCED_KNOWN_BIT | (cnt - 1u));
+        }
+    } else {
+        refresh_record_unsynced_count();
+    }
 }
 
 static void bt_bg_arm_transition(uint32_t now_ms)
@@ -4472,6 +4505,11 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
     if (!g_phone_cfg.auto_sync || !g_sd_mounted || bt_hp_active() || bt_lowbatt_poll(now_ms)) {
         return;
     }
+    if (!g_bt_bg.active && recorder_is_active() && !bt_xrec_plat_entropy_ready()) {
+        /* While recording owns the ADC, an unseeded DRBG cannot collect mic entropy and
+         * would fail every +XREC:CHAL in a reconnect loop. Defer until recording ends. */
+        return;
+    }
     g_bt_bg.sync_idle.timing = 0u;
     if (!g_bt_bg.active) {
         if (!bt_phone_has_bond_files()) {
@@ -4525,7 +4563,8 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
 static void bt_bg_handle_timeout(uint32_t now_ms, int rec_active, const char *why, int *dirty)
 {
     int can_rec_probe = rec_active && recorder_is_saving() && recorder_get_channels() == 1u;
-    int can_idle_retry = !rec_active && (g_phone_cfg.sync_pending || has_untranscribed_recording()) &&
+    int can_idle_retry = !rec_active && !g_poweroff_after_sync &&
+                         (g_phone_cfg.sync_pending || has_untranscribed_recording()) &&
                          g_bt_bg.idle_retries < 2u;
     if (!can_rec_probe && !can_idle_retry) {
         g_bt_bg.suppress_until_rec = 1u;
@@ -4669,7 +4708,8 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         g_bt_bg.poke_on_disc    = 0u;
         g_bt_bg.xfer_incomplete = 0u;
         g_bt_bg.last_stop_ms    = now_ms ? now_ms : 1u;
-        int can_fault_retry = (dbg.state == BT_XREC_ST_FAULTED) && bt_xrec_plat_start_allowed() &&
+        int can_fault_retry = !g_poweroff_after_sync &&
+                              (dbg.state == BT_XREC_ST_FAULTED) && bt_xrec_plat_start_allowed() &&
                               (rec_active || g_phone_cfg.sync_pending || has_untranscribed_recording()) &&
                               g_bt_bg.fault_retries < 2u;
         if (can_fault_retry) {
@@ -5161,6 +5201,7 @@ static void apm_flush(void)
 
 static int8_t  g_apm_prev_scrub = 0;
 static uint8_t g_apm_eof_saved  = 0u;
+static uint8_t g_loc_save_fails = 0u;
 
 static void apm_commit_started(void)
 {
@@ -5272,6 +5313,7 @@ static void apm_player_tick(uint32_t now_ms)
             apmem_sched_saved(&g_apm.sched, now_ms, g_ui.play_pos_sec);
         }
     } else if (g_sd_mounted && g_loc_v2.active_lib != OPENFW_LIB_MUSIC &&
+               g_loc_save_fails < APM_MAX_FAILS &&
                (scrub_rel || eof_edge ||
                 apmem_sched_tick(&g_apm.sched, now_ms, g_ui.play_pos_sec, g_ui.play_state, g_ui.batt_mv))) {
         uint32_t pos = ended ? APMEM_POS_DONE : g_ui.play_pos_sec;
@@ -5282,9 +5324,13 @@ static void apm_player_tick(uint32_t now_ms)
             g_cfg_dirty |= CFG_DIRTY_LOC;
         }
         if (save_loc_v2_only() == 0) {
+            g_loc_save_fails = 0u;
             if (eof_edge) {
                 g_apm_eof_saved = 1u;
             }
+            apmem_sched_saved(&g_apm.sched, now_ms, g_ui.play_pos_sec);
+        } else {
+            g_loc_save_fails++;
             apmem_sched_saved(&g_apm.sched, now_ms, g_ui.play_pos_sec);
         }
     }
@@ -5303,6 +5349,7 @@ static void apm_begin_track(const char *dir, ui_file_entry_t *file,
     g_apm.done_synced = APM_FLAG_COMMIT_PENDING;
     g_apm_prev_scrub  = 0;
     g_apm_eof_saved   = 0u;
+    g_loc_save_fails  = 0u;
     copy_cstr(g_apm.dir, (int)sizeof(g_apm.dir), dir ? dir : "");
     g_apm.name[0] = '\0';
     if (dir_has_autoplay_cached(dir) &&
@@ -7039,7 +7086,9 @@ int openfw_main(void)
         if (bt_hp_active() && bt_lowbatt_service(now_ms)) {
             dirty = 1;                   /* headphones mode in the background stopped at low battery: show the toast */
         }
-        if (bt_hp_active() && !bt_hp_streaming() && g_hp_idle_since_ms != 0u &&
+        if (bt_hp_stream_ready()) {
+            g_hp_idle_since_ms = now_ms ? now_ms : 1u;
+        } else if (bt_hp_active() && g_hp_idle_since_ms != 0u &&
             (uint32_t)(now_ms - g_hp_idle_since_ms) >= 180000u) {
             bt_hp_ui_t hu;
             bt_hp_get_ui(&hu);

@@ -190,6 +190,7 @@ void bthx_rng_starve(void) { __atomic_add_fetch(&s_rng_starved, 1u, __ATOMIC_SEQ
 int bt_xrec_plat_rng_starved(void) { return __atomic_load_n(&s_rng_starved, __ATOMIC_SEQ_CST) != 0u ? 1 : 0; }
 
 static bool session_entropy_ready(void) { return !s_withhold && bt_entropy_ready(); }
+int bt_xrec_plat_entropy_ready(void) { return session_entropy_ready() ? 1 : 0; }
 
 int bt_xrec_plat_entropy(void *out, size_t n)
 {

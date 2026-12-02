@@ -489,6 +489,7 @@ static int state_open(exfat_vol_t *vol, const char *dir, int create, exfat_entry
         rc = exfat_write(&w, g_pair, 512u);
     }
     if (exfat_close_file(&w) != 0 || rc != 0) {
+        (void)exfat_abort_writer(&w);
         (void)exfat_delete_file(vol, dir, APMEM_STATE_NAME);
         return -1;
     }

@@ -1732,6 +1732,34 @@ tL2C_CCB *l2cu_allocate_ccb (tL2C_LCB *p_lcb, UINT16 cid)
     p_ccb->fcrb.retrans_q = fixed_queue_new(QUEUE_SIZE_MAX);
     p_ccb->fcrb.waiting_for_ack_q = fixed_queue_new(QUEUE_SIZE_MAX);
 #endif  ///CLASSIC_BT_INCLUDED == TRUE
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+    /* patch 0050: never return a live CCB with NULL queues on OOM */
+    if (p_ccb->xmit_hold_q == NULL
+#if (CLASSIC_BT_INCLUDED == TRUE)
+        || p_ccb->fcrb.srej_rcv_hold_q == NULL
+        || p_ccb->fcrb.retrans_q == NULL
+        || p_ccb->fcrb.waiting_for_ack_q == NULL
+#endif
+       ) {
+        L2CAP_TRACE_ERROR("l2cu_allocate_ccb: queue alloc failed");
+        fixed_queue_free(p_ccb->xmit_hold_q, osi_free_func);
+        p_ccb->xmit_hold_q = NULL;
+#if (CLASSIC_BT_INCLUDED == TRUE)
+        fixed_queue_free(p_ccb->fcrb.srej_rcv_hold_q, osi_free_func);
+        fixed_queue_free(p_ccb->fcrb.retrans_q, osi_free_func);
+        fixed_queue_free(p_ccb->fcrb.waiting_for_ack_q, osi_free_func);
+        p_ccb->fcrb.srej_rcv_hold_q = NULL;
+        p_ccb->fcrb.retrans_q = NULL;
+        p_ccb->fcrb.waiting_for_ack_q = NULL;
+#endif
+        if (p_lcb) {
+            l2cu_dequeue_ccb(p_ccb);
+            p_ccb->p_lcb = NULL;
+        }
+        p_ccb->in_use = FALSE;
+        return NULL;
+    }
+#endif
 
     p_ccb->cong_sent    = FALSE;
     p_ccb->buff_quota   = 2;                /* This gets set after config */

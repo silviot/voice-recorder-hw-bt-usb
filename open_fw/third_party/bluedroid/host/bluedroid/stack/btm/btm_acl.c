@@ -2710,7 +2710,13 @@ void btm_acl_resubmit_page (void)
     BD_ADDR bda;
     BTM_TRACE_DEBUG ("btm_acl_resubmit_page\n");
     /* If there were other page request schedule can start the next one */
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+    /* patch 0050: guard NULL page_queue before dequeue */
+    if (btm_cb.page_queue != NULL &&
+        (p_buf = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
+#else
     if ((p_buf = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
+#endif
         /* skip 3 (2 bytes opcode and 1 byte len) to get to the bd_addr
          * for both create_conn and rmt_name */
         pp = (UINT8 *)(p_buf + 1) + p_buf->offset + 3;
@@ -2741,9 +2747,18 @@ void  btm_acl_reset_paging (void)
     BT_HDR *p;
     BTM_TRACE_DEBUG ("btm_acl_reset_paging\n");
     /* If we sent reset we are definitely not paging any more */
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+    /* patch 0050: guard NULL page_queue before dequeue */
+    if (btm_cb.page_queue != NULL) {
+        while ((p = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
+            osi_free (p);
+        }
+    }
+#else
     while ((p = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
         osi_free (p);
     }
+#endif
 
     btm_cb.paging = FALSE;
 }

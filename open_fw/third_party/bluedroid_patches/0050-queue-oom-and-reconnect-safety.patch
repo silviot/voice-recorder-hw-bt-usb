@@ -1,0 +1,237 @@
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/avdt/avdt_scb.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/avdt/avdt_scb.c
+index dbebc48..b1cb206 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/avdt/avdt_scb.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/avdt/avdt_scb.c
+@@ -621,6 +621,15 @@ tAVDT_SCB *avdt_scb_alloc(tAVDT_CS *p_cs)
+ #if AVDT_MULTIPLEXING == TRUE
+             /* initialize fragments gueue */
+             p_scb->frag_q = fixed_queue_new(QUEUE_SIZE_MAX);
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++            /* patch 0050: never return a live SCB with NULL frag_q on OOM */
++            if (p_scb->frag_q == NULL) {
++                AVDT_TRACE_ERROR("avdt_scb_alloc: frag_q alloc failed");
++                memset(p_scb, 0, sizeof(tAVDT_SCB));
++                p_scb = NULL;
++                break;
++            }
++#endif
+ 
+             if (p_cs->cfg.psc_mask & AVDT_PSC_MUX) {
+                 p_scb->cs.cfg.mux_tcid_media = avdt_ad_type_to_tcid(AVDT_CHAN_MEDIA, p_scb);
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_acl.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_acl.c
+index b704907..1eb0701 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_acl.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_acl.c
+@@ -2710,7 +2710,13 @@ void btm_acl_resubmit_page (void)
+     BD_ADDR bda;
+     BTM_TRACE_DEBUG ("btm_acl_resubmit_page\n");
+     /* If there were other page request schedule can start the next one */
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++    /* patch 0050: guard NULL page_queue before dequeue */
++    if (btm_cb.page_queue != NULL &&
++        (p_buf = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
++#else
+     if ((p_buf = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
++#endif
+         /* skip 3 (2 bytes opcode and 1 byte len) to get to the bd_addr
+          * for both create_conn and rmt_name */
+         pp = (UINT8 *)(p_buf + 1) + p_buf->offset + 3;
+@@ -2741,9 +2747,18 @@ void  btm_acl_reset_paging (void)
+     BT_HDR *p;
+     BTM_TRACE_DEBUG ("btm_acl_reset_paging\n");
+     /* If we sent reset we are definitely not paging any more */
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++    /* patch 0050: guard NULL page_queue before dequeue */
++    if (btm_cb.page_queue != NULL) {
++        while ((p = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
++            osi_free (p);
++        }
++    }
++#else
+     while ((p = (BT_HDR *)fixed_queue_dequeue(btm_cb.page_queue, 0)) != NULL) {
+         osi_free (p);
+     }
++#endif
+ 
+     btm_cb.paging = FALSE;
+ }
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c
+index d621f3e..05f6731 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c
+@@ -2896,6 +2896,56 @@ void btm_sec_check_pending_reqs (void)
+         /* Now, re-submit anything in the mux queue */
+         bq = btm_cb.sec_pending_q;
+ 
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++        /* patch 0050: skip swap when empty, and never install NULL on OOM */
++        if (bq == NULL || fixed_queue_is_empty(bq)) {
++            return;
++        }
++        fixed_queue_t *new_q = fixed_queue_new(QUEUE_SIZE_MAX);
++        if (new_q != NULL) {
++            btm_cb.sec_pending_q = new_q;
++            while ((p_e = (tBTM_SEC_QUEUE_ENTRY *)fixed_queue_dequeue(bq, 0)) != NULL) {
++                /* Check that the ACL is still up before starting security procedures */
++                if (btm_bda_to_acl(p_e->bd_addr, p_e->transport) != NULL) {
++                    if (p_e->psm != 0) {
++                        BTM_TRACE_EVENT("%s PSM:0x%04x Is_Orig:%u mx_proto_id:%u mx_chan_id:%u\n",
++                                        __FUNCTION__, p_e->psm, p_e->is_orig,
++                                        p_e->mx_proto_id, p_e->mx_chan_id);
++
++                        btm_sec_mx_access_request (p_e->bd_addr, p_e->psm, p_e->is_orig,
++                                                   p_e->mx_proto_id, p_e->mx_chan_id,
++                                                   p_e->p_callback, p_e->p_ref_data);
++                    } else {
++                        BTM_SetEncryption(p_e->bd_addr, p_e->transport, p_e->p_callback,
++                                          p_e->p_ref_data);
++                    }
++                }
++
++                osi_free (p_e);
++            }
++            fixed_queue_free(bq, NULL);
++        } else {
++            size_t pending = fixed_queue_length(bq);
++            while (pending-- > 0 && (p_e = (tBTM_SEC_QUEUE_ENTRY *)fixed_queue_dequeue(bq, 0)) != NULL) {
++                if (btm_bda_to_acl(p_e->bd_addr, p_e->transport) != NULL) {
++                    if (p_e->psm != 0) {
++                        BTM_TRACE_EVENT("%s PSM:0x%04x Is_Orig:%u mx_proto_id:%u mx_chan_id:%u\n",
++                                        __FUNCTION__, p_e->psm, p_e->is_orig,
++                                        p_e->mx_proto_id, p_e->mx_chan_id);
++
++                        btm_sec_mx_access_request (p_e->bd_addr, p_e->psm, p_e->is_orig,
++                                                   p_e->mx_proto_id, p_e->mx_chan_id,
++                                                   p_e->p_callback, p_e->p_ref_data);
++                    } else {
++                        BTM_SetEncryption(p_e->bd_addr, p_e->transport, p_e->p_callback,
++                                          p_e->p_ref_data);
++                    }
++                }
++
++                osi_free (p_e);
++            }
++        }
++#else
+         btm_cb.sec_pending_q = fixed_queue_new(QUEUE_SIZE_MAX);
+ 
+ 
+@@ -2919,6 +2969,7 @@ void btm_sec_check_pending_reqs (void)
+             osi_free (p_e);
+         }
+         fixed_queue_free(bq, NULL);
++#endif
+     }
+ }
+ #endif  ///SMP_INCLUDED == TRUE
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/l2cap/l2c_utils.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/l2cap/l2c_utils.c
+index 7499c1c..0ac80f9 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/l2cap/l2c_utils.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/l2cap/l2c_utils.c
+@@ -1732,6 +1732,34 @@ tL2C_CCB *l2cu_allocate_ccb (tL2C_LCB *p_lcb, UINT16 cid)
+     p_ccb->fcrb.retrans_q = fixed_queue_new(QUEUE_SIZE_MAX);
+     p_ccb->fcrb.waiting_for_ack_q = fixed_queue_new(QUEUE_SIZE_MAX);
+ #endif  ///CLASSIC_BT_INCLUDED == TRUE
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++    /* patch 0050: never return a live CCB with NULL queues on OOM */
++    if (p_ccb->xmit_hold_q == NULL
++#if (CLASSIC_BT_INCLUDED == TRUE)
++        || p_ccb->fcrb.srej_rcv_hold_q == NULL
++        || p_ccb->fcrb.retrans_q == NULL
++        || p_ccb->fcrb.waiting_for_ack_q == NULL
++#endif
++       ) {
++        L2CAP_TRACE_ERROR("l2cu_allocate_ccb: queue alloc failed");
++        fixed_queue_free(p_ccb->xmit_hold_q, osi_free_func);
++        p_ccb->xmit_hold_q = NULL;
++#if (CLASSIC_BT_INCLUDED == TRUE)
++        fixed_queue_free(p_ccb->fcrb.srej_rcv_hold_q, osi_free_func);
++        fixed_queue_free(p_ccb->fcrb.retrans_q, osi_free_func);
++        fixed_queue_free(p_ccb->fcrb.waiting_for_ack_q, osi_free_func);
++        p_ccb->fcrb.srej_rcv_hold_q = NULL;
++        p_ccb->fcrb.retrans_q = NULL;
++        p_ccb->fcrb.waiting_for_ack_q = NULL;
++#endif
++        if (p_lcb) {
++            l2cu_dequeue_ccb(p_ccb);
++            p_ccb->p_lcb = NULL;
++        }
++        p_ccb->in_use = FALSE;
++        return NULL;
++    }
++#endif
+ 
+     p_ccb->cong_sent    = FALSE;
+     p_ccb->buff_quota   = 2;                /* This gets set after config */
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/port_utils.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/port_utils.c
+index 37b68ab..0c46ad7 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/port_utils.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/port_utils.c
+@@ -129,13 +129,23 @@ void port_set_defaults (tPORT *p_port)
+     /*  p_port->credit_rx_max  = PORT_CREDIT_RX_MAX;            Determined later */
+     /*  p_port->credit_rx_low  = PORT_CREDIT_RX_LOW;            Determined later */
+ 
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++    /* patch 0050: keep already-allocated queues when resetting a retained server port */
++    fixed_queue_t *tx_q = p_port->tx.queue;
++    fixed_queue_t *rx_q = p_port->rx.queue;
++#endif
+     memset (&p_port->local_ctrl, 0, sizeof (p_port->local_ctrl));
+     memset (&p_port->peer_ctrl, 0, sizeof (p_port->peer_ctrl));
+     memset (&p_port->rx, 0, sizeof (p_port->rx));
+     memset (&p_port->tx, 0, sizeof (p_port->tx));
+ 
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++    p_port->tx.queue = tx_q != NULL ? tx_q : fixed_queue_new(QUEUE_SIZE_MAX);
++    p_port->rx.queue = rx_q != NULL ? rx_q : fixed_queue_new(QUEUE_SIZE_MAX);
++#else
+     p_port->tx.queue = fixed_queue_new(QUEUE_SIZE_MAX);
+     p_port->rx.queue = fixed_queue_new(QUEUE_SIZE_MAX);
++#endif
+ }
+ 
+ /*******************************************************************************
+@@ -243,10 +253,20 @@ void port_release_port (tPORT *p_port)
+             rfc_check_mcb_active (p_port->rfc.p_mcb);
+         }
+         rfc_port_timer_stop (p_port);
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++        /* patch 0050: retained server ports reuse their drained queues instead of free+realloc */
++        if (!p_port->keep_port_handle) {
++            fixed_queue_free(p_port->tx.queue, NULL);
++            p_port->tx.queue = NULL;
++            fixed_queue_free(p_port->rx.queue, NULL);
++            p_port->rx.queue = NULL;
++        }
++#else
+         fixed_queue_free(p_port->tx.queue, NULL);
+         p_port->tx.queue = NULL;
+         fixed_queue_free(p_port->rx.queue, NULL);
+         p_port->rx.queue = NULL;
++#endif
+ 
+         RFCOMM_TRACE_DEBUG ("port_release_port:p_port->keep_port_handle:%d", p_port->keep_port_handle);
+         if ( p_port->keep_port_handle ) {
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/rfc_mx_fsm.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/rfc_mx_fsm.c
+index dbc4589..acda154 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/rfc_mx_fsm.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/rfcomm/rfc_mx_fsm.c
+@@ -533,9 +533,18 @@ void rfc_mx_sm_state_disc_wait_ua (tRFC_MCB *p_mcb, UINT16 event, void *p_data)
+             rfc_save_lcid_mcb (p_mcb, p_mcb->lcid);
+ 
+             /* clean up before reuse it */
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++            /* patch 0050: guard NULL cmd_q before dequeue */
++            if (p_mcb->cmd_q != NULL) {
++                while ((p_buf = (BT_HDR *)fixed_queue_dequeue(p_mcb->cmd_q, 0)) != NULL) {
++                    osi_free(p_buf);
++                }
++            }
++#else
+             while ((p_buf = (BT_HDR *)fixed_queue_dequeue(p_mcb->cmd_q, 0)) != NULL) {
+                 osi_free(p_buf);
+             }
++#endif
+ 
+             rfc_timer_start (p_mcb, RFC_MCB_INIT_INACT_TIMER);
+ 

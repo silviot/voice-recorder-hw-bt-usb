@@ -196,6 +196,7 @@ void bt_xrec_plat_free(void *p)
     free(p);
 }
 int bt_xrec_plat_start_allowed(void) { return m_start_allowed; }
+int bt_xrec_plat_entropy_ready(void) { return 1; }
 void bt_xrec_plat_identity(uint8_t bd[6])
 {
     static const uint8_t k[6] = { 0x1D, 0x01, 0x00, 0x55, 0xCA, 0x02 };

@@ -190,8 +190,8 @@ SECTIONS
 
     _sibt_fast = LOADADDR(.bt_fast);
 
-    /* Hot CPU1 LVGL draw/label/font/refresh/anim and live UI sync code placed in zero-wait SRAM
-     * (RTOS_HEAP_LO) so CPU1 never stalls on SPI NOR XIP fetches. Copied at boot by ui_fast_static_init(). */
+    /* CPU1 fault handlers and live UI sync helpers (OPENFW_UI_FASTFUNC, <1 KiB) placed in zero-wait SRAM
+     * (RTOS_HEAP_LO) and copied at boot by ui_fast_static_init(). Keep small so RTOS_HEAP_LO stays >= ~55 KiB. */
     .ui_fast : ALIGN(8) {
         _sui_fast = .;
         *(.ui_fast.text .ui_fast.text.*)
@@ -231,6 +231,7 @@ SECTIONS
     ASSERT(_srtos_heap0 >= _ebt_bss, ".rtos_heap overlaps .bt_bss")
     ASSERT(_sbt_bss >= _ebt_data && _sbt_data >= _ertos_static, "RTOS_HEAP static sections overlap")
     ASSERT(_ertos_heap0 - _srtos_heap0 >= 0x8000, "heap_5 region below 32 KiB after BT static data")
+    ASSERT((_ertos_heap_lo - _srtos_heap_lo) + (_ertos_heap0 - _srtos_heap0) >= 0x13000, "total heap_5 below 76 KiB (Bluedroid + tasks need headroom)")
 
     /DISCARD/ : {
         *(.ARM.exidx* .ARM.extab* .comment .note*)

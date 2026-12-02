@@ -17,7 +17,10 @@ CLANG    ?= clang
 HOST_CC  ?= cc
 LLD      ?= $(shell which ld.lld 2>/dev/null || find /usr/lib "$${ANDROID_HOME:-$$HOME/Android/Sdk}/ndk" -maxdepth 8 \( -type f -o -type l \) -executable -name ld.lld 2>/dev/null | head -n 1)
 WASM_LD  ?= $(shell which wasm-ld 2>/dev/null || find /usr/lib "$${ANDROID_HOME:-$$HOME/Android/Sdk}/ndk" -maxdepth 8 \( -type f -o -type l \) -executable -name wasm-ld 2>/dev/null | head -n 1)
-OBJCOPY  ?= $(shell which llvm-objcopy 2>/dev/null || find /usr/lib "$${ANDROID_HOME:-$$HOME/Android/Sdk}/ndk" -maxdepth 8 \( -type f -o -type l \) -executable -name llvm-objcopy 2>/dev/null | head -n 1)
+# Resolve once: the LVGL section-placement recipes reference OBJCOPY for every object.
+ifeq ($(origin OBJCOPY),undefined)
+OBJCOPY  := $(shell which llvm-objcopy 2>/dev/null || find /usr/lib "$${ANDROID_HOME:-$$HOME/Android/Sdk}/ndk" -maxdepth 8 \( -type f -o -type l \) -executable -name llvm-objcopy 2>/dev/null | head -n 1)
+endif
 AR       ?= $(shell which llvm-ar 2>/dev/null || which ar 2>/dev/null)
 
 LVGL_DIR := third_party/lvgl
@@ -298,71 +301,8 @@ LVGL_FAST_RODATA := \
 	lv_obj_class lv_bar_class lv_image_class lv_label_class \
 	lv_cache_class_lru_rb_count lv_cache_class_lru_rb_size
 
-LVGL_UI_FAST_SRCS := lv_obj.c lv_obj_pos.c lv_obj_scroll.c lv_obj_style.c lv_obj_tree.c lv_obj_draw.c lv_obj_event.c lv_display.c lv_event.c lv_indev.c lv_group.c lv_layout.c lv_math.c lv_draw_image.c lv_draw_mask.c lv_draw_sw_mask.c lv_draw_sw.c lv_array.c lv_string_builtin.c lv_mem.c lv_mem_core_builtin.c lv_text.c lv_refr.c lv_draw.c lv_draw_rect.c lv_draw_buf.c lv_area.c lv_anim.c lv_color.c lv_obj_style_gen.c lv_ll.c
-LVGL_UI_FAST_FNS  := \
-	dispatch evaluate \
-	lv_obj_has_flag lv_obj_has_flag_any lv_obj_get_state lv_obj_get_ext_draw_size \
-	lv_obj_refresh_ext_draw_size lv_obj_calculate_ext_draw_size lv_obj_get_layer_type \
-	lv_obj_send_event lv_obj_event_base \
-	lv_obj_init_draw_rect_dsc lv_obj_init_draw_label_dsc \
-	lv_obj_invalidate lv_obj_invalidate_area lv_obj_area_is_visible \
-	lv_obj_get_coords lv_obj_get_content_coords lv_obj_mark_layout_as_dirty \
-	lv_obj_is_layout_positioned lv_obj_update_layout layout_update_core lv_obj_get_transformed_area \
-	lv_obj_get_style_space_left lv_obj_get_style_space_right \
-	lv_obj_get_style_space_top lv_obj_get_style_space_bottom transform_point_array \
-	lv_obj_get_style_prop get_selector_style_prop get_prop_core lv_obj_set_local_style_prop \
-	lv_obj_get_local_style_prop lv_obj_style_apply_color_filter \
-	lv_obj_refresh_style lv_obj_update_layer_type refresh_children_style \
-	lv_obj_get_style_opa_recursive lv_obj_get_style_opa_layered lv_obj_get_style_bitmap_mask_src \
-	lv_obj_get_style_blend_mode trans_delete \
-	lv_obj_add_flag lv_obj_remove_flag lv_obj_allocate_spec_attr \
-	lv_obj_refr_size lv_obj_refr_pos lv_obj_move_to lv_obj_move_children_by \
-	lv_obj_transform_point_array lv_obj_get_width lv_obj_get_height \
-	lv_obj_get_self_width lv_obj_get_self_height lv_obj_set_y \
-	lv_obj_get_content_width lv_clamp_width lv_obj_get_content_height lv_clamp_height \
-	lv_obj_get_scrollbar_area lv_obj_scroll_by lv_obj_scroll_by_raw lv_obj_get_scroll_left \
-	lv_obj_get_scroll_right lv_obj_get_scroll_bottom lv_obj_readjust_scroll \
-	lv_obj_scrollbar_invalidate lv_obj_get_scroll_x lv_obj_get_scroll_y scroll_x_anim \
-	lv_obj_get_display lv_obj_get_screen lv_obj_get_parent lv_obj_get_child_count lv_obj_get_child \
-	lv_group_get_focused lv_group_focus_next focus_next_core \
-	lv_display_is_invalidation_enabled lv_display_send_event lv_display_get_next lv_display_get_default \
-	lv_display_is_double_buffered lv_display_get_horizontal_resolution lv_display_get_vertical_resolution \
-	lv_display_get_screen_active lv_display_get_screen_prev \
-	lv_display_get_layer_bottom lv_display_get_layer_top lv_display_get_layer_sys \
-	lv_display_get_dpi lv_display_flush_ready lv_display_flush_is_last wait_for_flushing \
-	lv_event_send lv_event_push lv_event_pop \
-	lv_indev_active lv_indev_get_next lv_indev_get_type lv_indev_get_group \
-	lv_indev_get_scroll_dir lv_indev_get_scroll_obj \
-	lv_layout_apply lv_trigo_sin lv_map lv_cubic_bezier \
-	lv_draw_layer lv_draw_image_dsc_init lv_image_src_get_type lv_image_buf_get_transformed_area \
-	lv_draw_mask_rect_dsc_init lv_draw_mask_rect lv_draw_sw_mask_cleanup \
-	lv_draw_sw_mask_apply lv_draw_sw_mask_free_param lv_draw_sw_mask_radius_init lv_draw_mask_radius \
-	lv_array_front lv_array_size lv_memcpy lv_memset lv_strdup \
-	lv_malloc lv_malloc_zeroed lv_realloc lv_free lv_malloc_core lv_free_core lv_realloc_core \
-	lv_text_get_size lv_text_get_next_line lv_text_get_width lv_text_encoded_letter_next_2 lv_text_utf8_next \
-	lv_refr_now lv_display_refr_timer lv_obj_redraw refr_obj lv_inv_area \
-	lv_refr_get_disp_refreshing refr_area_part lv_refr_get_top_obj refr_obj_and_children \
-	lv_draw_add_task lv_draw_finalize_task_creation lv_draw_dispatch lv_draw_dispatch_layer \
-	lv_draw_dispatch_request lv_draw_dispatch_wait_for_request lv_draw_get_next_available_task \
-	lv_draw_layer_create lv_draw_layer_alloc_buf lv_draw_layer_go_to_xy layer_reshape_draw_buf \
-	lv_draw_fill_dsc_init lv_draw_border_dsc_init lv_draw_rect \
-	lv_draw_buf_clear lv_draw_buf_goto_xy lv_draw_buf_copy \
-	lv_draw_buf_width_to_stride width_to_stride \
-	lv_draw_buf_create lv_draw_buf_create_ex lv_draw_buf_reshape lv_draw_buf_destroy \
-	buf_malloc buf_free buf_align \
-	lv_area_set lv_area_get_width lv_area_get_height \
-	lv_area_get_size lv_area_increase lv_area_move lv_area_intersect lv_area_diff \
-	lv_area_is_on lv_area_is_in lv_area_join lv_area_is_point_on lv_point_set lv_area_is_out \
-	lv_area_align lv_point_transform lv_point_array_transform \
-	anim_timer lv_anim_init lv_anim_path_linear lv_anim_start resolve_time remove_concurrent_anims \
-	lv_anim_delete lv_anim_count_running lv_anim_speed_clamped lv_anim_refr_now \
-	lv_anim_path_ease_out lv_anim_path_ease_in_out lv_anim_set_var lv_anim_set_exec_cb \
-	lv_anim_set_duration lv_anim_set_values lv_anim_set_path_cb lv_anim_set_deleted_cb \
-	lv_color_format_get_bpp lv_color_format_has_alpha lv_color_to_u16 lv_color_black \
-	lv_color_make lv_color_format_get_size lv_color_eq lv_color_hex lv_color_16_16_mix \
-	lv_obj_set_style_bg_color lv_obj_set_style_y \
-	lv_ll_ins_head lv_ll_ins_prev lv_ll_get_head lv_ll_get_prev lv_ll_ins_tail \
-	lv_ll_remove lv_ll_get_next lv_ll_get_tail lv_ll_is_empty lv_ll_clear
+# Keep RTOS_HEAP_LO free for FreeRTOS/Bluedroid heap_5 (~56 KiB): hot LVGL pixel/font/blend/fill/spectrogram
+# loops already live in .data (.fast_ramtext), and OPENFW_UI_FASTFUNC keeps CPU1 fault/live-sync helpers in .ui_fast.
 
 # Compile non-pixel-loop LVGL SRAM files at -Os (keeping pixel inner loops & string builtins at -O2)
 LVGL_OS_OBJS := $(addprefix $(BUILD_DIR)/lvgl_arm/,\
@@ -396,10 +336,6 @@ $(BUILD_DIR)/lvgl_arm/%.o: $(LVGL_DIR)/%.c include/lv_conf.h include/board_confi
 	@case " $(LVGL_DATA_FAST_SRCS) " in *" $(notdir $<) "*) \
 		test -n "$(OBJCOPY)" || (echo "Error: llvm-objcopy not found" >&2; exit 1); \
 		$(OBJCOPY) $(foreach f,$(LVGL_DATA_FAST_FNS),--rename-section .text.$(f)=.fast_ramtext.$(f)) $@ ;; \
-	esac
-	@case " $(LVGL_UI_FAST_SRCS) " in *" $(notdir $<) "*) \
-		test -n "$(OBJCOPY)" || (echo "Error: llvm-objcopy not found" >&2; exit 1); \
-		$(OBJCOPY) $(foreach f,$(LVGL_UI_FAST_FNS),--rename-section .text.$(f)=.ui_fast.text.$(f)) $@ ;; \
 	esac
 	@case " $(LVGL_FAST_RODATA_SRCS) " in *" $(notdir $<) "*) \
 		test -n "$(OBJCOPY)" || (echo "Error: llvm-objcopy not found" >&2; exit 1); \

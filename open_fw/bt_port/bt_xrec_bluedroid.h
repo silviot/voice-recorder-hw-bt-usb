@@ -272,6 +272,7 @@ void     bt_xrec_plat_bond_purge(const uint8_t bda[6]);
 void    *bt_xrec_plat_alloc(size_t n);       /* NULL on failure (fail soft) */
 void     bt_xrec_plat_free(void *p);
 int      bt_xrec_plat_start_allowed(void);   /* 0 after a BT-fault reboot (fault record 0xB1): BT stays off this boot */
+int      bt_xrec_plat_entropy_ready(void);   /* 1 once credited DRBG entropy is available for +XREC:CHAL */
 void     bt_xrec_plat_identity(uint8_t bd_addr[6]);
 int      bt_xrec_plat_entropy(void *out, size_t n);   /* 0 = OK; anything else fails closed (plan M2) */
 /* Plan M2.3 pairing gate: NULL when a new SSP pairing may be offered (entropy credited, ROM P-192 key replaced, ROM
