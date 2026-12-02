@@ -961,7 +961,7 @@ secret of ~33 predictable bits: bench-only waiver, see the review-round entry be
   `bt_rom_real.c` owns RW-BT and IRQ 26 in every BT=1 image: the `!s_owner` legacy IRQ fallback is gone (a stray entry
   while not owner is acked and counted as `irq_spurious`). BT=0 image: no Bluetooth code; `run_bt_xrec_mode` is
   compiled only with phone mode (`OPENFW_BT_PHONE`: BT=1 non-probe, and the web emulator, whose `wasm_platform.c`
-  simulates `bt_xrec_*`), the Bluetooth tile shows the toast "No Bluetooth in this image" (TODO(i18n)), and the
+  simulates `bt_xrec_*`), the Bluetooth tile shows the toast "No Bluetooth in this build" (`UI_STR_TOAST_NO_BT`), and the
   experiment API passes NULL `bt_xrec_*` (`exp/exp_bt.c` checks). HCI probe image: diagnostic only, no phone mode; the
   `HCIP RELEASE` line drops `legacy=allowed|refused` (`claimed` / `lockout` carry it; `tools/bt_probe_report.py` reads
   both formats), QEMU expectations updated. `tests/test_core.c`: the SPP-simulator test (L2CAP / SDP / RFCOMM of the

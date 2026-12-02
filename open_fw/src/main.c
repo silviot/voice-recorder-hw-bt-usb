@@ -3405,10 +3405,10 @@ static void run_bt_xrec_mode(void)
 #endif
 }
 #else
-/* BT=0 / HCI probe image: the Bluetooth tile only says so. TODO(i18n): English only. */
+/* BT=0 / HCI probe image: the Bluetooth tile only says so. */
 static void run_bt_unavailable(void)
 {
-    ui_show_toast("No Bluetooth in this image", UI_COL_AMBER, millis(), 2000u);
+    ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_TOAST_NO_BT), UI_COL_AMBER, millis(), 2000u);
 }
 #endif
 

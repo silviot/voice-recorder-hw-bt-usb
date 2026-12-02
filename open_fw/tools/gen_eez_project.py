@@ -273,10 +273,10 @@ def make_page(name: str, bg: str, components: list[dict]) -> dict:
 def build_pages() -> list[dict]:
     pages: list[dict] = []
 
-    # 1. Home (all-visible 4..6 tiles: Last, Files, [Books, Music,] Setup, Sync)
+    # 1. Home (all-visible 4..6 tiles: Resume, Recordings, [Books, Music,] Settings, Bluetooth)
     home_tiles = []
     icons = ["\u25b6", "\uE000", "\uE001", "\uE002", "\uE003", "\uE004"]
-    labels = ["Last", "Files", "Books", "Music", "Setup", "Sync"]
+    labels = ["Resume", "Recordings", "Books", "Music", "Settings", "Bluetooth"]
     for i in range(6):
         tx = i * 26
         home_tiles.append(w_panel(
@@ -291,12 +291,12 @@ def build_pages() -> list[dict]:
         ))
     home_details = []
     for i, (title, detail) in enumerate([
-        ("Last", "Play from start"),
-        ("Files", "4 recordings \u00b7 18h 20m left"),
+        ("Resume", "Play from start"),
+        ("Recordings", "4 recordings \u00b7 18h 20m left"),
         ("Books", "1 audiobook"),
         ("Music", "1 track \u00b7 1 album"),
-        ("Setup", "2ch \u00b7 Clarity \u00b7 Off"),
-        ("Sync", "Device name HW_76"),
+        ("Settings", "2ch \u00b7 Clarity \u00b7 Off"),
+        ("Bluetooth", "Device name HW_76"),
     ]):
         ident0 = f"home_detail_{i}_0"
         ident1 = f"home_detail_{i}_1"

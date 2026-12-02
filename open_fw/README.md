@@ -96,7 +96,7 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 
 ```text
 /
-├── record/                     # On-device voice recordings saved by recorder.c (browsed in Home -> Files)
+├── record/                     # On-device voice recordings saved by recorder.c (browsed in Home -> Recordings)
 │   ├── REC_0001.wav            # 16 kHz mono/stereo PCM WAV (newest-first in Files root)
 │   ├── REC_0001.cwx            # Optional synced word-timed transcript sidecar (CWX1)
 │   └── <subfolder>/            # Optional nested folders containing .wavs (surfaced in Files root)
@@ -106,7 +106,7 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 │       ├── .autoplay.state     # Firmware-written 16 KiB memory (per-file positions + last focus); safe to delete
 │       ├── 01_Cap1.wav         # Chapters listed ascending (A–Z) inside the folder
 │       └── 01_Cap1.cwx         # Optional synced UTF-8 transcript sidecar per chapter
-├── cassini/                    # Firmware state & metadata (subfolders/WAVs surfaced in Home -> Files)
+├── cassini/                    # Firmware state & metadata (subfolders/WAVs surfaced in Home -> Recordings)
 │   ├── settings.bin            # Persisted UI/audio settings + last played file & resume offset
 │   └── <subfolder>/            # Optional nested audio folders (surfaced in Files root)
 ├── cassini.key                 # +XREC v5 paired host key ("CSK5" + 32 B)
@@ -123,8 +123,8 @@ A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ig
 (docs/BLUETOOTH_BLUEDROID_PLAN.md D8), so phones and headsets pair again once.
 
 ### File Browser Rules (`src/main.c`, `src/ui/ui_screens.c`, `include/openfw_browse_filter.h`)
-- **Dedicated Home libraries (`Files` & `Books`):** Disk root `/` is ignored. The **Files** Home tile shows non-empty subfolders and loose `.wav` files under `/record/` and `/cassini/` (subfolders A–Z first, then loose `.wav` files newest-first, up to `96` entries per view). The **Books** Home tile appears automatically on Home when `/audiobooks/` has at least one listable `.wav` (directly or in a non-empty subfolder) and stays hidden when `/audiobooks/` is missing or empty; **Last** resumes whichever recording or audiobook track was played most recently.
-- **Transitive empty- & system-folder filtering:** Any directory tree with zero listable `.wav` files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Files** and **Books**.
+- **Dedicated Home libraries (`Recordings` & `Books`):** Disk root `/` is ignored. The **Recordings** Home tile opens the list titled **Files**, which shows non-empty subfolders and loose `.wav` files under `/record/` and `/cassini/` (subfolders A–Z first, then loose `.wav` files newest-first, up to `96` entries per view). The **Books** Home tile appears automatically on Home when `/audiobooks/` has at least one listable `.wav` (directly or in a non-empty subfolder) and stays hidden when `/audiobooks/` is missing or empty; the **Resume** tile plays whichever recording or audiobook track was played most recently.
+- **Transitive empty- & system-folder filtering:** Any directory tree with zero listable `.wav` files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.
 - **Inside a folder (`OK` to enter, `BACK` to step up):** Shows any non-empty nested subfolders first, followed by `.wav` files sorted **ascending (A–Z)** so audiobook chapters play in order; pressing `BACK` steps cleanly up nested folders to the enclosing library root (`Files` or `Books`) before returning Home. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).
 - **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as `<stem>.wav` is automatically matched and displayed as live karaoke captions during playback.

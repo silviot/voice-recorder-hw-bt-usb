@@ -12,7 +12,7 @@ selected ``cassini.words.v1`` transcript without reordering speaker turns, and w
 
 When exporting directly to a mounted OpenFW SD card (``--to-device`` or
 ``--mount <sd_root>``), files are placed in ``<sd_root>/record-ns/`` so they
-appear in Home -> Files sorted by timestamp without being re-uploaded over
+appear in Home -> Recordings sorted by timestamp without being re-uploaded over
 Bluetooth ``+XREC`` phone sync (``/record/`` is for device recordings and
 ``/cassini/`` is strictly internal device state).
 """

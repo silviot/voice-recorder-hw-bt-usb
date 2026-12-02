@@ -694,7 +694,7 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
   `keys_state(NULL) != keys.held`) would end it on the next loop pass, so a `scrub_src` field selects the end test:
   physical keys as today, or the virtual held bit plus its 2 s watchdog for AVRCP.
 - **Outside the player** (home, browser): PLAY runs the home screen's Resume action (`play_named_file` on the last
-  file, as ENTER does with `home_focus` 0), whatever the current focus (the default focus is Files); with no last
+  file, as ENTER does with `home_focus` 0), whatever the current focus (the default focus is Recordings); with no last
   file it shows the "nothing played" toast. Other keys are ignored and counted. This avoids surprise playback from a
   stray FORWARD.
 - **No TG notifications in v1 (rev 3, R-2).** rev 2 registered `PLAY_STATUS_CHANGE`/`TRACK_CHANGE` and answered them

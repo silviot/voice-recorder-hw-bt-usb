@@ -1358,7 +1358,7 @@ def t1_f14_05(w: Path) -> Tuple[bool, str]:
     t0 = nosd["tiles"][0]
     ok = (
         nosd["vis_n"] == 4
-        and t0["d0"] == "Last"
+        and t0["d0"] == "Resume"
         and "Storage error" in t0["d1"]
         and t0["d1_col"] == ec.UI_COL_RED
         and "Kind of Blue" in m3.get("home_music", "")

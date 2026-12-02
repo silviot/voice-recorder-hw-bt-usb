@@ -41,13 +41,12 @@ typedef enum {
     UI_STR_LEFT_FMT,           /* "%s left" */
     UI_STR_SPACE_LEFT_FMT,     /* "%s of space left" */
 
-    /* Home tiles & details */
-    UI_STR_TILE_LAST,
-    UI_STR_TILE_FILES,
+    /* Home tiles & details. The Settings tile shows UI_STR_SETTINGS, the title of the screen it opens. */
+    UI_STR_TILE_LAST,          /* "Resume": plays the last played item */
+    UI_STR_TILE_FILES,         /* "Recordings" */
     UI_STR_TILE_BOOKS,
     UI_STR_TILE_MUSIC,         /* reserved for future Music tile */
-    UI_STR_TILE_SETUP,
-    UI_STR_TILE_SYNC,
+    UI_STR_TILE_SYNC,          /* "Bluetooth": phone sync and headphones */
     UI_STR_STORAGE_ERROR,
     UI_STR_CONNECT_USB_CHECK,
     UI_STR_NOTHING_PLAYED,
@@ -177,19 +176,21 @@ typedef enum {
     UI_STR_TOAST_HP_PAUSED,
     UI_STR_TOAST_END_LIST,
     UI_STR_TOAST_START_LIST,
+    UI_STR_TOAST_NO_BT,        /* BT=0 / HCI probe image: the Bluetooth tile only says so */
 
-    /* Headset button probe (diagnostic) — TODO(i18n): English only, other
-     * languages fall back to English via ui_tr_lang(). */
-    UI_STR_SET_HSPROBE,        /* "Headset test" */
+    /* Headset button probe (diagnostic) */
+    UI_STR_SET_HSPROBE,        /* "Headset test": Settings row and the probe screen's title */
     UI_STR_DESC_HSPROBE,
     UI_STR_HSP_HINT,           /* "Plug headset, press button" */
     UI_STR_HSP_PRESS_FMT,      /* "PRESS button now %u/5" */
     UI_STR_HSP_WAIT_FMT,       /* "%u s left" */
-    UI_STR_HSP_PLUG_FMT,       /* "Plug %s · phase %u/3" */
+    UI_STR_HSP_PLUG_FMT,       /* "Plug %s · phase %u/3": %s is UI_STR_HSP_PLUG_YES, UI_STR_HSP_PLUG_NO or "?" */
     UI_STR_HSP_FOOTER,
     UI_STR_HSP_SAVED,          /* "Saved HSPROBE.LOG" */
     UI_STR_HSP_NO_SD,
     UI_STR_HSP_BUSY,
+    UI_STR_HSP_PLUG_YES,       /* "YES": headset plug detected */
+    UI_STR_HSP_PLUG_NO,        /* "no" */
 
     /* M3: Home Books/Music/Sync, Grouped Library & Compact Footers */
     UI_STR_BOOKS_AUTHORS_FMT,  /* "%u books · %u authors" */

@@ -891,7 +891,7 @@ static ui_str_id_t home_tile_label_id(ui_home_tile_id_t id)
     case UI_HOME_TILE_FILES: return UI_STR_TILE_FILES;
     case UI_HOME_TILE_BOOKS: return UI_STR_TILE_BOOKS;
     case UI_HOME_TILE_MUSIC: return UI_STR_TILE_MUSIC;
-    case UI_HOME_TILE_SETUP: return UI_STR_TILE_SETUP;
+    case UI_HOME_TILE_SETUP: return UI_STR_SETTINGS;      /* the title of the screen the tile opens */
     case UI_HOME_TILE_SYNC:  default: return UI_STR_TILE_SYNC;
     }
 }
@@ -2391,7 +2391,7 @@ static void format_setting_val(const ui_model_t *m, int idx, char *val, int vcap
                                              : m->bt_auto_off == 3u ? "15m" : "5m");
         break;
 #endif
-    case UI_SET_HSPROBE: lv_snprintf(val, (size_t)vcap, "%s", "OK"); *adj = 0; break; /* TODO(i18n) */
+    case UI_SET_HSPROBE: lv_snprintf(val, (size_t)vcap, "%s", "OK"); *adj = 0; break; /* the key's name */
     default: lv_snprintf(val, (size_t)vcap, "%s", BOARD_FW_VERSION_STR); *adj = 0; break;
     }
 }
@@ -2621,8 +2621,8 @@ static void bind_hsprobe(const ui_model_t *m)
         lv_label_set_long_mode(objects.about_storage, LV_LABEL_LONG_DOT);
     }
     set_changed_text(objects.about_storage, ui_tr_lang(lang, UI_STR_HSP_HINT));
-    /* TODO(i18n): plug state words */
-    const char *plug = (m->hsp_plug > 0) ? "YES" : (m->hsp_plug == 0 ? "no" : "?");
+    const char *plug = (m->hsp_plug > 0) ? ui_tr_lang(lang, UI_STR_HSP_PLUG_YES)
+                     : (m->hsp_plug == 0) ? ui_tr_lang(lang, UI_STR_HSP_PLUG_NO) : "?";
     lv_snprintf(t2, sizeof(t2), ui_tr_lang(lang, UI_STR_HSP_PLUG_FMT), plug, (unsigned)m->hsp_phase);
     set_changed_text(objects.about_batt_lbl, t2);
     set_changed_text(objects.about_footer, ui_tr_lang(lang, UI_STR_HSP_FOOTER));

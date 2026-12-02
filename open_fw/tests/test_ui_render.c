@@ -504,7 +504,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x84") == 0);
     assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
     assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Bluetooth") == 0);
     assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "2 unsynced \xC2\xB7 HW_76") == 0);
 
     b.bt_bg_state = UI_BT_BG_CONN;
@@ -528,7 +528,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(!lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
     assert(lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
     assert(lv_bar_get_value(objects.home_sync_bar) == 42);
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Bluetooth") == 0);
     assert(strncmp(lv_label_get_text(objects.home_detail_3_1), "\xE2\x96\xBC REC_0056", 12) == 0);
     assert(strstr(lv_label_get_text(objects.home_detail_3_1), "420 / 1000 KB") != NULL);
 
@@ -567,7 +567,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x84") == 0);
     assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
     assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Bluetooth") == 0);
     assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Transcribing\xE2\x80\xA6 \xC2\xB7 In queue: 2") == 0);
     b.bt_state = 1u;
     b.bt_window_s = 0u;
@@ -588,7 +588,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(strcmp(lv_label_get_text(objects.home_tile_ic_3), "\xEE\x80\x83") == 0);
     assert(strcmp(lv_label_get_text(objects.home_tile_ic_4), "\xEE\x80\x84") == 0);
     assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
-    assert(strcmp(lv_label_get_text(objects.home_detail_4_0), "Sync") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_4_0), "Bluetooth") == 0);
     assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "Transcribing\xE2\x80\xA6 \xC2\xB7 In queue: 2") == 0);
 }
 #endif
@@ -681,7 +681,7 @@ static void check_m3_ui(const ui_model_t *base)
         for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
         assert(lv_obj_has_flag(objects.home_tile_4, LV_OBJ_FLAG_HIDDEN));
         assert(lv_obj_has_flag(objects.home_tile_5, LV_OBJ_FLAG_HIDDEN));
-        assert(strcmp(lv_label_get_text(objects.home_detail_1_0), "Files") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_1_0), "Recordings") == 0);
         assert(strcmp(lv_label_get_text(objects.home_detail_1_1), "Storage error \xC2\xB7 connect USB") == 0);
         int red_px = 0;
         for (int y = 66; y < 80; y++)
@@ -2166,7 +2166,7 @@ int main(int argc, char **argv)
             }
             static const ui_str_id_t home_titles[6] = {
                 UI_STR_TILE_LAST, UI_STR_TILE_FILES, UI_STR_TILE_BOOKS,
-                UI_STR_TILE_MUSIC, UI_STR_TILE_SETUP, UI_STR_TILE_SYNC
+                UI_STR_TILE_MUSIC, UI_STR_SETTINGS, UI_STR_TILE_SYNC
             };
             for (int ti = 0; ti < 6; ti++) {
                 const char *tl = ui_tr_lang(lang, home_titles[ti]);
