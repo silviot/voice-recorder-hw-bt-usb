@@ -18,6 +18,16 @@ POSIX     := $(FR)/portable/ThirdParty/GCC/Posix
 HT        := $(ROOT)/tests/bt_host
 OUT       := $(BUILD_DIR)/$(SAN)
 
+# One build directory serves one checkout: the objects and their .d files carry $(ROOT)'s absolute paths. When
+# another worktree built here last (or one that is gone since: "No rule to make target /tmp/<old>/..."), start
+# over instead of failing on its dependency paths or linking its objects.
+ifneq ($(filter asan tsan,$(SAN)),)
+ifneq ($(shell cat $(OUT)/.root 2>/dev/null),$(ROOT))
+$(info bt_host: $(OUT) was built from another checkout; starting it over for $(ROOT))
+$(shell rm -rf "$(OUT)" && mkdir -p "$(OUT)" && echo "$(ROOT)" > "$(OUT)/.root")
+endif
+endif
+
 # -fno-sanitize=function: Bluedroid passes osi_free_func(void *) as typed free callbacks (fixed_queue_free,
 # hci_cmd_free_cb, list free_cb ...) throughout; calls through such a cast are well-defined on every ABI we target.
 SAN_asan  := -fsanitize=address,undefined -fno-sanitize=function -fno-sanitize-recover=undefined \
