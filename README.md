@@ -17,7 +17,7 @@ The firmware and host tooling are **working and verified on physical `HW_76` sil
 | Subsystem | Status | Notes |
 | :--- | :---: | :--- |
 | **Dual-Mic Audio Recording & DSP** | Working | Instant `PB6` slide-switch capture to exFAT WAV, `AMIC1 + AMIC2` stereo/mono, automatic analog clip-protection PGA gain (`Auto-PGA`, starting at `20`), clean-room `Voice Clarity` / `ASR Raw` / `Bypass` DSP, optional VOR (200 ms pre-roll + 500 ms hangover), live 128-pt FFT Mel spectrogram + markers |
-| **Audio Playback & Transcripts** | Working | On-device WAV (PCM & IMA-ADPCM) playback with 32-step log-dB volume, automatic speaker (`PB30` PA) / 3.5 mm headphone (`PB11`) / Bluetooth A2DP switching, speed dial (`−32×…32×`), universal auto-resume (`apmem` + `settings.bin`), and synced `.cwx` word-level captions |
+| **Audio Playback & Transcripts** | Working | On-device WAV (PCM & IMA-ADPCM) playback with 10-step (`0–100%`) volume on a log-dB curve, automatic speaker (`PB30` PA) / 3.5 mm headphone (`PB11`) / Bluetooth A2DP switching, 10 s jumps and a speed dial (`−64×…64×`), universal auto-resume (`apmem` + `settings.bin`), and synced `.cwx` word-level captions |
 | **Dual-Core LVGL v9.2.2 UI** | Working | Dedicated **CPU1 (96 MHz)** UI worker with IPC Mailbox `WFE` sleep, 4-bit anti-aliased Noto Sans fonts, EEZ Studio screens, hardware-scroll screen push transitions, and `289 ms` cold boot |
 | **Crash-Safe exFAT Storage** | Working | 1-bit SDIO (`CMD18`/`CMD25` bursts + fallback), periodic WAV checkpointing, atomic staged file replace, 2 GiB WAV auto-split, `fsck.exfat`-clean |
 | **USB-C Drive Mode & Telemetry** | Working | Clean-room Mentor MUSB USB Mass Storage (`1209:0001`, `~810 KB/s` via EP2 `2 KiB` FIFO, no Linux disconnect loop) + vendor SCSI `0xE0` live log, RTC sync & SRAM experiment runner |
@@ -50,8 +50,8 @@ Every screen below is rendered directly by the real compiled `open_fw` C firmwar
 | **Record Slide Switch** | `PB6` (active-low) | **Slide UP:** instant stereo/mono WAV recording from any screen. **Slide DOWN:** stop, finalize WAV, and show Saved screen. |
 | **OK / Play** | `PD0` KADC ladder | Open/confirm, play/pause, drop a cyan spectrogram marker while recording, or hold in Files to delete. |
 | **Back** | `PD0` KADC ladder | Navigate back, exit sync, or hold in USB mode to safely eject. |
-| **Prev / Next** | `PD0` KADC ladder | Navigate tiles/lists; during playback: each press (repeating every 0.6 s while held) steps the speed dial `−32× … −1×, 1× … 32×` (OK returns to `1×`); with the *Skip: Track* setting a press changes file instead. |
-| **VOL+ / VOL−** | `PD0` KADC ladder | Adjust speaker/headphone volume (`32`-step log dB) or Settings values. |
+| **Prev / Next** | `PD0` KADC ladder | Navigate tiles/lists; during playback: a tap jumps 10 s back / forward, a hold (350 ms) enters the speed dial `−64× … −1×, 1× … 64×`, where each press steps the speed (OK returns to `1×`); in Music and with the *Skip: Track* setting a tap changes file and a hold scrubs instead. |
+| **VOL+ / VOL−** | `PD0` KADC ladder | Adjust speaker/headphone volume in 10 steps (`0–100%`, shown for 1.5 s) or Settings values. |
 | **Power (ON/OFF)** | `PMU reg 0x31` | Short press: wake/blank display; hold `2 s`: clean power-off (or charging standby on USB). Hold `8 s`: hardware PMU rescue reset. |
 
 For the complete transcribed factory manual and hardware variants, see **[docs/DEVICE_MANUAL.md](docs/DEVICE_MANUAL.md)**.

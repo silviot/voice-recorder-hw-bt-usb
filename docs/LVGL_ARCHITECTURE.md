@@ -87,7 +87,7 @@ The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw
 
 ## 5. UI Gallery & Text-Fit Audit
 
-`open_fw/tests/ui_gallery.c` renders about 250 UI states per language with the real UI code (the same LCD mock as `test_ui_render`, `open_fw/tests/ui_lcd_mock.h`). It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, and every toast.
+`open_fw/tests/ui_gallery.c` renders about 280 UI states per language with the real UI code (the same LCD mock as `test_ui_render`, `open_fw/tests/ui_lcd_mock.h`). It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, every toast, and the player's overlays (volume in percent on each output, the `−10s` / `+10s` jump pill, every dial speed up to `64×`).
 
 ```
 make -C open_fw ui-gallery                        # English screenshots

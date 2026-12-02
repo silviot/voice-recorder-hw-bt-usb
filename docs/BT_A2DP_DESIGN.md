@@ -684,7 +684,7 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
 |---|---|
 | PLAY, PAUSE (press edge) | `PLAYER_ACT_PLAY_PAUSE` only if it changes the state (PLAY while paused or at EOF, PAUSE while playing); otherwise ignored. The player has only the toggle (`include/openfw_player.h`). |
 | STOP | as PAUSE |
-| FORWARD / BACKWARD (**press edge only**) | next / previous file, or ±seek per `skip_mode`. Repeated presses from a held key are ignored until a release. |
+| FORWARD / BACKWARD (**press edge only**) | next / previous file, or per `skip_mode` what a tap on RIGHT / LEFT does: a 10 s jump at 1x, one step in the speed dial. Repeated presses from a held key are ignored until a release. |
 | FAST_FORWARD / REWIND press … release | scrub start / end via a virtual "held" bit. A held key arrives as repeated presses: each one re-arms the 2 s scrub watchdog. |
 | VOL_UP / VOL_DOWN | `bt_vol` ± 4 (only when absolute volume is off) |
 
