@@ -251,6 +251,25 @@ Settings > Headset button test) merged on top of the BT branch. The BT=0 image s
     `TODO(i18n)`) while the speaker plays. `test_player_bt` checks both (the Both toast fails without the change; the
     list-screen timing is main.c and not host-tested).
 
+## Path audit (2026-12-02, on `ec01eb3`)
+
+Every row has a check in scenario S (`make test-bt-host`) that failed before the fix. None of it ran on silicon yet.
+
+| Finding | Fix | Test |
+|---|---|---|
+| A headset that no longer accepts our key (reset, un-paired on its side) was paged for ever (0/3/10/30/60 s) and the screen and the play toast said "Connection failed": since patch 0042 Bluedroid keeps our key after a failed authentication, so the "no stored key" test that raises `BT_HP_MSG_PAIR_AGAIN` never fired | two reconnects in a row whose authentication fails with the key stored (`s_rc_auth_fails`, kept across the session a play press starts) stop the reconnects with `PAIR_AGAIN` (`reconnect stopped: pair again why=the headset refused the stored key`); the key stays, so a play press or the status row still tries it; the A2DP close that follows no longer replaces the message with "Connection failed" | S9 (before: last message 7, `reconnecting` 1) |
+| A second credit stall whose `0406` does not complete, inside `BT_HP_AUTO_RESTART_MIN_MS` (5 min) of the first one's restart, ended headphones mode (FAULTED, off): nothing reconnected when the headset came back in range | no second restart, but the session stays up and waits up to `BT_HP_STALL_DEAD_MS` (45 s from the stall) for the ROM's own Disconnection Complete (supervision timeout), then reconnects as after any link loss; only after that bound does it end as before | S8c (before: state FAULTED at 8 s) |
+| The player asked for audio while our own SUSPEND was in flight (play pressed as the 20 s idle suspend goes out, a new file, the speed dial turning audible): the stream still counted as STARTED, so nothing was started, and once suspended the full ring made `aout_write()` take no frames and ask no more. The player "played" into a suspended stream (frozen position, silence) until pause + play | the demand is remembered (`start_after_susp`) and STARTs the stream when our SUSPEND completes, if the player still waits (unmuted, audio in the ring); not after the headset's own SUSPEND | S5e (before: suspends +1, STARTs +0, 0 packets) |
+| A `bt_hp_bonds.bin` that every start rejects (corrupted on the card, another store version) was never loaded and, because of the write hold, never replaced: each new pairing was lost at the session's stop and the next start said "Pair headset again", with no way out on the device | a pairing the user makes on purpose (picked headset, open window) lifts the hold (`bt_store_hold_release`) and writes the store; the empty store of a start still never replaces the file (S12a/b) | S12d, `test_bt_store` |
+| S5d failed on every run at `ec01eb3` ("cycle 2 no START_FAILED"): the test cleared the event after a `WAIT(0, cooldown + 300)`, which lasts longer than its count; cycle 2 (started by the session itself at the cooldown) had already reported | test only: the event is taken from the end of cycle 1, the wait runs on the session's clock (`WAIT_CLOCK`) | S5d |
+
+Reported, not changed (product decisions): output mode `Speaker` (the default) never uses a connected headset and
+nothing sets the mode when a headset is paired; mode `Headphones` never falls back to the speaker (no headset, low
+battery, BT fault: a toast, no audio); mode `Both` pauses on a link loss and refuses play until the file is opened
+again; an idle connected headset keeps the queued phone sync waiting (since `810dcbf`); headphones mode is never
+connectable, so a headset switched on later is only found by our next page (backoff up to 60 s, or the next play
+press).
+
 ## Not tested / open
 
 - On silicon so far only with a laptop as the sink (above). Real headphones: role switch / packet types / slots,
