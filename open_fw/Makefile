@@ -507,6 +507,11 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render_bt
 	$(BUILD_DIR)/test_ui_render_bt $(BUILD_DIR)/ui_all_screens_bt.ppm
+	@# Text-fit gate: every visible label of ~250 UI states in all 18 languages (tests/ui_gallery.c; `make ui-gallery`
+	@# renders the same states as contact sheets). Any clipped, shortened, overlapping or glyph-less text fails here.
+	$(MAKE) --no-print-directory $(BUILD_DIR)/ui_gallery_bin
+	@mkdir -p $(UI_GALLERY_DIR)
+	$(BUILD_DIR)/ui_gallery_bin $(UI_GALLERY_DIR) --langs none --check
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio_dsp.c src/audio_dsp.c -lm -o $(BUILD_DIR)/test_audio_dsp
 	$(BUILD_DIR)/test_audio_dsp
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c src/player.c src/ui/ui_i18n.c src/wav.c src/cwx.c -o $(BUILD_DIR)/test_player
@@ -552,6 +557,7 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 
 # UI gallery (tests/ui_gallery.c): every UI state rendered by the real UI code, as PNG contact sheets, plus the
 # text-fit audit of all 18 languages in $(UI_GALLERY_DIR)/audit.tsv. Screenshots: UI_GALLERY_LANGS=EN,IT,... or all.
+# test-host runs the audit alone, as a gate (--check: any finding fails).
 UI_GALLERY_DIR   ?= $(BUILD_DIR)/ui_gallery
 UI_GALLERY_LANGS ?= EN
 UI_GALLERY_SRCS  := tests/ui_gallery.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \

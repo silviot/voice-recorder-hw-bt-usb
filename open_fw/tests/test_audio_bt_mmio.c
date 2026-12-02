@@ -1900,6 +1900,7 @@ static void test_bt_rf(void)
 static int s_scratch_player_renders = 0;
 static int s_scratch_back_sent = 0;
 int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *m, uint32_t now) { (void)screen; (void)m; (void)now; return 1; }
+int ui_screen_is_off(void) { return 0; }
 void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
 {
     (void)screen; (void)m;

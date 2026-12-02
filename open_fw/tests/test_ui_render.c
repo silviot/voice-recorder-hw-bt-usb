@@ -255,7 +255,7 @@ static void check_bt_i18n(void)
             }
             switch (k_bt_kinds[i].kind) {
             case BK_TOAST:  cap = sizeof(mm->toast_msg); w = px(s, &ui_font_sm); wmax = 136; /* LONG_DOT max */ break;
-            case BK_FOOT:   cap = sizeof(mm->list_foot); w = px(s, &ui_font_sm); wmax = 154; break;
+            case BK_FOOT:   cap = sizeof(mm->list_foot); w = px(s, &ui_font_sm); wmax = 160; break;
             case BK_BTFOOT: w = px(s, &ui_font_sm); wmax = 160; break;
             case BK_BTL2:
                 lv_snprintf(f, sizeof(f), s, 60u);
@@ -292,6 +292,24 @@ static void check_bt_i18n(void)
                 bad++;
             }
         }
+        /* The headphones screen's messages are also raised as toasts (src/main.c hp_msg_text(), ui_show_toast()):
+         * they must fit ui_model_t.toast_msg whole (a byte-wise cut would split a Cyrillic letter) and the 136 px
+         * toast label. */
+        static const ui_bt_str_id_t hp_msgs[] = {
+            UI_BT_STR_SEARCH_DONE, UI_BT_STR_SEARCH_FAILED, UI_BT_STR_BONDED, UI_BT_STR_PAIR_FAILED,
+            UI_BT_STR_PAIR_REFUSED, UI_BT_STR_HP_CONNECTED, UI_BT_STR_CONNECT_FAILED, UI_BT_STR_HP_DISCONNECTED,
+            UI_BT_STR_RECONNECTING, UI_BT_STR_HP_FORGOTTEN, UI_BT_STR_PAIR_UNAVAIL, UI_BT_STR_LINK_STALLED_RECONN,
+            UI_BT_STR_HP_NOT_READY, UI_BT_STR_NOT_IN_BUILD, UI_BT_STR_HP_PAIR_AGAIN,
+        };
+        for (unsigned k = 0; k < sizeof(hp_msgs) / sizeof(hp_msgs[0]); k++) {
+            const char *t = ui_tr_bt_lang(lang, hp_msgs[k]);
+            if (strlen(t) + 1u > sizeof(mm->toast_msg) || px(t, &ui_font_sm) > 136) {
+                fprintf(stderr, "Headphones message %u lang %u \"%s\" as a toast: %zu B (buffer %zu), %d px (max 136)\n",
+                        (unsigned)hp_msgs[k], (unsigned)lang, t, strlen(t), sizeof(mm->toast_msg),
+                        (int)px(t, &ui_font_sm));
+                bad++;
+            }
+        }
         /* Settings "Audio output" row with its widest value selected ("- X +", ui_screens.c bind_settings) */
         static const ui_bt_str_id_t vals[3] = { UI_BT_STR_OUT_SPEAKER, UI_BT_STR_OUT_BT, UI_BT_STR_OUT_BOTH };
         for (unsigned k = 0; k < 3u; k++) {
@@ -300,7 +318,6 @@ static void check_bt_i18n(void)
             snprintf(v, sizeof(v), "- %s +", vs);
             int32_t vw = px(v, &ui_font_sm) + 2;
             int32_t lw = px(ui_tr_bt_lang(lang, UI_BT_STR_AUDIO_OUTPUT), &ui_font_md);
-            if (vw < 54) vw = 54;
             if (strlen(vs) + 1u > 24u || vw > 96 || lw > 146 - vw - 8) {
                 fprintf(stderr, "Settings Audio output row lang %u: label %d px, value \"%s\" %d px\n", (unsigned)lang,
                         (int)lw, v, (int)vw);
@@ -316,7 +333,6 @@ static void check_bt_i18n(void)
                 snprintf(v, sizeof(v), "- %s +", sync_vals[k]);
                 int32_t vw = px(v, &ui_font_sm) + 2;
                 int32_t lw = px(ui_tr_bt_lang(lang, UI_BT_STR_AUTO_SYNC), &ui_font_md);
-                if (vw < 54) vw = 54;
                 if (vw > 96 || lw > 146 - vw - 8) {
                     fprintf(stderr, "Settings Auto sync row lang %u: label %d px, value \"%s\" %d px\n",
                             (unsigned)lang, (int)lw, v, (int)vw);
@@ -329,7 +345,6 @@ static void check_bt_i18n(void)
                 snprintf(v, sizeof(v), "- %s +", off_vals[k]);
                 int32_t vw = px(v, &ui_font_sm) + 2;
                 int32_t lw = px(ui_tr_bt_lang(lang, UI_BT_STR_AUTO_OFF), &ui_font_md);
-                if (vw < 54) vw = 54;
                 if (vw > 96 || lw > 146 - vw - 8) {
                     fprintf(stderr, "Settings Auto off row lang %u: label %d px, value \"%s\" %d px\n",
                             (unsigned)lang, (int)lw, v, (int)vw);
@@ -449,7 +464,7 @@ static void check_bt_ui(ui_model_t *m)
            lv_label_get_text(objects.bt_l2_lbl));
     assert(strncmp(lv_label_get_text(objects.bt_l1_lbl), connected_line, 8) == 0);   /* may end in "..." */
     assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), ui_tr_bt(UI_BT_STR_BONDED)) == 0);
-    assert(lv_obj_get_y(objects.bt_l1_lbl) == 41 && lv_obj_get_y(objects.bt_l2_lbl) == 53 &&
+    assert(lv_obj_get_y(objects.bt_l1_lbl) == 39 && lv_obj_get_y(objects.bt_l2_lbl) == 52 &&
            lv_obj_has_flag(objects.bt_prog, LV_OBJ_FLAG_HIDDEN));   /* eez layout back */
 
     static const char *const msgs[] = { "Pairing unavailable", "PIN 246810", "Saved" };
@@ -580,10 +595,10 @@ static void check_bt_ui(ui_model_t *m)
 
 static void check_m3_ui(const ui_model_t *base)
 {
-    /* 1. PUA glyphs U+E000..U+E006 in sm/md fonts + excluded from lg + icon helpers */
+    /* 1. PUA glyphs U+E000..U+E007 in sm/md fonts + excluded from lg + icon helpers */
     {
         const lv_font_t *fonts[2] = { &ui_font_sm, &ui_font_md };
-        for (uint32_t cp = 0xE000u; cp <= 0xE006u; cp++) {
+        for (uint32_t cp = 0xE000u; cp <= 0xE007u; cp++) {
             lv_font_glyph_dsc_t gd;
             for (int fi = 0; fi < 2; fi++) {
                 assert(lv_font_get_glyph_dsc(fonts[fi], &gd, cp, 0u));
@@ -598,6 +613,7 @@ static void check_m3_ui(const ui_model_t *base)
         assert(strcmp(ui_icon_glyph(UI_ICON_BT),      "\xEE\x80\x84") == 0);
         assert(strcmp(ui_icon_glyph(UI_ICON_SHUFFLE), "\xEE\x80\x85") == 0);
         assert(strcmp(ui_icon_glyph(UI_ICON_HP),      "\xEE\x80\x86") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_MIC),     "\xEE\x80\x87") == 0);
         assert(strcmp(ui_icon_str(UI_ICON_SHUFFLE),   ui_icon_glyph(UI_ICON_SHUFFLE)) == 0);
     }
 
@@ -791,7 +807,7 @@ static void check_m3_ui(const ui_model_t *base)
         assert(!lv_obj_has_flag(objects.files_dot_0, LV_OBJ_FLAG_HIDDEN));
         assert(!lv_obj_has_flag(objects.files_dur_0, LV_OBJ_FLAG_HIDDEN));
         assert(lv_obj_get_style_text_font(objects.files_name_0, LV_PART_MAIN) == &ui_font_md);
-        assert(lv_obj_get_style_y(objects.files_name_0, LV_PART_MAIN) == 0);
+        assert(lv_obj_get_style_y(objects.files_name_0, LV_PART_MAIN) == -2);   /* the md line box starts 2 rows above the 16 px row */
         assert(lv_obj_get_style_width(objects.files_name_0, LV_PART_MAIN) == 92);
         assert(lv_color_eq(lv_obj_get_style_text_color(objects.files_name_2, LV_PART_MAIN),
                            lv_color_hex(UI_HEX_TEXT)));

@@ -146,6 +146,7 @@ def w_panel(key: str, ident: str, x: int, y: int, w: int, h: int,
             style_name: str = "default", bg: str | None = None, bg_opa: int | None = None,
             radius: int | None = None, border_w: int = 0, border_col: str | None = None,
             children: list | None = None, flags: str = "") -> dict:
+    """flags: EEZ flag names joined with "|" (HIDDEN, OVERFLOW_VISIBLE)."""
     d: dict = {"border_width": border_w, "pad_top": 0, "pad_bottom": 0, "pad_left": 0, "pad_right": 0}
     if bg is not None:
         d["bg_color"] = bg
@@ -162,8 +163,14 @@ def w_panel(key: str, ident: str, x: int, y: int, w: int, h: int,
 def w_label(key: str, ident: str, x: int, y: int, w: int, h: int, text: str,
             font: str = "ui_font_sm", color: str = COL["text"],
             align: str = "LEFT", long_mode: str = "CLIP",
-            bg: str | None = None, radius: int | None = None, flags: str = "") -> dict:
+            bg: str | None = None, radius: int | None = None, flags: str = "",
+            pad_top: int = 0) -> dict:
+    """A label box clips its text. A font's line box is taller than its capitals (see LINE_H / ASCENT / CAP_H):
+    make h the line height, or at least reach 3 px below the baseline, so descenders are drawn. pad_top (it may be
+    negative) moves the text inside a box whose position is fixed, such as a pill or a badge."""
     d: dict = {"text_color": color, "text_align": align}
+    if pad_top:
+        d["pad_top"] = pad_top
     if bg is not None:
         d["bg_color"] = bg
         d["bg_opa"] = 255
@@ -206,26 +213,39 @@ def w_image(key: str, ident: str, x: int, y: int, w: int, h: int) -> dict:
     )
 
 
+# Font line metrics (open_fw/src/ui/ui_fonts.c): a label's text baseline is ASCENT rows below the top of its
+# line box, capitals are CAP_H rows tall, accented capitals up to ACCENT_H, descenders reach DESCENT rows below.
+LINE_H = {"sm": 16, "md": 20, "lg": 31}
+ASCENT = {"sm": 12, "md": 15, "lg": 24}
+CAP_H = {"sm": 8, "md": 10, "lg": 15}
+ACCENT_H = {"sm": 11, "md": 14, "lg": 22}
+DESCENT = {"sm": 3, "md": 4, "lg": 5}
+
+BAR_H = 14      # status bar rows 0..13: capitals on rows 3..10, descenders 11..13, accents from row 0
+FOOT_Y = 65     # footer hint line box rows 65..79: capitals 69..76, descenders 77..79
+FOOT_H = 15
+
+
 def make_status_bar(pfx: str, left_txt: str = "", right_txt: str = "14:32",
                     bar_bg: str = COL["bar"], fg: str = COL["text"]) -> dict:
     return w_panel(
-        f"{pfx}_bar", f"{pfx}_bar", 0, 0, 160, 13, "st_bar",
+        f"{pfx}_bar", f"{pfx}_bar", 0, 0, 160, BAR_H, "st_bar",
         bg=bar_bg, bg_opa=255, radius=0,
         children=[
-            w_label(f"{pfx}_bar_ic", f"{pfx}_bar_ic", 3, 0, 10, 13, "", "ui_font_sm", fg),
-            w_label(f"{pfx}_bar_l", f"{pfx}_bar_l", 3, 0, 90, 13, left_txt, "ui_font_sm", fg),
-            w_label(f"{pfx}_bar_sub", f"{pfx}_bar_sub", 52, 0, 36, 13, "", "ui_font_sm", COL["dim"]),
-            w_label(f"{pfx}_bar_r", f"{pfx}_bar_r", 113, 0, 26, 13, right_txt, "ui_font_sm", COL["dim"], "RIGHT"),
-            w_label(f"{pfx}_bar_hp", f"{pfx}_bar_hp", 102, 0, 10, 13, "\uE006", "ui_font_sm", COL["cyan"]),
+            w_label(f"{pfx}_bar_ic", f"{pfx}_bar_ic", 3, -1, 10, 15, "", "ui_font_sm", fg),
+            w_label(f"{pfx}_bar_l", f"{pfx}_bar_l", 3, -1, 90, 15, left_txt, "ui_font_sm", fg),
+            w_label(f"{pfx}_bar_sub", f"{pfx}_bar_sub", 52, -1, 36, 15, "", "ui_font_sm", COL["dim"]),
+            w_label(f"{pfx}_bar_r", f"{pfx}_bar_r", 113, -1, 26, 15, right_txt, "ui_font_sm", COL["dim"], "RIGHT"),
+            w_label(f"{pfx}_bar_hp", f"{pfx}_bar_hp", 102, -1, 10, 15, "\uE006", "ui_font_sm", COL["cyan"]),
             w_panel(
-                f"{pfx}_batt", f"{pfx}_batt", 142, 3, 14, 7, "default",
+                f"{pfx}_batt", f"{pfx}_batt", 142, 4, 14, 7, "default",
                 bg=bar_bg, bg_opa=0, radius=1, border_w=1, border_col=COL["dim"],
                 children=[
                     w_panel(f"{pfx}_batt_fill", f"{pfx}_batt_fill", 1, 1, 10, 3, "default",
                             bg=COL["green"], bg_opa=255, radius=0),
                 ],
             ),
-            w_panel(f"{pfx}_batt_nub", f"{pfx}_batt_nub", 156, 5, 2, 3, "default",
+            w_panel(f"{pfx}_batt_nub", f"{pfx}_batt_nub", 156, 6, 2, 3, "default",
                     bg=COL["dim"], bg_opa=255, radius=0),
         ],
     )
@@ -279,9 +299,9 @@ def build_pages() -> list[dict]:
     ]):
         ident0 = f"home_detail_{i}_0"
         ident1 = f"home_detail_{i}_1"
-        home_details.append(w_label(ident0, ident0, i * 154, 0, 154, 18,
+        home_details.append(w_label(ident0, ident0, i * 154, 0, 154, 20,
                                     title, "ui_font_md", COL["text"], "CENTER", "DOT"))
-        home_details.append(w_label(ident1, ident1, i * 154, 18, 154, 13,
+        home_details.append(w_label(ident1, ident1, i * 154, 17, 154, 16,
                                     detail, "ui_font_sm", COL["dim"], "CENTER", "DOT"))
     pages.append(make_page("home", COL["bg"], [
         make_status_bar("home", "Fri 20 Nov", "14:32", COL["bar"], COL["dim"]),
@@ -295,7 +315,7 @@ def build_pages() -> list[dict]:
                     w_panel("home_sync_pip", "home_sync_pip", 148, 2, 4, 4, "default",
                             bg=COL["cyan"], bg_opa=255, radius=9999, flags="HIDDEN"),
                 ]),
-        w_panel("home_details", "home_details", 3, 48, 154, 31,
+        w_panel("home_details", "home_details", 3, 47, 154, 33,
                 bg=COL["bg"], bg_opa=255, children=home_details),
     ]))
 
@@ -309,13 +329,14 @@ def build_pages() -> list[dict]:
         w_label("rec_tm", "rec_timer", 3, 14, 90, 26, "00:00", "ui_font_lg", COL["text"]),
         w_panel("rec_gp", "rec_gain_pill", 107, 16, 50, 13, "st_pill", bg=COL["tile"], bg_opa=255, radius=6,
                 children=[w_label("rec_gl", "rec_gain_lbl", 0, 1, 50, 11, "Gain 20", "ui_font_sm", COL["text"], "CENTER")]),
-        w_label("rec_fr", "rec_free_lbl", 86, 29, 70, 12, "18h 20m left", "ui_font_sm", COL["dim"], "RIGHT"),
+        w_label("rec_fr", "rec_free_lbl", 86, 27, 70, 15, "18h 20m left", "ui_font_sm", COL["dim"], "RIGHT"),
         w_image("rec_sp", "rec_spec_img", 2, 42, 144, 24),
         *rec_vm_l,
         *rec_vm_r,
-        w_panel("rec_fb", "rec_foot_box", 2, 67, 156, 13, "default", bg=COL["bg"], bg_opa=0, radius=6, children=[
-            w_label("rec_fl", "rec_foot_left", 2, 1, 108, 11, "REC_0001.wav", "ui_font_sm", COL["mute"]),
-            w_label("rec_frt", "rec_foot_right", 104, 1, 50, 11, "OK Mark", "ui_font_sm", COL["dim"], "RIGHT"),
+        w_panel("rec_fb", "rec_foot_box", 2, 66, 156, 14, "default", bg=COL["bg"], bg_opa=0, radius=6, children=[
+            w_label("rec_fl", "rec_foot_left", 2, 0, 108, 14, "REC_0001.wav", "ui_font_sm", COL["mute"], pad_top=-1),
+            w_label("rec_frt", "rec_foot_right", 104, 0, 50, 14, "OK Mark", "ui_font_sm", COL["dim"], "RIGHT",
+                    pad_top=-1),
             w_bar("rec_fbar", "rec_foot_bar", 4, 4, 148, 5, "st_prog_cyan", 0, 31, 20),
         ]),
     ]))
@@ -323,19 +344,20 @@ def build_pages() -> list[dict]:
     # 3. Recording Error / Stopped
     pages.append(make_page("rec_err", COL["bg"], [
         make_status_bar("rec_err", "Stopped", "", COL["dred"], COL["text"]),
-        w_label("rec_et", "rec_err_title", 4, 15, 152, 26, "Storage error", "ui_font_lg", COL["red"]),
-        w_label("rec_e1", "rec_err_l1", 4, 41, 152, 12, "Nothing is being recorded.", "ui_font_sm", COL["text"]),
-        w_label("rec_e2", "rec_err_l2", 4, 53, 152, 12, "Slide REC off, then connect", "ui_font_sm", COL["dim"]),
-        w_label("rec_e3", "rec_err_l3", 4, 65, 152, 12, "USB to check the storage.", "ui_font_sm", COL["dim"]),
+        # headline capitals on rows 20..34 (the presenter falls back to ui_font_md on the same baseline)
+        w_label("rec_et", "rec_err_title", 4, 14, 152, 27, "Storage error", "ui_font_lg", COL["red"], pad_top=-3),
+        w_label("rec_e1", "rec_err_l1", 4, 39, 152, 16, "Nothing is being recorded.", "ui_font_sm", COL["text"]),
+        w_label("rec_e2", "rec_err_l2", 4, 52, 152, 16, "Slide REC off, then connect", "ui_font_sm", COL["dim"]),
+        w_label("rec_e3", "rec_err_l3", 4, 65, 152, 15, "USB to check the storage.", "ui_font_sm", COL["dim"]),
     ]))
 
     # 4. Saved Card
     pages.append(make_page("saved", COL["bg"], [
         make_status_bar("saved", "Saved", "", COL["green"], COL["black"]),
-        w_label("sav_dur", "saved_dur", 4, 14, 152, 26, "12:34", "ui_font_lg", COL["text"], "CENTER"),
-        w_label("sav_meta", "saved_meta", 4, 39, 152, 12, "Today 14:32 \u00b7 2ch", "ui_font_sm", COL["text"], "CENTER"),
-        w_label("sav_file", "saved_file", 4, 50, 152, 12, "REC_0043.wav", "ui_font_sm", COL["mute"], "CENTER"),
-        w_label("sav_foot", "saved_footer", 0, 64, 160, 12, "OK Play it \u00b7 BACK Done", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("sav_dur", "saved_dur", 4, 14, 152, 24, "12:34", "ui_font_lg", COL["text"], "CENTER", pad_top=-2),
+        w_label("sav_meta", "saved_meta", 4, 36, 152, 16, "Today 14:32 \u00b7 2ch", "ui_font_sm", COL["text"], "CENTER"),
+        w_label("sav_file", "saved_file", 4, 49, 152, 16, "REC_0043.wav", "ui_font_sm", COL["mute"], "CENTER"),
+        w_label("sav_foot", "saved_footer", 0, 62, 160, 15, "OK Play it \u00b7 BACK Done", "ui_font_sm", COL["dim"], "CENTER"),
         w_bar("sav_bar", "saved_prog", 0, 77, 160, 3, "st_prog_green", 0, 100, 65),
     ]))
 
@@ -345,14 +367,17 @@ def build_pages() -> list[dict]:
         ry = 15 + r * 17
         file_rows.append(w_panel(
             f"files_r{r}", f"files_row_{r}", 2, ry, 151, 16, "st_row",
-            bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8,
+            bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8, flags="OVERFLOW_VISIBLE",
             children=[
+                # Row text sits on one baseline (row 12 of the 16): the name's line box starts 2 rows above the
+                # row, so capitals are centred on rows 3..12 and descenders stay inside the pill.
                 w_panel(f"files_d{r}", f"files_dot_{r}", 5, 6, 4, 4, "default", bg=COL["cyan"], bg_opa=255, radius=9999),
-                w_label(f"files_mk{r}", f"files_mark_{r}", 2, 1, 10, 14, "", "ui_font_sm", COL["cyan"], "CENTER", flags="HIDDEN"),
+                w_label(f"files_mk{r}", f"files_mark_{r}", 0, 1, 10, 16, "", "ui_font_sm", COL["cyan"], "CENTER", flags="HIDDEN"),
                 w_panel(f"files_hr{r}", f"files_hdr_rule_{r}", 40, 8, 109, 1, "default", bg=COL["faint"], bg_opa=255, radius=0, flags="HIDDEN"),
-                w_label(f"files_n{r}", f"files_name_{r}", 12, 0, 92, 16, "Today 14:32", "ui_font_md", COL["text"], "LEFT", "DOT"),
-                w_label(f"files_b{r}", f"files_badge_{r}", 106, 2, 11, 12, "T", "ui_font_sm", COL["pill"], "CENTER", "CLIP", COL["text"], 3),
-                w_label(f"files_du{r}", f"files_dur_{r}", 118, 2, 29, 12, "03:12", "ui_font_sm", COL["dim"], "RIGHT"),
+                w_label(f"files_n{r}", f"files_name_{r}", 12, -2, 92, 20, "Today 14:32", "ui_font_md", COL["text"], "LEFT", "DOT"),
+                w_label(f"files_b{r}", f"files_badge_{r}", 106, 2, 11, 12, "T", "ui_font_sm", COL["pill"], "CENTER", "CLIP", COL["text"], 3,
+                        pad_top=-2),
+                w_label(f"files_du{r}", f"files_dur_{r}", 118, 1, 29, 16, "03:12", "ui_font_sm", COL["dim"], "RIGHT"),
             ],
         ))
     pages.append(make_page("files", COL["bg"], [
@@ -360,29 +385,31 @@ def build_pages() -> list[dict]:
         *file_rows,
         w_panel("files_sb", "files_scroll_track", 155, 15, 2, 50, "default", bg=COL["off"], bg_opa=255, radius=1,
                 children=[w_panel("files_st", "files_scroll_thumb", 0, 0, 2, 36, "default", bg=COL["dim"], bg_opa=255, radius=1)]),
-        w_label("files_ft", "files_footer", 0, 67, 160, 12, "OK Play \u00b7 Hold OK Delete", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("files_ft", "files_footer", 0, FOOT_Y, 160, FOOT_H, "OK Play \u00b7 Hold OK Delete", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 6. Files Empty
     pages.append(make_page("files_empty", COL["bg"], [
         make_status_bar("files_e", "Files", "14:32"),
-        w_label("fe_ic", "files_empty_ic", 0, 20, 160, 16, "MIC", "ui_font_md", COL["faint"], "CENTER"),
-        w_label("fe_t", "files_empty_title", 0, 38, 160, 16, "No recordings yet", "ui_font_md", COL["text"], "CENTER"),
-        w_label("fe_f", "files_empty_foot", 0, 67, 160, 12, "Slide REC to record", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("fe_ic", "files_empty_ic", 0, 18, 160, 20, "\uE007", "ui_font_md", COL["faint"], "CENTER"),
+        w_label("fe_t", "files_empty_title", 0, 38, 160, 20, "No recordings yet", "ui_font_md", COL["text"], "CENTER"),
+        w_label("fe_f", "files_empty_foot", 0, FOOT_Y, 160, FOOT_H, "Slide REC to record", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 7. Player (Time-First)
     pages.append(make_page("player", COL["bg"], [
         make_status_bar("play", "Playing", "14:32", COL["bar"], COL["cyan"]),
-        w_label("pl_dt", "player_date", 4, 15, 100, 13, "Today 14:32", "ui_font_sm", COL["text"], "LEFT", "DOT"),
+        w_label("pl_dt", "player_date", 4, 14, 100, 16, "Today 14:32", "ui_font_sm", COL["text"], "LEFT", "DOT"),
         w_panel("pl_vp", "player_vol_pill", 112, 15, 44, 14, "st_pill", bg=COL["tile"], bg_opa=255, radius=6,
-                children=[w_label("pl_vl", "player_vol_lbl", 0, 1, 44, 12, "\uE006 5.8", "ui_font_sm", COL["dim"], "CENTER")]),
+                children=[w_label("pl_vl", "player_vol_lbl", 0, 0, 44, 14, "\uE006 5.8", "ui_font_sm", COL["dim"], "CENTER",
+                                  pad_top=-1)]),
+        # the presenter sizes player_pos to its text (h:mm:ss needs more) and moves player_tot and the meters
         w_label("pl_pos", "player_pos", 3, 29, 64, 26, "02:00", "ui_font_lg", COL["text"]),
-        w_label("pl_tot", "player_tot", 66, 39, 52, 12, "/ 03:12", "ui_font_sm", COL["dim"]),
+        w_label("pl_tot", "player_tot", 66, 39, 52, 15, "/ 03:12", "ui_font_sm", COL["dim"]),
         w_bar("pl_vlb", "player_vu_l", 122, 37, 34, 3, "st_prog_green", 0, 100, 55),
         w_bar("pl_vrb", "player_vu_r", 122, 43, 34, 3, "st_prog_green", 0, 100, 48),
         w_bar("pl_pb", "player_prog", 6, 56, 148, 5, "st_prog_cyan", 0, 100, 62),
-        w_label("pl_ft", "player_footer", 0, 67, 160, 12, "\u25c0 5s \u00b7 OK Pause \u00b7 \u25b6 10s", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("pl_ft", "player_footer", 0, FOOT_Y, 160, FOOT_H, "\u25c0 \u22121\u00d7 \u00b7 OK Pause \u00b7 2\u00d7 \u25b6", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 8. Player (Full-Height Smooth-Scrolling Transcript — zero wasted footer!)
@@ -444,10 +471,10 @@ def build_pages() -> list[dict]:
     # 9. Delete Confirmation
     pages.append(make_page("delete_confirm", COL["bg"], [
         make_status_bar("del", "Delete?", "", COL["red"], COL["text"]),
-        w_label("del_dt", "del_date", 4, 18, 152, 16, "Today 14:32", "ui_font_md", COL["text"], "CENTER"),
-        w_label("del_sb", "del_sub", 4, 35, 152, 12, "03:12 \u00b7 REC_0043.wav", "ui_font_sm", COL["dim"], "CENTER"),
-        w_bar("del_hb", "del_hold_bar", 10, 52, 140, 7, "st_prog_red", 0, 100, 55),
-        w_label("del_ft", "del_footer", 0, 67, 160, 12, "Hold OK Delete \u00b7 BACK Keep", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("del_dt", "del_date", 4, 17, 152, 20, "Today 14:32", "ui_font_md", COL["text"], "CENTER", "DOT"),
+        w_label("del_sb", "del_sub", 4, 35, 152, 16, "03:12 \u00b7 REC_0043.wav", "ui_font_sm", COL["dim"], "CENTER", "DOT"),
+        w_bar("del_hb", "del_hold_bar", 10, 54, 140, 7, "st_prog_red", 0, 100, 55),
+        w_label("del_ft", "del_footer", 0, FOOT_Y, 160, FOOT_H, "Hold OK Delete \u00b7 BACK Keep", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 10. Settings
@@ -456,10 +483,10 @@ def build_pages() -> list[dict]:
         ry = 15 + r * 17
         set_rows.append(w_panel(
             f"set_r{r}", f"set_row_{r}", 2, ry, 151, 16, "st_row",
-            bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8,
+            bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8, flags="OVERFLOW_VISIBLE",
             children=[
-                w_label(f"set_l{r}", f"set_lbl_{r}", 6, 0, 86, 16, "Mic gain", "ui_font_md", COL["text"]),
-                w_label(f"set_v{r}", f"set_val_{r}", 92, 2, 54, 12, "- 20 +", "ui_font_sm", COL["cyan"], "RIGHT"),
+                w_label(f"set_l{r}", f"set_lbl_{r}", 6, -2, 86, 20, "Sound", "ui_font_md", COL["text"]),
+                w_label(f"set_v{r}", f"set_val_{r}", 92, 1, 54, 16, "- Clarity +", "ui_font_sm", COL["cyan"], "RIGHT"),
             ],
         ))
     pages.append(make_page("settings", COL["bg"], [
@@ -467,7 +494,7 @@ def build_pages() -> list[dict]:
         *set_rows,
         w_panel("set_sb", "set_scroll_track", 155, 15, 2, 50, "default", bg=COL["off"], bg_opa=255, radius=1,
                 children=[w_panel("set_st", "set_scroll_thumb", 0, 0, 2, 15, "default", bg=COL["dim"], bg_opa=255, radius=1)]),
-        w_label("set_fd", "set_foot_desc", 3, 67, 154, 12, "", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("set_fd", "set_foot_desc", 0, FOOT_Y, 160, FOOT_H, "", "ui_font_sm", COL["dim"], "CENTER"),
         w_panel("set_fvb", "set_foot_vu_box", 4, 67, 152, 12, "default", bg=COL["bg"], bg_opa=0, children=[
             w_label("set_fvl", "set_foot_vu_lbl", 0, 0, 30, 12, "Input", "ui_font_sm", COL["dim"]),
             w_bar("set_fvbar", "set_foot_vu_bar", 32, 3, 120, 5, "st_prog_green", 0, 100, 35),
@@ -477,22 +504,23 @@ def build_pages() -> list[dict]:
     # 11. About
     pages.append(make_page("about", COL["bg"], [
         make_status_bar("about", "About", "14:32"),
-        w_label("ab_t", "about_title", 4, 17, 152, 16, "Cassini OpenFW v0.7", "ui_font_md", COL["text"]),
-        w_label("ab_st", "about_storage", 4, 34, 152, 12, "Storage 58.1 GB \u00b7 18h left", "ui_font_sm", COL["dim"]),
-        w_label("ab_bt", "about_batt_lbl", 4, 46, 152, 12, "Battery 3.92 V \u00b7 72%", "ui_font_sm", COL["dim"]),
-        w_label("ab_ft", "about_footer", 0, 67, 160, 12, "Hold OK Update mode", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("ab_t", "about_title", 4, 15, 152, 20, "Cassini OpenFW v0.7", "ui_font_md", COL["text"]),
+        w_label("ab_st", "about_storage", 4, 33, 152, 16, "Storage 58.1 GB \u00b7 18h left", "ui_font_sm", COL["dim"]),
+        w_label("ab_bt", "about_batt_lbl", 4, 46, 152, 16, "Battery 3.92 V \u00b7 72%", "ui_font_sm", COL["dim"]),
+        w_label("ab_ft", "about_footer", 0, FOOT_Y, 160, FOOT_H, "Hold OK Update mode", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 12. USB Disk
     pages.append(make_page("usb", COL["bg"], [
         make_status_bar("usb", "USB", "", COL["bar"], COL["cyan"]),
         w_panel("usb_bg", "usb_badge", 4, 18, 30, 26, "st_tile", bg=COL["tile"], bg_opa=255, radius=6,
-                children=[w_label("usb_bl", "usb_badge_lbl", 0, 7, 30, 12, "USB", "ui_font_sm", COL["cyan"], "CENTER")]),
-        w_label("usb_t", "usb_title", 40, 15, 116, 26, "USB disk", "ui_font_lg", COL["text"]),
-        w_label("usb_tx", "usb_tx_lbl", 40, 43, 58, 12, "\u25bc 14.1 MB", "ui_font_sm", COL["cyan"]),
-        w_label("usb_rx", "usb_rx_lbl", 100, 43, 58, 12, "\u25b2 256 KB", "ui_font_sm", COL["amber"]),
-        w_label("usb_bp", "usb_batt_lbl", 4, 67, 44, 12, "+ 72%", "ui_font_sm", COL["green"]),
-        w_label("usb_ej", "usb_eject_lbl", 52, 67, 104, 12, "Hold BACK Eject", "ui_font_sm", COL["dim"], "RIGHT"),
+                children=[w_label("usb_bl", "usb_badge_lbl", 0, 5, 30, 16, "USB", "ui_font_sm", COL["cyan"], "CENTER")]),
+        # headline capitals on rows 22..36 (the presenter falls back to ui_font_md on the same baseline)
+        w_label("usb_t", "usb_title", 40, 14, 116, 28, "USB disk", "ui_font_lg", COL["text"], pad_top=-1),
+        w_label("usb_tx", "usb_tx_lbl", 40, 43, 58, 16, "\u25bc 14.1 MB", "ui_font_sm", COL["cyan"]),
+        w_label("usb_rx", "usb_rx_lbl", 100, 43, 58, 16, "\u25b2 256 KB", "ui_font_sm", COL["amber"]),
+        w_label("usb_bp", "usb_batt_lbl", 4, FOOT_Y, 40, FOOT_H, "+ 72%", "ui_font_sm", COL["green"]),
+        w_label("usb_ej", "usb_eject_lbl", 44, FOOT_Y, 112, FOOT_H, "Hold BACK Eject", "ui_font_sm", COL["dim"], "RIGHT"),
     ]))
 
     # 13. Bluetooth Sync
@@ -500,25 +528,27 @@ def build_pages() -> list[dict]:
         make_status_bar("bt", "Bluetooth sync", "14:32"),
         w_panel("bt_bg", "bt_badge", 4, 18, 26, 26, "st_tile", bg=COL["tile"], bg_opa=255, radius=6,
                 children=[w_label("bt_bl", "bt_badge_lbl", 0, 5, 26, 16, "\uE004", "ui_font_md", COL["cyan"], "CENTER")]),
-        w_label("bt_nm", "bt_name_lbl", 36, 15, 120, 26, "HW_76", "ui_font_lg", COL["text"]),
-        w_label("bt_l1", "bt_l1_lbl", 36, 41, 120, 12, "Waiting for phone\u2026", "ui_font_sm", COL["dim"]),
-        w_label("bt_l2", "bt_l2_lbl", 36, 53, 120, 12, "Open the Cassini app", "ui_font_sm", COL["mute"]),
-        w_bar("bt_pb", "bt_prog", 36, 56, 118, 4, "st_prog_cyan", 0, 100, 45),
-        w_label("bt_ft", "bt_footer", 0, 67, 160, 12, "BACK Stop sync", "ui_font_sm", COL["dim"], "CENTER"),
+        # name capitals on rows 22..36; line 1 capitals 43..50, line 2 capitals 56..63 (BT_L1_Y / BT_L2_Y in
+        # ui_screens.c, which also packs the transfer view's name, bar and sizes into these rows)
+        w_label("bt_nm", "bt_name_lbl", 36, 14, 120, 28, "HW_76", "ui_font_lg", COL["text"], pad_top=-1),
+        w_label("bt_l1", "bt_l1_lbl", 36, 39, 120, 16, "Waiting for phone\u2026", "ui_font_sm", COL["dim"]),
+        w_label("bt_l2", "bt_l2_lbl", 36, 52, 120, 16, "Open the Cassini app", "ui_font_sm", COL["mute"]),
+        w_bar("bt_pb", "bt_prog", 36, 54, 118, 3, "st_prog_cyan", 0, 100, 45),
+        w_label("bt_ft", "bt_footer", 0, FOOT_Y, 160, FOOT_H, "BACK Stop sync", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 14. Charge
     pages.append(make_page("charge", COL["bg"], [
         make_status_bar("chg", "Charging", "14:32", COL["bar"], COL["green"]),
-        w_label("chg_p", "chg_pct_lbl", 4, 24, 152, 26, "+ 72%", "ui_font_lg", COL["green"], "CENTER"),
-        w_label("chg_f", "chg_footer", 0, 67, 160, 12, "Any key Use the device", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("chg_p", "chg_pct_lbl", 4, 24, 152, 31, "+ 72%", "ui_font_lg", COL["green"], "CENTER"),
+        w_label("chg_f", "chg_footer", 0, FOOT_Y, 160, FOOT_H, "Any key Use the device", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 15. Power Off
     pages.append(make_page("power", COL["black"], [
-        w_label("pwr_t", "pwr_title", 4, 12, 152, 26, "Power off", "ui_font_lg", COL["text"], "CENTER"),
-        w_bar("pwr_b", "pwr_hold_bar", 24, 43, 112, 6, "st_prog_white", 0, 100, 60),
-        w_label("pwr_s", "pwr_sub", 4, 65, 152, 12, "Keep holding POWER", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("pwr_t", "pwr_title", 4, 9, 152, 31, "Power off", "ui_font_lg", COL["text"], "CENTER"),
+        w_bar("pwr_b", "pwr_hold_bar", 24, 45, 112, 6, "st_prog_white", 0, 100, 60),
+        w_label("pwr_s", "pwr_sub", 0, FOOT_Y, 160, FOOT_H, "Keep holding POWER", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 16. Off (blank black screen)
@@ -702,15 +732,19 @@ def hex_to_u32(hx: str) -> str:
 
 def c_escape(s: str) -> str:
     out = []
+    after_hex = False
     for b in s.encode("utf-8"):
         if b == ord("\\"):
             out.append("\\\\")
         elif b == ord('"'):
             out.append('\\"')
         elif 0x20 <= b <= 0x7E:
+            if after_hex and chr(b) in "0123456789abcdefABCDEF":
+                out.append('" "')        # "\xE2\x88\x92" "1": a hex digit would extend the escape
             out.append(chr(b))
         else:
             out.append(f"\\x{b:02X}")
+        after_hex = not (0x20 <= b <= 0x7E)
     return "".join(out)
 
 
@@ -901,8 +935,8 @@ def emit_eez_c_files(pages: list[dict], out_dir: Path) -> None:
 
         lines.append(f"{ind2}lv_obj_set_pos(obj, {w['left']}, {w['top']});")
         lines.append(f"{ind2}lv_obj_set_size(obj, {w['width']}, {w['height']});")
-        if "HIDDEN" in w.get("flags", ""):
-            lines.append(f"{ind2}lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);")
+        for flag in filter(None, w.get("flags", "").split("|")):
+            lines.append(f"{ind2}lv_obj_add_flag(obj, LV_OBJ_FLAG_{flag});")
 
         st_name = w["style"]["useStyle"]
         eff: dict = {}

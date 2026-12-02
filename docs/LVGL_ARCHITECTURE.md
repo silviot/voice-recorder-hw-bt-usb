@@ -87,7 +87,7 @@ The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw
 
 ## 5. UI Gallery & Text-Fit Audit
 
-`open_fw/tests/ui_gallery.c` renders about 230 UI states per language with the real UI code (the same LCD mock as `test_ui_render`, `open_fw/tests/ui_lcd_mock.h`). It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, and every toast.
+`open_fw/tests/ui_gallery.c` renders about 250 UI states per language with the real UI code (the same LCD mock as `test_ui_render`, `open_fw/tests/ui_lcd_mock.h`). It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, and every toast.
 
 ```
 make -C open_fw ui-gallery                        # English screenshots
@@ -100,7 +100,7 @@ The output goes to `$(BUILD_DIR)/ui_gallery/` (default `/tmp/sl6801_openfw/ui_ga
 - `NNN_<LANG>_<state>.ppm`: the single 160x80 screenshots.
 - `audit.tsv`: the text-fit audit. It always covers all 18 languages, whatever `UI_GALLERY_LANGS` says.
 
-The audit walks the LVGL object tree of each state and reports every visible label whose text does not fit:
+The audit walks the LVGL object tree of each state and reports every visible label whose text does not fit. `make -C open_fw test-host` runs it as a gate (`--check`), so any finding fails the host tests:
 
 | Kind | Meaning |
 | :--- | :--- |
@@ -111,6 +111,7 @@ The audit walks the LVGL object tree of each state and reports every visible lab
 | `VCUT` | Rows of glyph ink are lost above or below (`base=` counts rows lost from letters without a descender) |
 | `OVERLAP` | Glyphs of two labels touch the same pixels |
 | `MISSING` | A character has no glyph in the label's font |
+| `TOOLONG` | A toast text does not fit the 40-byte `ui_model_t.toast_msg` |
 
 States whose name ends in `_long` hold deliberately long user data (file, book and device names). Shortening with `...` is the expected result there, so `DOT` and `ELLIPSIS` are not reported for them.
 

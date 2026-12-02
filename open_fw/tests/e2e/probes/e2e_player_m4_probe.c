@@ -97,6 +97,7 @@ static void check_snaps(void)
 
 /* Minimal stubs required by src/player.c */
 int ui_poll_power_button(ui_screen_id_t s, ui_model_t *m, uint32_t now) { (void)s;(void)m;(void)now; return 1; }
+int ui_screen_is_off(void) { return 0; }
 void ui_render_screen(ui_screen_id_t s, const ui_model_t *m)
 {
     (void)s;

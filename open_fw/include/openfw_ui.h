@@ -39,7 +39,7 @@
 
 #define UI_W            160
 #define UI_H            80
-#define UI_BAR_H        13
+#define UI_BAR_H        14
 
 /* =========================================================================
  * UI Icon Identifiers (mapped to glyphs/widgets in ui_theme.c / EEZ Studio)
@@ -397,7 +397,8 @@ typedef struct {
     uint8_t        power_hold_pct;  /* 0..100 */
 
     /* Active Toast overlay */
-    char           toast_msg[40];
+    char           toast_msg[40];      /* UTF-8; keep every toast under 40 bytes (Cyrillic: 2 bytes a letter),
+                                        * cpu1_ui_slot_t has no room for a longer one */
     uint16_t       toast_col;       /* UI_COL_AMBER / UI_COL_CYAN / UI_COL_GREEN */
 
     /* Headset button probe (Settings > Headset button test) */
@@ -436,6 +437,7 @@ static inline void ui_model_nav(ui_model_t *m, uint8_t dir)
 
 void ui_settings_defaults(ui_settings_t *cfg);
 int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *model, uint32_t now);
+int ui_screen_is_off(void);     /* the display is off (idle timeout or POWER): the player's pocket lock applies */
 void ui_render_screen(ui_screen_id_t scr, const ui_model_t *m);
 void ui_rec_update_live(const ui_model_t *m);
 void ui_rec_push_live(const ui_model_t *m, const int16_t *pcm, uint32_t frames,

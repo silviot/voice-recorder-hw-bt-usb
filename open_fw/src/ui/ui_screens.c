@@ -558,6 +558,37 @@ static void set_hidden(lv_obj_t *obj, bool hidden)
     }
 }
 
+static int32_t text_w(const char *txt, const lv_font_t *font)
+{
+    return (txt && txt[0] != '\0') ? lv_text_get_width(txt, (uint32_t)lv_strlen(txt), font, 0) : 0;
+}
+
+/* "A · B" when that fits max_px in ui_font_sm, else the shorter text alone. */
+static void join_or_short(char *dst, size_t cap, const char *a, const char *b, const char *short_txt, int32_t max_px)
+{
+    lv_snprintf(dst, cap, "%s \xC2\xB7 %s", a, b);
+    if (text_w(dst, &ui_font_sm) > max_px) {
+        lv_snprintf(dst, cap, "%s", short_txt);
+    }
+}
+
+/* A headline label: ui_font_lg when the text fits the label, else ui_font_md moved down onto the same baseline.
+ * pad_lg is the label's pad_top for ui_font_lg in the EEZ layout. */
+static void set_headline(lv_obj_t *obj, const char *text, int32_t pad_lg)
+{
+    if (!obj) return;
+    if (!text) text = "";
+    bool lg = text_w(text, &ui_font_lg) <= lv_obj_get_style_width(obj, LV_PART_MAIN);
+    int32_t pad = lg ? pad_lg
+                     : pad_lg + (ui_font_lg.line_height - ui_font_lg.base_line)
+                              - (ui_font_md.line_height - ui_font_md.base_line);
+    set_changed_text_font(obj, lg ? &ui_font_lg : &ui_font_md);
+    if (lv_obj_get_style_pad_top(obj, LV_PART_MAIN) != pad) {
+        lv_obj_set_style_pad_top(obj, pad, 0);
+    }
+    set_changed_text(obj, text);
+}
+
 static int32_t status_max_x(const ui_model_t *m, int no_clock, int no_hp)
 {
     int32_t x = 139;
@@ -608,14 +639,21 @@ static void bind_status_bar_ex(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_ob
         clk_w = lv_text_get_width(clk, (uint32_t)lv_strlen(clk), &ui_font_sm, 0);
     }
 
+    /* Without a clock the right-hand text (the REC badge "2ch · Clarity") takes the width it needs. */
+    int32_t right_w = 0;
+    if (no_clock && right_txt && right_txt[0] != '\0') {
+        right_w = text_w(right_txt, &ui_font_sm) + 2;
+        if (right_w > 96) right_w = 96;
+    }
+
     if (r_lbl) {
         if (no_clock) {
-            if (right_txt && right_txt[0] != '\0') {
+            if (right_w > 0) {
                 set_hidden(r_lbl, false);
                 set_changed_text(r_lbl, right_txt);
                 set_changed_text_color(r_lbl, ui_color_from_rgb565(fg565));
-                set_changed_x(r_lbl, 86);
-                set_changed_width(r_lbl, 52);
+                set_changed_x(r_lbl, 139 - right_w);
+                set_changed_width(r_lbl, right_w);
             } else {
                 set_hidden(r_lbl, true);
             }
@@ -639,16 +677,29 @@ static void bind_status_bar_ex(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_ob
     }
 
     int32_t max_x = status_max_x(m, no_clock, no_hp);
-    if (no_clock && right_txt && right_txt[0] != '\0') {
-        max_x = 84;
+    if (right_w > 0) {
+        max_x = 139 - right_w - 4;
     }
 
     if (lbl) {
         char l_trunc[64];
         const char *lsrc = left_txt ? left_txt : "";
         if (sub && sub_txt && sub_txt[0] != '\0') {
-            int32_t sub_w = lv_text_get_width(sub_txt, (uint32_t)lv_strlen(sub_txt), &ui_font_sm, 0);
+            char sub_tight[24];
+            int32_t sub_w = text_w(sub_txt, &ui_font_sm);
             int32_t avail = max_x - left_start - 4 - sub_w;
+            if (text_w(lsrc, &ui_font_sm) > avail) {
+                /* "10 / 14" becomes "10/14" before the title is cut */
+                int o = 0;
+                for (const char *c = sub_txt; *c != '\0' && o < (int)sizeof(sub_tight) - 1; c++) {
+                    if (*c == ' ' && (c[1] == '/' || (c > sub_txt && c[-1] == '/'))) continue;
+                    sub_tight[o++] = *c;
+                }
+                sub_tight[o] = '\0';
+                sub_txt = sub_tight;
+                sub_w = text_w(sub_txt, &ui_font_sm);
+                avail = max_x - left_start - 4 - sub_w;
+            }
             if (avail < 24) avail = 24;
             trunc_utf8_px(l_trunc, (int)sizeof(l_trunc), lsrc, avail, &ui_font_sm);
             int32_t lw = lv_text_get_width(l_trunc, (uint32_t)lv_strlen(l_trunc), &ui_font_sm, 0);
@@ -900,7 +951,8 @@ static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
                 char trk_s[32];
                 if (m->music_tracks > 0u) {
                     lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRACKS_FMT), (unsigned)m->music_tracks);
-                    lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), trk_s);
+                    join_or_short(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), trk_s,
+                                  ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), 154);
                 } else {
                     lv_snprintf(l2, sizeof(l2), "%s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
                 }
@@ -936,6 +988,10 @@ static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
         lv_snprintf(left_s, sizeof(left_s), ui_tr_lang(lang, UI_STR_LEFT_FMT), free_s);
         lv_snprintf(l2, sizeof(l2), "%d %s \xC2\xB7 %s", rc,
                     ui_tr_lang(lang, (rc == 1) ? UI_STR_RECORDING_ONE : UI_STR_RECORDING_MANY), left_s);
+        if (text_w(l2, &ui_font_sm) > 154) {       /* "6 registrazioni · 18h 20m" without "liberi" */
+            lv_snprintf(l2, sizeof(l2), "%d %s \xC2\xB7 %s", rc,
+                        ui_tr_lang(lang, (rc == 1) ? UI_STR_RECORDING_ONE : UI_STR_RECORDING_MANY), free_s);
+        }
     } else if (tile_id == UI_HOME_TILE_BOOKS) {
         if (m->books_resume_idx > 0u && m->books_resume_total > 0u && m->books_resume_title[0] != '\0') {
             char ch_s[32];
@@ -954,7 +1010,8 @@ static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
             if (m->music_tracks > 0u) {
                 char trk_s[32];
                 lv_snprintf(trk_s, sizeof(trk_s), ui_tr_lang(lang, UI_STR_TRACKS_FMT), (unsigned)m->music_tracks);
-                lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), trk_s);
+                join_or_short(l2, sizeof(l2), ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), trk_s,
+                              ui_tr_lang(lang, UI_STR_SHUFFLE_ALL), 154);
             } else {
                 lv_snprintf(l2, sizeof(l2), "%s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
             }
@@ -992,7 +1049,7 @@ static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
         } else if (m->bt_bg_state == UI_BT_BG_QUEUE && m->bt_sync_pending > 0u) {
             char qs[32];
             lv_snprintf(qs, sizeof(qs), ui_tr_bt_lang(lang, UI_BT_STR_IN_QUEUE_FMT), (unsigned)m->bt_sync_pending);
-            lv_snprintf(l2, sizeof(l2), "%s \xC2\xB7 %s", ui_tr_bt_lang(lang, UI_BT_STR_TRANSCRIBING), qs);
+            join_or_short(l2, sizeof(l2), ui_tr_bt_lang(lang, UI_BT_STR_TRANSCRIBING), qs, qs, 154);
             col2 = UI_HEX_CYAN;
         } else if (m->bt_bg_state == UI_BT_BG_CONN || m->bt_bg_syncing) {
             lv_snprintf(l2, sizeof(l2), "%s", ui_tr_bt_lang(lang, UI_BT_STR_CONNECTING));
@@ -1230,8 +1287,15 @@ static void bind_rec(const ui_model_t *m, bool entering)
 
     set_hidden(objects.rec_gain_pill, true);
 
+    /* "18h 20m left", right-aligned in what the timer leaves free; without the word when that is too narrow */
+    int32_t free_x = 3 + text_w(tbuf, &ui_font_lg) + 5;
     ui_format_free_time(free_s, (int)sizeof(free_s), m->sd_free_sec);
     lv_snprintf(ftxt, sizeof(ftxt), ui_tr_lang(lang, UI_STR_LEFT_FMT), free_s);
+    if (text_w(ftxt, &ui_font_sm) > 156 - free_x) {
+        lv_snprintf(ftxt, sizeof(ftxt), "%s", free_s);
+    }
+    set_changed_x(objects.rec_free_lbl, free_x);
+    set_changed_width(objects.rec_free_lbl, 156 - free_x);
     set_changed_text(objects.rec_free_lbl, ftxt);
     set_changed_text_color(objects.rec_free_lbl,
                            lv_color_hex((m->sd_free_sec < 600u) ? UI_HEX_AMBER : UI_HEX_DIM));
@@ -1298,16 +1362,22 @@ static void bind_rec(const ui_model_t *m, bool entering)
         set_changed_text(objects.rec_foot_left, m->rec_filename);
         set_changed_text_color(objects.rec_foot_left, lv_color_hex(UI_HEX_MUTE));
         set_changed_text_align(objects.rec_foot_left, LV_TEXT_ALIGN_LEFT);
-        set_changed_width(objects.rec_foot_left, 108);
+        char mb[16];
+        const char *rtxt = ui_tr_lang(lang, UI_STR_OK_MARK);
         if (m->rec_markers > 0u) {
-            char mb[16];
             lv_snprintf(mb, sizeof(mb), "# %u", (unsigned)m->rec_markers);
-            set_changed_text(objects.rec_foot_right, mb);
-            set_changed_text_color(objects.rec_foot_right, lv_color_hex(UI_HEX_CYAN));
-        } else {
-            set_changed_text(objects.rec_foot_right, ui_tr_lang(lang, UI_STR_OK_MARK));
-            set_changed_text_color(objects.rec_foot_right, lv_color_hex(UI_HEX_DIM));
+            rtxt = mb;
         }
+        /* the hint on the right takes its text width (50 px in the eez layout), the file name the rest */
+        int32_t rw = text_w(rtxt, &ui_font_sm) + 2;
+        if (rw < 50) rw = 50;
+        if (rw > 90) rw = 90;
+        set_changed_x(objects.rec_foot_right, 154 - rw);
+        set_changed_width(objects.rec_foot_right, rw);
+        set_changed_width(objects.rec_foot_left, 154 - rw + 4);
+        set_changed_text(objects.rec_foot_right, rtxt);
+        set_changed_text_color(objects.rec_foot_right,
+                               lv_color_hex(m->rec_markers > 0u ? UI_HEX_CYAN : UI_HEX_DIM));
     }
 }
 
@@ -1331,6 +1401,10 @@ OPENFW_UI_FASTFUNC void ui_rec_update_live_sync(const ui_model_t *m)
     ui_port_render_now();
 }
 
+#define REC_ERR_TITLE_PAD (-3)   /* eez layout: pad_top of rec_err_title, usb_title, bt_name_lbl */
+#define USB_TITLE_PAD     (-1)
+#define BT_NAME_PAD       (-1)
+
 static void bind_rec_err(const ui_model_t *m)
 {
     uint8_t lang = m->cfg.lang;
@@ -1339,7 +1413,7 @@ static void bind_rec_err(const ui_model_t *m)
                         objects.rec_err_bar_r, objects.rec_err_bar_hp, objects.rec_err_batt,
                         objects.rec_err_batt_fill, objects.rec_err_batt_nub,
                         m, UI_COL_DRED, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_NOT_RECORDING), NULL, NULL, 1);
-        set_changed_text(objects.rec_err_title, ui_tr_lang(lang, UI_STR_STORAGE_ERROR));
+        set_headline(objects.rec_err_title, ui_tr_lang(lang, UI_STR_STORAGE_ERROR), REC_ERR_TITLE_PAD);
         set_changed_text_color(objects.rec_err_title, lv_color_hex(UI_HEX_RED));
         set_changed_text(objects.rec_err_l1, ui_tr_lang(lang, UI_STR_NOTHING_RECORDED));
         set_changed_text(objects.rec_err_l2, ui_tr_lang(lang, UI_STR_SLIDE_REC_OFF_USB));
@@ -1349,7 +1423,8 @@ static void bind_rec_err(const ui_model_t *m)
                         objects.rec_err_bar_r, objects.rec_err_bar_hp, objects.rec_err_batt,
                         objects.rec_err_batt_fill, objects.rec_err_batt_nub,
                         m, UI_COL_FAINT, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_STOPPED), NULL, NULL, 1);
-        set_changed_text(objects.rec_err_title, m->rec_stop_reason[0] ? m->rec_stop_reason : ui_tr_lang(lang, UI_STR_STORAGE_FULL));
+        set_headline(objects.rec_err_title,
+                     m->rec_stop_reason[0] ? m->rec_stop_reason : ui_tr_lang(lang, UI_STR_STORAGE_FULL), REC_ERR_TITLE_PAD);
         set_changed_text_color(objects.rec_err_title, lv_color_hex(UI_HEX_AMBER));
         if (m->rec_filename[0] != '\0') {
             char l1[56], dur[16], l2[40];
@@ -1397,6 +1472,13 @@ static int same_stem_ci(const char *a, const char *b)
     return (*a == '\0' || *a == '.') && (*b == '\0' || *b == '.');
 }
 #endif
+
+/* eez layout of a 16 px list row: the name's ui_font_md line box starts 2 rows above the row (capitals on rows
+ * 3..12, the same baseline as the ui_font_sm duration and value); a group header is one ui_font_sm line. */
+#define ROW_NAME_Y  (-2)
+#define ROW_NAME_H  20
+#define ROW_HDR_Y   1
+#define ROW_HDR_H   16
 
 static void bind_files(const ui_model_t *m)
 {
@@ -1560,9 +1642,9 @@ static void bind_files(const ui_model_t *m)
 
             set_changed_text_font(names[r], &ui_font_sm);
             set_changed_x(names[r], 3);
-            set_changed_y(names[r], 2);
+            set_changed_y(names[r], ROW_HDR_Y);
             set_changed_width(names[r], 134);
-            set_changed_height(names[r], 13);
+            set_changed_height(names[r], ROW_HDR_H);
             set_changed_text(names[r], hdr_lbl);
             set_changed_text_color(names[r], lv_color_hex(UI_HEX_DIM));
 
@@ -1586,8 +1668,8 @@ static void bind_files(const ui_model_t *m)
         set_changed_bg_opa(rows[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP);
         set_hidden(rules[r], true);
         set_changed_text_font(names[r], &ui_font_md);
-        set_changed_y(names[r], 0);
-        set_changed_height(names[r], 16);
+        set_changed_y(names[r], ROW_NAME_Y);
+        set_changed_height(names[r], ROW_NAME_H);
 
         char dt_lbl[64];
         format_file_title(dt_lbl, (int)sizeof(dt_lbl), lang, &m->now, f);
@@ -1678,20 +1760,17 @@ static void bind_files(const ui_model_t *m)
             set_hidden(badges[r], true);
         }
 
+        /* duration right-aligned (wider for h:mm:ss), the badge left of it, the name takes the rest */
         int32_t dur_tw  = lv_text_get_width(dur, (uint32_t)lv_strlen(dur), &ui_font_sm, 0);
         int32_t dur_w   = 29;
-        int32_t dur_x   = 118;
-        int32_t badge_x = 106;
-        int32_t name_w  = 92;
         if (dur_tw > 29) {
             dur_w = dur_tw + 2;
             if (dur_w > 48) dur_w = 48;
-            dur_x   = 147 - dur_w;
-            badge_x = dur_x - 12;
-            name_w  = (show_badge ? badge_x : dur_x) - 14;
-            if (name_w > 92) name_w = 92;
-            if (name_w < 48) name_w = 48;
         }
+        int32_t dur_x   = 147 - dur_w;
+        int32_t badge_x = dur_x - 12;
+        int32_t name_w  = (show_badge ? badge_x : dur_x) - 14;
+        if (name_w < 48) name_w = 48;
         set_changed_width(names[r], name_w);
         set_changed_x(badges[r], badge_x);
         set_changed_x(durs[r], dur_x);
@@ -2198,10 +2277,32 @@ static void bind_player(const ui_model_t *m, bool entering)
     ui_format_duration(pos_s, (int)sizeof(pos_s), pos);
     ui_format_duration(tmp, (int)sizeof(tmp), dur);
     lv_snprintf(tot_s, sizeof(tot_s), "/ %s", tmp);
+    /* "02:00 / 03:12" keeps the eez layout. An h:mm:ss position is wider: the total follows it and the level
+     * meters take what is left of the line (none past 10 h). */
+    int32_t pos_w = text_w(pos_s, &ui_font_lg) + 5;
+    if (pos_w < 64) pos_w = 64;
+    int32_t tot_x = 3 + pos_w - 1;
+    if (tot_x + text_w(tot_s, &ui_font_sm) > 156) {
+        lv_snprintf(tot_s, sizeof(tot_s), "/%s", tmp);
+    }
+    int32_t vu_x = tot_x + text_w(tot_s, &ui_font_sm) + 6;
+    if (vu_x < 122) vu_x = 122;
+    bool vu_fits = (156 - vu_x) >= 12;
+    set_changed_width(objects.player_pos, pos_w);
     set_changed_text(objects.player_pos, pos_s);
     set_changed_text_color(objects.player_pos, lv_color_hex((m->play_state == 2u) ? UI_HEX_MUTE
                                                             : (silent ? UI_HEX_AMBER : UI_HEX_TEXT)));
+    set_changed_x(objects.player_tot, tot_x);
+    set_changed_width(objects.player_tot, 157 - tot_x);
     set_changed_text(objects.player_tot, tot_s);
+    set_hidden(objects.player_vu_l, !vu_fits);
+    set_hidden(objects.player_vu_r, !vu_fits);
+    if (vu_fits) {
+        set_changed_x(objects.player_vu_l, vu_x);
+        set_changed_x(objects.player_vu_r, vu_x);
+        set_changed_width(objects.player_vu_l, 156 - vu_x);
+        set_changed_width(objects.player_vu_r, 156 - vu_x);
+    }
     set_changed_bar_value(objects.player_vu_l, (int32_t)m->play_vu_l);
     set_changed_bar_value(objects.player_vu_r, (int32_t)m->play_vu_r);
     set_changed_bar_value(objects.player_prog, pct);
@@ -2312,12 +2413,20 @@ static void bind_settings(const ui_model_t *m)
     if (sel_disp < 0) sel_disp = 0;
     if (sel_disp > UI_SET_COUNT - 1) sel_disp = UI_SET_COUNT - 1;
 
+    /* "Settings 10 / 14" (the bar tightens it to "10/14"); where even that would cut the title (German, or
+     * Italian with headphones plugged) the row number alone */
     char sub[12];
-    lv_snprintf(sub, sizeof(sub), "%d / %d", sel_disp + 1, UI_SET_COUNT);
+    const char *set_title = ui_tr_lang(lang, UI_STR_SETTINGS);
+    lv_snprintf(sub, sizeof(sub), "%d/%d", sel_disp + 1, UI_SET_COUNT);
+    if (text_w(set_title, &ui_font_sm) + 4 + text_w(sub, &ui_font_sm) > status_max_x(m, 0, 0) - 3) {
+        lv_snprintf(sub, sizeof(sub), "%d", sel_disp + 1);
+    } else {
+        lv_snprintf(sub, sizeof(sub), "%d / %d", sel_disp + 1, UI_SET_COUNT);
+    }
     bind_status_bar(objects.set_bar, objects.set_bar_ic, objects.set_bar_l, objects.set_bar_sub,
                     objects.set_bar_r, objects.set_bar_hp, objects.set_batt,
                     objects.set_batt_fill, objects.set_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_SETTINGS), sub, NULL, 0);
+                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, set_title, sub, NULL, 0);
 
     lv_obj_t *rows[3] = { objects.set_row_0, objects.set_row_1, objects.set_row_2 };
     lv_obj_t *lbls[3] = { objects.set_lbl_0, objects.set_lbl_1, objects.set_lbl_2 };
@@ -2373,8 +2482,8 @@ static void bind_settings(const ui_model_t *m)
                 set_changed_text_color(vals[r], lv_color_hex((idx == 8 && sel && m->vbus_present) ? UI_HEX_CYAN : UI_HEX_DIM));
             }
         }
+        /* the value takes its text width, the label the rest of the row ("Voice trigger" next to "Off") */
         int32_t vw = lv_text_get_width(val_str, (uint32_t)lv_strlen(val_str), &ui_font_sm, 0) + 2;
-        if (vw < 54) vw = 54;
         if (vw > 96) vw = 96;
         int32_t vx = 146 - vw;
         int32_t lw = vx - 8;
@@ -2521,8 +2630,14 @@ static void bind_usb(const ui_model_t *m)
                     objects.usb_bar_r, objects.usb_bar_hp, objects.usb_batt,
                     objects.usb_batt_fill, objects.usb_batt_nub,
                     m, UI_COL_BAR, UI_COL_CYAN, UI_ICON_NONE, UI_COL_TEXT, "USB", NULL, NULL, 1);
-    set_changed_text(objects.usb_title, ui_tr_lang(lang, UI_STR_SET_USB_DISK));
-    set_changed_text(objects.usb_eject_lbl, ui_tr_lang(lang, UI_STR_USB_EJECT));
+    set_headline(objects.usb_title, ui_tr_lang(lang, UI_STR_SET_USB_DISK), USB_TITLE_PAD);
+    const char *eject = ui_tr_lang(lang, UI_STR_USB_EJECT);
+    int32_t ej_w = text_w(eject, &ui_font_sm) + 2;
+    if (ej_w < 112) ej_w = 112;                 /* eez layout: x 44, w 112 */
+    if (ej_w > 152) ej_w = 152;
+    set_changed_x(objects.usb_eject_lbl, 156 - ej_w);
+    set_changed_width(objects.usb_eject_lbl, ej_w);
+    set_changed_text(objects.usb_eject_lbl, eject);
     char tx_s[16], rx_s[16], tx_f[24], rx_f[24], bp[12];
     ui_format_bytes_short(tx_s, (int)sizeof(tx_s), m->usb_tx_bytes);
     ui_format_bytes_short(rx_s, (int)sizeof(rx_s), m->usb_rx_bytes);
@@ -2535,17 +2650,22 @@ static void bind_usb(const ui_model_t *m)
     set_changed_text_color(objects.usb_tx_lbl, lv_color_hex(m->usb_read_act ? UI_HEX_CYAN : UI_HEX_DIM));
     set_changed_text(objects.usb_rx_lbl, rx_f);
     set_changed_text_color(objects.usb_rx_lbl, lv_color_hex(m->usb_write_act ? UI_HEX_AMBER : UI_HEX_DIM));
+    /* "+ 72%" sits left of the eject hint; a long hint (Dutch, Russian) leaves no room and the status bar's
+     * battery icon carries the charge alone */
+    set_hidden(objects.usb_batt_lbl, text_w(bp, &ui_font_sm) > 156 - ej_w - 4 - 4);
     set_changed_text(objects.usb_batt_lbl, bp);
 }
 
-/* eez layout: line 1 y 41, line 2 y 53 (bt_prog is only shown in the transfer view). The transfer view packs name,
- * bar and sizes into the same rows: name y 40, bar y 54..56, sizes y 56 (ink clear of the footer at y 67). */
-#define BT_L1_Y        41
-#define BT_L2_Y        53
-#define BT_L1_XFER_Y   40
-#define BT_BAR_XFER_Y  54
+/* eez layout, label y = top of the ui_font_sm line box (capitals 4 rows lower): line 1 y 39, line 2 y 52 (bt_prog
+ * is only shown in the transfer view). The transfer view packs name, bar and sizes into the same rows: name y 38
+ * (2 rows clear of the underscore in "HW_76"), bar rows 53..55, sizes y 55 (capitals 59..66, the footer's start
+ * at row 69). */
+#define BT_L1_Y        39
+#define BT_L2_Y        52
+#define BT_L1_XFER_Y   38
+#define BT_BAR_XFER_Y  53
 #define BT_BAR_XFER_H  3
-#define BT_L2_XFER_Y   56
+#define BT_L2_XFER_Y   55
 
 static void bind_bt(const ui_model_t *m)
 {
@@ -2577,7 +2697,7 @@ static void bind_bt(const ui_model_t *m)
     uint32_t l2_col = UI_HEX_MUTE;
     if (m->bt_prompt) {
         lv_snprintf(l2s, sizeof(l2s), ui_tr_bt_lang(lang, UI_BT_STR_PAIR_Q_FMT), (unsigned)m->bt_prompt_s);
-        set_changed_text(objects.bt_name_lbl, m->bt_digits);
+        set_headline(objects.bt_name_lbl, m->bt_digits, BT_NAME_PAD);
         set_changed_text(objects.bt_l1_lbl, m->bt_peer);
         set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_TEXT));
         set_changed_text(objects.bt_l2_lbl, l2s);
@@ -2595,14 +2715,14 @@ static void bind_bt(const ui_model_t *m)
         l2 = ui_tr_bt_lang(lang, UI_BT_STR_BONDED);
         l2_col = UI_HEX_GREEN;
     }
-    set_changed_text(objects.bt_name_lbl, m->bt_name[0] ? m->bt_name : "HW_76");
+    set_headline(objects.bt_name_lbl, m->bt_name[0] ? m->bt_name : "HW_76", BT_NAME_PAD);
     if (!xfer_view) {               /* the transfer view sets its own line 2 (one text per bind: no redraw) */
         set_changed_text(objects.bt_l2_lbl, l2);
         set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(l2_col));
     }
     set_changed_text(objects.bt_footer, ui_tr_lang(lang, UI_STR_BT_FOOTER));
 #else
-    set_changed_text(objects.bt_name_lbl, m->bt_name[0] ? m->bt_name : "HW_76");
+    set_headline(objects.bt_name_lbl, m->bt_name[0] ? m->bt_name : "HW_76", BT_NAME_PAD);
     if (!xfer_view) {
         set_changed_text(objects.bt_l2_lbl, ui_tr_lang(lang, UI_STR_BT_OPEN_APP));
         set_changed_text_color(objects.bt_l2_lbl, lv_color_hex(UI_HEX_MUTE));   /* after a transfer's sizes */
@@ -2628,6 +2748,16 @@ static void bind_bt(const ui_model_t *m)
     } else if (m->bt_state == 1u) {
         char cs[52];
         lv_snprintf(cs, sizeof(cs), ui_tr_lang(lang, UI_STR_BT_CONNECTED_FMT), m->bt_peer[0] ? m->bt_peer : ui_tr_lang(lang, UI_STR_PHONE));
+        if (m->bt_peer[0] == '\0' && text_w(cs, &ui_font_sm) > lv_obj_get_style_width(objects.bt_l1_lbl, LV_PART_MAIN)) {
+            /* no peer name and "Connected · Phone" does not fit (French, Dutch): "Connected" says it all */
+            for (int i = 0; cs[i] != '\0'; i++) {
+                if ((uint8_t)cs[i] == 0xC2u && (uint8_t)cs[i + 1] == 0xB7u) {
+                    while (i > 0 && cs[i - 1] == ' ') i--;
+                    cs[i] = '\0';
+                    break;
+                }
+            }
+        }
         set_changed_text(objects.bt_l1_lbl, cs);
         set_changed_text_color(objects.bt_l1_lbl, lv_color_hex(UI_HEX_GREEN));
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID

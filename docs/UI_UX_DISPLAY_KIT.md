@@ -36,7 +36,7 @@ Three 4-bit anti-aliased LVGL v9 fonts (~`14.8 KiB` combined glyph bitmaps) are 
 | `ui_font_sm` | Noto Sans Medium **11 px** | ~24–28 chars | Top status bar, durations, badges, bottom hint bar | `2.3 KiB` |
 
 - **Tabular numerals:** Digits `0..9` share a uniform advance width so live recording and playback timers never jitter horizontally.
-- **Included European scripts & UI symbols:** Full **Latin-1 Supplement** (`U+00A0..U+00FF`: German `ä ö ü Ä Ö Ü ß`, French, Spanish, Italian, Portuguese, Nordic, `« » ± · ×`), **Latin Extended-A** (`U+0100..U+017F` + Romanian `Ș ș Ț ț`: Polish, Czech, Slovak, Hungarian, Turkish, Croatian, Baltic), **Greek** (`U+0386..U+03CE`), **Cyrillic** (`U+0400..U+045F` + Ukrainian `Ґ ґ`), European punctuation (`– — ‘ ’ “ ” „ … €`), and UI symbols (`− ■ ▲ ▶ ▼ ◀ ● ✓`).
+- **Included European scripts & UI symbols:** Full **Latin-1 Supplement** (`U+00A0..U+00FF`: German `ä ö ü Ä Ö Ü ß`, French, Spanish, Italian, Portuguese, Nordic, `« » ± · ×`), **Latin Extended-A** (`U+0100..U+017F` + Romanian `Ș ș Ț ț`: Polish, Czech, Slovak, Hungarian, Turkish, Croatian, Baltic), **Greek** (`U+0386..U+03CE`), **Cyrillic** (`U+0400..U+045F` + Ukrainian `Ґ ґ`), European punctuation (`– — ‘ ’ “ ” „ … €`), and UI symbols (`− ■ ▲ ▶ ▼ ◀ ● ✓`). The generator stops when neither the text font nor the symbol font has a requested character, instead of baking in an empty box.
 - **Automatic truncation:** LVGL `LV_LABEL_LONG_DOT` handles clean ellipsis truncation on long names.
 
 ---
@@ -72,11 +72,21 @@ All interactions use physical buttons + 1 hardware slide switch (`1 kHz` IRQ SAR
 | **VOL+ / VOL-** | Side (`PD0` ladder) | Adjust headphone/speaker volume (32-step log dB curve); adjust values in Settings |
 | **POWER (ON/OFF)** | Side (`PMU 0x31`) | Short press: wake / blank screen; hold 2 s: power off (or charging standby while on USB) |
 
+**Pocket lock:** while the display is off, only **POWER** wakes it and the other keys do nothing, so the recorder can ride in a pocket. The player makes one exception: **VOL+ / VOL-** and **OK** (play/pause) still work with the display off, and the display stays off. PREV, NEXT and BACK stay locked.
+
 ---
 
 ## 5. Practical Design Guidelines for `0.96"` (`160×80`)
 
 1. **Dark-mode first:** Deep navy-black (`#070B14`) with crisp white/cyan/amber accents maximizes legibility on a tiny backlit TFT and blends with the bezel.
-2. **Smartwatch glance density:** Keep 2–3 information zones per screen — a compact `13 px` top status bar, one hero focus zone (`22 px` timer, spectrogram, or 3-row list), and a subtle `13 px` footer hint.
+2. **Smartwatch glance density:** Keep 2–3 information zones per screen — a compact `14 px` top status bar, one hero focus zone (`22 px` timer, spectrogram, or 3-row list), and a subtle `15 px` footer hint.
 3. **Filled pills over wireframe boxes:** Use rounded solid pills (`UI_COL_PILL` / `UI_COL_TILE`) for focus states rather than dim `1 px` borders.
-4. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/cassini.eez-project`](../open_fw/cassini.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.
+4. **Give text its whole line:** a label clips its text to its own box, and a font's line box is taller than its capitals. Size and place labels from the line metrics below, so descenders (`g j p q y`, `_`, `,`) and accents on capitals are both drawn. `make -C open_fw test-host` fails on any label that loses a row of glyph ink, is cut or shortened, or touches another label, in any of the 18 languages (see [LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md), section 5).
+
+   | Font | Line box | Baseline below box top | Capitals | Accented capitals | Descenders |
+   | :--- | :---: | :---: | :---: | :---: | :---: |
+   | `ui_font_sm` | `16 px` | `12 px` | `8 px` | `11 px` | `3 px` |
+   | `ui_font_md` | `20 px` | `15 px` | `10 px` | `14 px` (`ĥ`: `15 px`) | `4 px` |
+   | `ui_font_lg` | `31 px` | `24 px` | `15 px` | `22 px` | `5 px` |
+
+5. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/cassini.eez-project`](../open_fw/cassini.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.

@@ -223,6 +223,10 @@ static void str_copy_cap(char *dst, int cap, const char *src)
         dst[i] = src[i];
         i++;
     }
+    /* cut at a UTF-8 character boundary (toasts: m->toast_msg is 40 bytes) */
+    while (i > 0 && src[i] != '\0' && ((uint8_t)src[i] & 0xC0u) == 0x80u) {
+        i--;
+    }
     dst[i] = '\0';
 }
 
@@ -416,6 +420,12 @@ static void player_keys_resync(player_keys_t *s, key_id_t initial, uint32_t now_
     player_keys_init(s, initial, now_ms);
     s->track_first = tf;
     s->has_cwx     = cw;
+}
+
+/* Pocket lock (display off): the keys that still act; any other key reads as an unknown one and is ignored. */
+static key_id_t pocket_lock_key(key_id_t k)
+{
+    return (k == KEY_NONE || k == KEY_VOL_UP || k == KEY_VOL_DOWN || k == KEY_ENTER) ? k : KEY_UNKNOWN;
 }
 
 static int time_reached(uint32_t now_ms, uint32_t when_ms)
@@ -1218,6 +1228,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     int      hp_cand          = hp_in;
     uint32_t hp_cand_since    = millis();
     int      prev_show_player = 1;
+    int      prev_blind       = 0;
     int      ui_dirty            = 1;
     int      ret_code            = 0;
     int      any_audio_decoded   = 0;
@@ -1251,8 +1262,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         if (seek_stop_pending && (uint32_t)(now - seek_stop_at) > 120u) {
             seek_stop_pending = 0u;
         }
-        if (!show_player) {
-            /* Screen is off (or power-off hold active): button presses are no-ops. */
+        /* Pocket lock. With the display off, VOL+/- and OK still act (volume, play/pause) and the display stays
+         * off; LEFT, RIGHT and BACK are ignored until the POWER key wakes it. During the power-off hold no key
+         * acts. A key held while the display goes off or comes back on is ignored until it is released. */
+        int blind = !show_player && ui_screen_is_off();
+        if (blind != prev_blind || (!show_player && !blind)) {
             if (keys.track_first && scrub.speed && scrub.target != 1) {
                 scrub_set_speed(&scrub, 1);
                 ui_dirty = 1;
@@ -1261,7 +1275,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             ok_from_scrub     = 0u;
             key_id_t held_now = keys_flush_events();
             player_keys_resync(&keys, held_now, now);
-        } else {
+        }
+        prev_blind = blind;
+        if (show_player || blind) {
             key_event_t ev;
             while (keys_peek_event(&ev)) {
                 act = player_keys_tick(&keys, ev.t_ms);
@@ -1269,7 +1285,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     act_t_ms = ev.t_ms;
                     break;
                 }
-                if (ev.pressed && keys.held != KEY_NONE && ev.key != keys.held) {
+                key_id_t ev_key = blind ? pocket_lock_key(ev.key) : ev.key;
+                if (ev.pressed && keys.held != KEY_NONE && ev_key != keys.held) {
                     act = player_keys_edge(&keys, KEY_NONE, ev.t_ms);
                     if (act != PLAYER_ACT_NONE) {
                         act_t_ms = ev.t_ms;
@@ -1278,16 +1295,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 }
                 if (!keys_pop_event(&ev)) break;
                 if (ev.pressed) {
-                    if (ev.key == KEY_ENTER && seek_stop_pending &&
+                    if (ev_key == KEY_ENTER && seek_stop_pending &&
                         (uint32_t)(ev.t_ms - seek_stop_at) <= 120u) {
                         ok_from_scrub     = 1u;
                         seek_stop_pending = 0u;
-                    } else if (ev.key != KEY_ENTER) {
+                    } else if (ev_key != KEY_ENTER) {
                         seek_stop_pending = 0u;
                         ok_from_scrub     = 0u;
                     }
                 }
-                act = player_keys_edge(&keys, ev.pressed ? ev.key : KEY_NONE, ev.t_ms);
+                act = player_keys_edge(&keys, ev.pressed ? ev_key : KEY_NONE, ev.t_ms);
                 if (act != PLAYER_ACT_NONE) {
                     act_t_ms = ev.t_ms;
                     break;
@@ -1296,7 +1313,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             if (act == PLAYER_ACT_NONE) {
                 key_id_t stable = KEY_NONE;
                 if (keys_take_resync(&stable)) {
-                    player_keys_resync(&keys, stable, now);
+                    player_keys_resync(&keys, blind ? pocket_lock_key(stable) : stable, now);
                     if (keys.track_first && scrub.speed && scrub.target != 1) {
                         scrub_set_speed(&scrub, 1);
                         ui_dirty = 1;
@@ -1305,6 +1322,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     ok_from_scrub     = 0u;
                 } else {
                     stable = keys_state(NULL);
+                    if (blind) stable = pocket_lock_key(stable);
                     if (stable != keys.held && !keys_event_pending()) {
                         if (stable == KEY_NONE) {
                             act = player_keys_edge(&keys, KEY_NONE, now);
@@ -1320,6 +1338,14 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 }
                 if (act == PLAYER_ACT_NONE) {
                     act = player_keys_tick(&keys, now);
+                }
+            }
+            if (blind) {
+                /* no transcript view to toggle on a dark display: a long OK is play/pause too */
+                if (act == PLAYER_ACT_TOGGLE_CWX) {
+                    act = PLAYER_ACT_PLAY_PAUSE;
+                } else if (act != PLAYER_ACT_PLAY_PAUSE && act != PLAYER_ACT_VOL_UP && act != PLAYER_ACT_VOL_DOWN) {
+                    act = PLAYER_ACT_NONE;
                 }
             }
         }

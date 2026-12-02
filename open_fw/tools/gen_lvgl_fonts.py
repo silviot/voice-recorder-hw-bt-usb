@@ -30,6 +30,7 @@ SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import argparse
+import unicodedata
 import math
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -99,7 +100,11 @@ EXTRA_CODEPOINTS = [
     0xE004,  # PUA: BT / Sync tile icon
     0xE005,  # PUA: Shuffle badge/icon
     0xE006,  # PUA: Headphones icon
+    0xE007,  # PUA: Microphone icon (empty recordings list)
 ]
+
+
+PUA_FIRST, PUA_LAST = 0xE000, 0xE007     # hand-drawn icons (_pua_hit), in ui_font_sm / ui_font_md only
 
 
 def pick_font(override: str | None, candidates: list[str]) -> str:
@@ -252,6 +257,19 @@ def _pua_hit(cp: int, x: float, y: float, s: float) -> bool:
             return True
         return False
 
+    if cp == 0xE007:  # MIC: capsule in a U cradle on a stem and foot
+        t = max(1.1, 0.10 * s)
+        if _in_rrect(x, y, 0.35 * s, 0.0, 0.30 * s, 0.58 * s, 0.15 * s):
+            return True
+        d = math.hypot(x - 0.50 * s, y - 0.40 * s)
+        if y >= 0.40 * s and (0.34 * s - t) <= d <= 0.34 * s:
+            return True
+        if _in_rect(x, y, 0.16 * s, 0.30 * s, t, 0.10 * s) or _in_rect(x, y, 0.84 * s - t, 0.30 * s, t, 0.10 * s):
+            return True
+        if _in_rect(x, y, 0.50 * s - t * 0.5, 0.72 * s, t, 0.20 * s):
+            return True
+        return _in_rect(x, y, 0.30 * s, 0.92 * s - t * 0.5, 0.40 * s, t)
+
     return False
 
 
@@ -320,14 +338,35 @@ def render_pua_glyph(cp: int, px_size: int, ascent: int, gamma: float):
     return (gw, gh, ofs_x, ofs_y, adv, bytes(packed))
 
 
+def has_glyph(font: ImageFont.FreeTypeFont, ch: str) -> bool:
+    """True when the font has its own glyph for ch (Pillow draws the .notdef box for a missing one)."""
+    mask = font.getmask(ch)
+    if mask.getbbox() is None:
+        return True                          # a blank glyph (space, soft hyphen): .notdef is never blank here
+    notdef = font.getmask("\U0010FFFF")     # a noncharacter: always .notdef
+    return mask.size != notdef.size or bytes(mask) != bytes(notdef)
+
+
 def render_glyph(font: ImageFont.FreeTypeFont, sym_font: ImageFont.FreeTypeFont,
                  cp: int, px_size: int, ascent: int, line_height: int,
                  digit_adv: int, gamma: float = 0.82):
-    if 0xE000 <= cp <= 0xE006:
+    if PUA_FIRST <= cp <= PUA_LAST:
         return render_pua_glyph(cp, px_size, ascent, gamma)
 
     ch = chr(cp)
+    if unicodedata.category(ch) == "Cn":
+        return (0, 0, 0, 0, 0, b"")          # unassigned hole in a contiguous range (U+038B, U+03A2, ...)
+    # Geometric shapes and dingbats come from the symbol font. Any other character comes from the text font, or
+    # from the symbol font when the text font does not have it (Noto Sans has no U+2212 MINUS SIGN). A character
+    # that neither font has stops the build: Pillow would silently bake the font's empty-box glyph instead.
     use_font = sym_font if cp >= 0x2500 else font
+    fallback = False
+    if not has_glyph(use_font, ch):
+        other = font if use_font is sym_font else sym_font
+        if not has_glyph(other, ch):
+            raise SystemExit(f"gen_lvgl_fonts: U+{cp:04X} is in neither {font.path} nor {sym_font.path}")
+        use_font = other
+        fallback = True
     raw_adv = max(1, int(round(use_font.getlength(ch))))
     adv = digit_adv if ("0" <= ch <= "9") else raw_adv
 
@@ -339,7 +378,11 @@ def render_glyph(font: ImageFont.FreeTypeFont, sym_font: ImageFont.FreeTypeFont,
     h_canv = line_height + pad * 2
     img = Image.new("L", (w_canv, h_canv), 0)
     draw = ImageDraw.Draw(img)
-    draw.text((pad, pad), ch, font=use_font, fill=255)
+    if fallback:
+        # Sit the borrowed glyph on the text font's baseline (the two fonts' ascents differ).
+        draw.text((pad, pad + ascent), ch, font=use_font, fill=255, anchor="ls")
+    else:
+        draw.text((pad, pad), ch, font=use_font, fill=255)
     bbox = img.getbbox()
     if bbox is None:
         return (0, 0, 0, 0, adv, b"")
@@ -404,7 +447,7 @@ def build_font(name: str, ttf_path: str, sym_path: str, px_size: int, gamma: flo
     # Final sparse cmap for punctuation & UI symbols
     extra_gid_start = len(dscs)
     extra_cps = EXTRA_CODEPOINTS if include_pua else [
-        cp for cp in EXTRA_CODEPOINTS if not (0xE000 <= cp <= 0xE006)
+        cp for cp in EXTRA_CODEPOINTS if not (PUA_FIRST <= cp <= PUA_LAST)
     ]
     extra_min = extra_cps[0]
     extra_max = extra_cps[-1]

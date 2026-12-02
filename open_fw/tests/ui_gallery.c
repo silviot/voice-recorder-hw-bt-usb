@@ -1,7 +1,7 @@
 /*
  * UI gallery and text-fit audit for the Cassini OpenFW 160x80 UI (host program).
  *
- * Renders about 190 UI states per language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
+ * Renders about 250 UI states per language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
  * screens, lcd_st7735s.c behind the LCD mock) and, for every state:
  *   - optionally writes the panel as a 160x80 PPM (tools/ui_gallery_sheets.py turns them into contact sheets);
  *   - walks the LVGL object tree and reports every visible label whose text does not fit (see audit_label()).
@@ -163,6 +163,7 @@ static int         g_glyph_n;
  *   PARENTCUT  the text is inside its label but an ancestor (or the panel edge) cuts it
  *   VCUT       rows of glyph ink lost above/below: top=, bot=, and base= rows lost from letters without descender
  *   OVERLAP    glyphs of two labels on the screen touch the same pixels
+ *   TOOLONG    a toast text longer than ui_model_t.toast_msg (set_toast())
  */
 static void audit_label(lv_obj_t *o, uint8_t lang, const char *tag, int on_screen)
 {
@@ -889,6 +890,11 @@ static void sweep_settings(uint8_t lang)
     m.cfg.skip_mode = UI_SKIP_TRACK;
     show(UI_SCR_SETTINGS, &m, "set_skip_track");
     m = fresh(lang);
+    m.set_sel = 9;
+    m.set_scroll = 7;
+    m.hp_plugged = 1;
+    show(UI_SCR_SETTINGS, &m, "set_09_hp_plugged");
+    m = fresh(lang);
     m.set_sel = 8;
     m.set_scroll = 6;
     m.vbus_present = 1;
@@ -1003,7 +1009,7 @@ static void sweep_bt(uint8_t lang)
     for (int sel = 0; sel < 2; sel++) {
         m = fresh(lang);
         lb[0] = ui_tr_bt_lang(lang, UI_BT_STR_PHONE_SYNC);
-        vl[0] = "Q:3";
+        vl[0] = "3";
         cl[0] = 3;
         lb[1] = ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES);
         vl[1] = ui_tr_lang(lang, UI_STR_ON);
@@ -1011,6 +1017,27 @@ static void sweep_bt(uint8_t lang)
         set_list(&m, "Bluetooth", 2, lb, vl, cl, sel, ui_tr_bt_lang(lang, sel ? UI_BT_STR_DESC_HP : UI_BT_STR_DESC_PHONE));
         snprintf(tag, sizeof(tag), "btmenu_s%d", sel);
         show(UI_SCR_LIST, &m, tag);
+    }
+    {   /* the Phone row's footer while recordings wait: "3 unsynced", "In queue: 4" */
+        char foot[64];
+        m = fresh(lang);
+        lb[0] = ui_tr_bt_lang(lang, UI_BT_STR_PHONE_SYNC);
+        vl[0] = "3";
+        cl[0] = 3;
+        lb[1] = ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES);
+        vl[1] = "";
+        cl[1] = 2;
+        snprintf(foot, sizeof(foot), ui_tr_lang(lang, UI_STR_UNSYNCED_FMT), 3u);
+        set_list(&m, "Bluetooth", 2, lb, vl, cl, 0, foot);
+        show(UI_SCR_LIST, &m, "btmenu_unsynced");
+        vl[0] = "99";
+        snprintf(foot, sizeof(foot), ui_tr_bt_lang(lang, UI_BT_STR_IN_QUEUE_FMT), 99u);
+        set_list(&m, "Bluetooth", 2, lb, vl, cl, 0, foot);
+        show(UI_SCR_LIST, &m, "btmenu_queue");
+        vl[0] = "100%";
+        cl[0] = 1;
+        set_list(&m, "Bluetooth", 2, lb, vl, cl, 0, ui_tr_bt_lang(lang, UI_BT_STR_DESC_PHONE));
+        show(UI_SCR_LIST, &m, "btmenu_xfer");
     }
     static const ui_bt_str_id_t st[] = { UI_BT_STR_STARTING, UI_BT_STR_PAIRING, UI_BT_STR_CONNECTING,
                                          UI_BT_STR_LINK_STALLED, UI_BT_STR_RECONNECTING, UI_BT_STR_NOT_CONNECTED,
@@ -1041,7 +1068,7 @@ static void sweep_bt(uint8_t lang)
             vl[0] = ui_tr_lang(lang, sel ? UI_STR_ON : UI_STR_OFF);
             cl[0] = 2;
             lb[1] = dev;
-            vl[1] = "44.1k bp53";
+            vl[1] = "\xE2\x9C\x93";
             cl[1] = 2;
             lb[2] = ui_tr_bt_lang(lang, UI_BT_STR_DISCONNECT);
             vl[2] = "";
@@ -1066,6 +1093,45 @@ static void sweep_bt(uint8_t lang)
     }
 }
 
+/* The headphones screen shows its messages ("Search done", "Pairing failed") in the footer as well as in a toast
+ * (src/main.c hp_msg_text()). */
+static void sweep_hp_messages(uint8_t lang)
+{
+    static const ui_bt_str_id_t msgs[] = {
+        UI_BT_STR_SEARCH_DONE, UI_BT_STR_SEARCH_FAILED, UI_BT_STR_BONDED, UI_BT_STR_PAIR_FAILED,
+        UI_BT_STR_PAIR_REFUSED, UI_BT_STR_HP_CONNECTED, UI_BT_STR_CONNECT_FAILED, UI_BT_STR_HP_DISCONNECTED,
+        UI_BT_STR_RECONNECTING, UI_BT_STR_HP_FORGOTTEN, UI_BT_STR_PAIR_UNAVAIL, UI_BT_STR_LINK_STALLED_RECONN,
+        UI_BT_STR_HP_NOT_READY, UI_BT_STR_NOT_IN_BUILD, UI_BT_STR_HP_PAIR_AGAIN, UI_BT_STR_BT_FAULT,
+    };
+    const char *lb[2], *vl[2];
+    uint8_t cl[2] = { 2, 1 };
+    char tag[40];
+    for (unsigned k = 0; k < sizeof(msgs) / sizeof(msgs[0]); k++) {
+        ui_model_t m = fresh(lang);
+        lb[0] = ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES);
+        vl[0] = ui_tr_lang(lang, UI_STR_ON);
+        lb[1] = ui_tr_bt_lang(lang, UI_BT_STR_SEARCH);
+        vl[1] = "";
+        set_list(&m, ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES), 2, lb, vl, cl, 0, ui_tr_bt_lang(lang, msgs[k]));
+        snprintf(tag, sizeof(tag), "hp_msg_%u", k);
+        show(UI_SCR_LIST, &m, tag);
+    }
+}
+
+/* ui_model_t.toast_msg is a 40-byte buffer; the firmware cuts a longer text short (TOOLONG). */
+static void set_toast(ui_model_t *m, const char *msg, const char *tag)
+{
+    if (strlen(msg) >= sizeof(m->toast_msg)) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "%u bytes, max %u", (unsigned)strlen(msg), (unsigned)sizeof(m->toast_msg) - 1u);
+        finding(k_lang_tag[m->cfg.lang], tag, "TOOLONG", detail, msg);
+    }
+    size_t n = strlen(msg) < sizeof(m->toast_msg) ? strlen(msg) : sizeof(m->toast_msg) - 1u;
+    while (n > 0u && msg[n] != '\0' && ((uint8_t)msg[n] & 0xC0u) == 0x80u) n--;   /* as copy_cstr() does */
+    memcpy(m->toast_msg, msg, n);
+    m->toast_msg[n] = '\0';
+}
+
 /* Every toast the firmware can raise, over Home. */
 static void sweep_toasts(uint8_t lang)
 {
@@ -1079,22 +1145,22 @@ static void sweep_toasts(uint8_t lang)
         UI_BT_STR_PAIR_REFUSED, UI_BT_STR_HP_CONNECTED, UI_BT_STR_CONNECT_FAILED, UI_BT_STR_HP_DISCONNECTED,
         UI_BT_STR_HP_FORGOTTEN, UI_BT_STR_LINK_STALLED_RECONN, UI_BT_STR_HP_NOT_READY, UI_BT_STR_NOT_IN_BUILD,
         UI_BT_STR_HP_NOT_CONNECTED, UI_BT_STR_HP_PAUSED, UI_BT_STR_LOWBATT_BT_OFF, UI_BT_STR_HP_PAIR_AGAIN,
-        UI_BT_STR_HP_SPK_ONLY, UI_BT_STR_SYNC_DEFER_OFF, UI_BT_STR_BONDED,
+        UI_BT_STR_HP_SPK_ONLY, UI_BT_STR_SYNC_DEFER_OFF, UI_BT_STR_BONDED, UI_BT_STR_RECONNECTING,
     };
     ui_model_t m;
     char tag[40];
     for (unsigned k = 0; k < sizeof(toasts) / sizeof(toasts[0]); k++) {
         m = fresh(lang);
-        snprintf(m.toast_msg, sizeof(m.toast_msg), "%s", ui_tr_lang(lang, toasts[k]));
-        m.toast_col = UI_COL_AMBER;
         snprintf(tag, sizeof(tag), "toast_%u", k);
+        set_toast(&m, ui_tr_lang(lang, toasts[k]), tag);
+        m.toast_col = UI_COL_AMBER;
         show(UI_SCR_HOME, &m, tag);
     }
     for (unsigned k = 0; k < sizeof(bt_toasts) / sizeof(bt_toasts[0]); k++) {
         m = fresh(lang);
-        snprintf(m.toast_msg, sizeof(m.toast_msg), "%s", ui_tr_bt_lang(lang, bt_toasts[k]));
-        m.toast_col = UI_COL_CYAN;
         snprintf(tag, sizeof(tag), "toast_bt_%u", k);
+        set_toast(&m, ui_tr_bt_lang(lang, bt_toasts[k]), tag);
+        m.toast_col = UI_COL_CYAN;
         show(UI_SCR_HOME, &m, tag);
     }
     m = fresh(lang);
@@ -1112,6 +1178,7 @@ static void sweep(uint8_t lang)
     sweep_settings(lang);
     sweep_system(lang);
     sweep_bt(lang);
+    sweep_hp_messages(lang);
     sweep_toasts(lang);
 }
 

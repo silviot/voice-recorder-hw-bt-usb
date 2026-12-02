@@ -291,6 +291,12 @@ int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *m, uint32_t now)
     (void)screen; (void)m;
     return screen_awake_script ? screen_awake_script(now) : 1;
 }
+/* 1: the display is off (pocket lock); 0 with ui_poll_power_button() == 0: the power-off hold screen is up */
+static int power_hold_shown;
+int ui_screen_is_off(void)
+{
+    return !power_hold_shown && screen_awake_script && !screen_awake_script(now_ms);
+}
 
 void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
 {
@@ -688,14 +694,44 @@ static int screen_off_mid_playback(unsigned ms)
 
 static key_id_t keys_while_screen_off(unsigned ms)
 {
-    /* All buttons pressed while screen is off (100..1500 ms) must be no-ops. */
+    /* Every button, pressed while the power-off hold screen is up (100..1500 ms), is a no-op. */
     if (ms >= 200 && ms < 300) return KEY_VOL_UP;
     if (ms >= 400 && ms < 500) return KEY_ENTER;
     if (ms >= 600 && ms < 700) return KEY_RIGHT;
     if (ms >= 800 && ms < 900) return KEY_BACK;
-    /* Key held across the screen wake at 1500 ms must stay ignored until release. */
+    /* Key held across the return to the player at 1500 ms must stay ignored until release. */
     if (ms >= 1400 && ms < 1700) return KEY_VOL_UP;
-    /* Fresh BACK press after wake exits normally. */
+    /* Fresh BACK press afterwards exits normally. */
+    if (ms >= 1900 && ms < 2000) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static key_id_t locked_keys_while_screen_off(unsigned ms)
+{
+    /* Pocket lock: LEFT, RIGHT and BACK pressed while the display is off (100..1500 ms) are no-ops. */
+    if (ms >= 200 && ms < 300) return KEY_RIGHT;
+    if (ms >= 400 && ms < 1000) return KEY_LEFT;      /* a long hold does not start the dial either */
+    if (ms >= 1100 && ms < 1200) return KEY_BACK;
+    /* LEFT held across the wake at 1500 ms stays ignored until release. */
+    if (ms >= 1400 && ms < 1700) return KEY_LEFT;
+    if (ms >= 1900 && ms < 2000) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static key_id_t live_keys_while_screen_off(unsigned ms)
+{
+    /* Pocket lock: VOL+/- and OK act while the display is off (100..1500 ms). */
+    if (ms >= 200 && ms < 300) return KEY_VOL_UP;
+    if (ms >= 400 && ms < 500) return KEY_VOL_UP;
+    if (ms >= 600 && ms < 700) return KEY_VOL_DOWN;
+    if (ms >= 800 && ms < 900) return KEY_ENTER;      /* pause */
+    if (ms >= 1900 && ms < 2000) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static key_id_t long_ok_while_screen_off(unsigned ms)
+{
+    if (ms >= 300 && ms < 900) return KEY_ENTER;      /* 0.6 s hold */
     if (ms >= 1900 && ms < 2000) return KEY_BACK;
     return KEY_NONE;
 }
@@ -1325,16 +1361,50 @@ static void test_scripted_keys(void)
     assert(now_ms < 1200);
     drop_volume_release = 0;
 
-    /* While screen is off, all non-power buttons (and keys held across wake) are no-ops. */
+    /* While the power-off hold screen is up, all buttons (and keys held across its end) are no-ops. */
     memset(&m, 0, sizeof(m));
     m.cfg.spk_vol = 18;
     m.play_has_next = 1;
     reset_run(keys_while_screen_off);
     screen_awake_script = screen_off_mid_playback;
+    power_hold_shown = 1;
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
     assert(m.cfg.spk_vol == 18 && vol_calls == 0);
     assert(flush_calls == 0);
     assert(now_ms >= 1900);
+    power_hold_shown = 0;
+
+    /* Pocket lock, display off: LEFT, RIGHT and BACK (and a key held across the wake) are no-ops. */
+    memset(&m, 0, sizeof(m));
+    m.cfg.spk_vol = 18;
+    m.play_has_next = 1;
+    reset_run(locked_keys_while_screen_off);
+    screen_awake_script = screen_off_mid_playback;
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+    assert(m.cfg.spk_vol == 18 && vol_calls == 0);
+    assert(flush_calls == 0 && max_scrub_speed == 0);
+    assert(now_ms >= 1900);                 /* the BACK at 1100 ms did not leave the player */
+    assert(m.play_state == 2u);             /* the 1 s file played to its end: never paused, never on the dial */
+
+    /* Pocket lock, display off: VOL+/- change the volume and OK pauses, without waking the display. */
+    memset(&m, 0, sizeof(m));
+    m.cfg.spk_vol = 18;
+    m.play_has_next = 1;
+    reset_run(live_keys_while_screen_off);
+    screen_awake_script = screen_off_mid_playback;
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+    assert(m.cfg.spk_vol == 19 && vol_calls == 3);          /* +1 +1 -1 */
+    assert(m.play_state == 1u);                             /* paused by OK at 800 ms, still paused at BACK */
+    assert(now_ms >= 1900);
+
+    /* A long OK with the display off pauses like a short one. */
+    memset(&m, 0, sizeof(m));
+    m.cfg.spk_vol = 18;
+    m.play_has_next = 1;
+    reset_run(long_ok_while_screen_off);
+    screen_awake_script = screen_off_mid_playback;
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+    assert(m.play_state == 1u && vol_calls == 0);
     screen_awake_script = NULL;
 
     key_script = NULL;

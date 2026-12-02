@@ -277,7 +277,7 @@ const char *ui_icon_glyph(ui_icon_t icon)
     case UI_ICON_BT:      return "\xEE\x80\x84"; /* U+E004 PUA Bluetooth */
     case UI_ICON_SHUFFLE: return "\xEE\x80\x85"; /* U+E005 PUA shuffle */
     case UI_ICON_USB:     return "USB";
-    case UI_ICON_MIC:     return "MIC";
+    case UI_ICON_MIC:     return "\xEE\x80\x87"; /* U+E007 PUA microphone */
     default:              return "";
     }
 }

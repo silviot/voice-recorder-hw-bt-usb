@@ -50,7 +50,7 @@
 
 /* Shared UI Chrome Dimensions (adapt cleanly to larger displays) */
 #if BOARD_UI_COMPACT
-#define BOARD_UI_BAR_H          13
+#define BOARD_UI_BAR_H          14
 #define BOARD_UI_FOOTER_H       13
 #define BOARD_UI_LIST_ROWS      3
 #define BOARD_UI_ROW_H          16

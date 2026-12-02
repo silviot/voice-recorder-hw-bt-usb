@@ -1097,7 +1097,7 @@ def t2_f14_04(w: Path) -> Tuple[bool, str]:
     m3_ok = (
         m3.get("home_books_dot") == 1
         and m3.get("home_books_obj_w", 999) <= 154
-        and m3.get("home_books_obj_h", 999) <= 14
+        and m3.get("home_books_obj_h", 999) <= 16      # one ui_font_sm line box (16 px): the detail never wraps
         and m3.get("home_books_tw", 999) <= 154
         and ("..." in m3.get("home_books_long", "") or "\u2026" in m3.get("home_books_long", ""))
         and "1:15:28" in m3.get("home_last_d1", "")
@@ -1120,7 +1120,7 @@ def t2_f14_04(w: Path) -> Tuple[bool, str]:
         and d2.startswith("An Extremely")
         and ("..." in d2 or "\u2026" in d2)
         and s["home_d1_w"][2] <= 154
-        and s["home_d1_h"][2] <= 14
+        and s["home_d1_h"][2] <= 16        # one ui_font_sm line box
         and s["home_d1_tw"][2] <= 154
         and s["home_d1_dot"][2] == 1
     )

@@ -580,6 +580,11 @@ int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *model, uint32_t now)
     return !g_screen_off && g_ui_screen != UI_SCR_POWER;
 }
 
+int ui_screen_is_off(void)
+{
+    return g_screen_off != SCREEN_AWAKE;
+}
+
 static void backlight_update(void)
 {
     backlight_service();
@@ -627,6 +632,10 @@ static void copy_cstr(char *dst, int cap, const char *src)
     while (src && src[i] != '\0' && (i + 1) < cap) {
         dst[i] = src[i];
         i++;
+    }
+    /* cut at a UTF-8 character boundary: half a character draws as garbage (a 40-byte Cyrillic toast) */
+    while (i > 0 && src[i] != '\0' && ((uint8_t)src[i] & 0xC0u) == 0x80u) {
+        i--;
     }
     dst[i] = '\0';
 }
@@ -3552,11 +3561,16 @@ static void hp_build(const bt_hp_ui_t *u)
         copy_cstr(lbl, (int)sizeof(lbl), u->target_name[0] ? u->target_name : ui_tr_bt_lang(lang, UI_BT_STR_HEADPHONES));
         p = 0;
         val[0] = '\0';
-        if (u->rate) {
+#if OPENFW_BT_BENCH
+        if (u->rate) {      /* bench images: sample rate and SBC bitpool ("44.1k bp53") */
             hp_u32_text(val, &p, (int)sizeof(val), u->rate / 1000u);
             append_str(val, &p, (int)sizeof(val), u->rate == 44100u ? ".1k bp" : "k bp");
             hp_u32_text(val, &p, (int)sizeof(val), u->bp_max);
         }
+#else
+        (void)p;
+        copy_cstr(val, (int)sizeof(val), "\xE2\x9C\x93");   /* connected: the row is for the headset's name */
+#endif
         HP_ROW(HPR_STATUS, 0, lbl, val, 2);
         HP_ROW(HPR_DISCONNECT, 0, ui_tr_bt_lang(lang, UI_BT_STR_DISCONNECT), "", 0);
     } else if (u->link == BT_HP_LINK_CONNECTING) {
@@ -3906,6 +3920,22 @@ static void run_bt_hp_screen(int bench)
 }
 
 /* Bluetooth tile: Phone (XREC sync, unchanged) or Headphones. */
+/* Copy fmt into out with its first "%u" replaced by v ("%u unsynced" -> "3 unsynced"). */
+static void fmt_count(char *out, int cap, const char *fmt, uint32_t v)
+{
+    int p = 0;
+    out[0] = '\0';
+    for (int i = 0; fmt[i] != '\0' && p < cap - 1; i++) {
+        if (fmt[i] == '%' && fmt[i + 1] == 'u') {
+            hp_u32_text(out, &p, cap, v);
+            i++;
+        } else {
+            out[p++] = fmt[i];
+            out[p] = '\0';
+        }
+    }
+}
+
 static void run_bt_choice(void)
 {
     g_ui_screen = UI_SCR_LIST;
@@ -3987,6 +4017,8 @@ static void run_bt_choice(void)
             copy_cstr(g_ui.list_lbl[0], (int)sizeof(g_ui.list_lbl[0]), ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_PHONE_SYNC));
             g_ui.list_val[0][0] = '\0';
             g_ui.list_val_col[0] = 0u;
+            char phone_foot[40];
+            phone_foot[0] = '\0';
             if (g_ui.bt_bg_state == UI_BT_BG_XFER) {
                 if (!g_ui.bt_xfer_up && g_ui.bt_xfer_total > 0u) {
                     char pct_s[8];
@@ -4000,30 +4032,32 @@ static void run_bt_choice(void)
                 }
                 g_ui.list_val_col[0] = 1u;
             } else if (g_ui.bt_bg_state == UI_BT_BG_QUEUE && g_ui.bt_sync_pending > 0u) {
+                /* the row shows the count; the footer says what it counts while the row is selected */
                 char qs[8];
                 int p = 0;
-                append_str(qs, &p, (int)sizeof(qs), "Q:");
                 hp_u32_text(qs, &p, (int)sizeof(qs), g_ui.bt_sync_pending);
-                qs[p] = '\0';
                 copy_cstr(g_ui.list_val[0], (int)sizeof(g_ui.list_val[0]), qs);
                 g_ui.list_val_col[0] = 3u;
+                fmt_count(phone_foot, (int)sizeof(phone_foot),
+                          ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_IN_QUEUE_FMT), g_ui.bt_sync_pending);
             } else if (g_bt_bg.active) {
                 copy_cstr(g_ui.list_val[0], (int)sizeof(g_ui.list_val[0]), ui_tr_lang(g_ui.cfg.lang, UI_STR_ON));
                 g_ui.list_val_col[0] = 2u;
             } else if (g_phone_cfg.auto_sync && g_ui.bt_unsynced_count > 0u) {
                 char qs[8];
                 int p = 0;
-                append_str(qs, &p, (int)sizeof(qs), "Q:");
                 hp_u32_text(qs, &p, (int)sizeof(qs), g_ui.bt_unsynced_count);
-                qs[p] = '\0';
                 copy_cstr(g_ui.list_val[0], (int)sizeof(g_ui.list_val[0]), qs);
                 g_ui.list_val_col[0] = 3u;
+                fmt_count(phone_foot, (int)sizeof(phone_foot),
+                          ui_tr_lang(g_ui.cfg.lang, UI_STR_UNSYNCED_FMT), g_ui.bt_unsynced_count);
             }
             copy_cstr(g_ui.list_lbl[1], (int)sizeof(g_ui.list_lbl[1]), ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_HEADPHONES));
             copy_cstr(g_ui.list_val[1], (int)sizeof(g_ui.list_val[1]), bt_hp_active() ? ui_tr_lang(g_ui.cfg.lang, UI_STR_ON) : "");
             g_ui.list_val_col[1] = 2u;
             copy_cstr(g_ui.list_foot, (int)sizeof(g_ui.list_foot),
-                      ui_tr_bt_lang(g_ui.cfg.lang, sel ? UI_BT_STR_DESC_HP : UI_BT_STR_DESC_PHONE));
+                      sel ? ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_DESC_HP)
+                          : (phone_foot[0] ? phone_foot : ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_DESC_PHONE)));
             backlight_update();
             auto_poweroff_poll(UI_SCR_LIST, recorder_is_active(), 0);
             refresh_telemetry();
@@ -7896,20 +7930,22 @@ int openfw_main(void)
                         }
                     } else if (enter_press_ms != 0u && !enter_long_fired &&
                                (key == KEY_ENTER || prev_key == KEY_ENTER) &&
-                               (int32_t)(t - enter_press_ms) >= 600) {
-                        if (g_browse_dir[0] == '\0' && g_browse_root[0] == '\0' &&
-                            g_ui.file_count > 0 && !g_files[g_ui.file_sel].is_dir &&
-                            !g_files[g_ui.file_sel].is_header &&
-                            g_files[g_ui.file_sel].mark != UI_MARK_SHUFFLE) {
-                            enter_long_fired = 1;
-                            enter_press_ms   = 0u;
-                            del_armed        = key == KEY_NONE;
-                            g_ui.del_hold_pct = 0u;
-                            g_ui.del_holding  = 0u;
-                            scr               = UI_SCR_DELETE;
-                            g_ui_screen       = (uint32_t)scr;
-                            dirty             = 1;
-                        }
+                               (int32_t)(t - enter_press_ms) >= 600 &&
+                               /* Hold OK = Delete, for a recording in the Recordings list only. Anywhere else
+                                * (a folder, Books, Music) a long press falls through to the release below and
+                                * opens or plays like a short one, instead of doing nothing. */
+                               g_browse_dir[0] == '\0' && g_browse_root[0] == '\0' &&
+                               g_ui.file_count > 0 && !g_files[g_ui.file_sel].is_dir &&
+                               !g_files[g_ui.file_sel].is_header &&
+                               g_files[g_ui.file_sel].mark != UI_MARK_SHUFFLE) {
+                        enter_long_fired = 1;
+                        enter_press_ms   = 0u;
+                        del_armed        = key == KEY_NONE;
+                        g_ui.del_hold_pct = 0u;
+                        g_ui.del_holding  = 0u;
+                        scr               = UI_SCR_DELETE;
+                        g_ui_screen       = (uint32_t)scr;
+                        dirty             = 1;
                     } else if (key != KEY_ENTER && prev_key == KEY_ENTER && enter_press_ms != 0u && !enter_long_fired) {
                         enter_press_ms = 0u;
                         if (g_ui.file_count > 0) {

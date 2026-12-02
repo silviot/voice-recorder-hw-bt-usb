@@ -255,7 +255,25 @@ def t4_03(w: Path) -> Tuple[bool, str]:
         and sn["play_emma"]["scr"] == 4
         and sn["play_emma"]["pos"] == 0
     )
-    return ok, f"snaps={sn}"
+    if not ok:
+        return False, f"snaps={sn}"
+
+    # A long OK press (0.7 s) opens a book and plays a chapter like a short one. Hold-OK is Delete only for a
+    # recording in the Recordings list; in Books a long press used to be swallowed and did nothing.
+    evs_hold = (
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"]
+        + _hold_seq("ENTER", 2800, 700) + ["snap:book@3700"]
+        + _hold_seq("ENTER", 3800, 700) + ["snap:play@4700"]
+    )
+    sim_h = ec.run_fw_sim(img, events=evs_hold, end_ms=4850)
+    sh = {s["tag"]: s for s in sim_h["snaps"]}
+    hold_ok = (
+        sh["root"]["scr"] == 3
+        and sh["book"]["scr"] == 3
+        and sh["book"]["rows"] != sh["root"]["rows"]
+        and sh["play"]["scr"] == 4
+    )
+    return hold_ok, f"long OK in Books: snaps={sh}"
 
 
 def t4_04(w: Path) -> Tuple[bool, str]:
