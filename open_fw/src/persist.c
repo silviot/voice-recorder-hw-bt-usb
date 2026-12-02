@@ -592,20 +592,21 @@ static int crash_write_ring_slice(exfat_writer_t *w, const char *buf,
     return 0;
 }
 
-static int crash_copy_old_tail(exfat_vol_t *vol, const exfat_entry_t *old_ent,
-                               uint32_t new_bytes, exfat_writer_t *w)
+/* Copy the tail of a capped text log into its replacement: whatever of the old file still fits under max_bytes
+ * next to new_bytes of new text, cut at a line start, behind k_trunc when something was dropped. */
+static int log_copy_old_tail(exfat_vol_t *vol, const exfat_entry_t *old_ent,
+                             uint32_t new_bytes, uint32_t max_bytes, const char *k_trunc, exfat_writer_t *w)
 {
-    static const char k_trunc[] = "[... older crash entries truncated ...]\n";
     uint32_t trunc_len = crash_str_len(k_trunc);
     uint64_t old_size  = old_ent->size;
     uint64_t keep_off  = 0ull;
     int      truncated = 0;
 
-    if (new_bytes >= OPENFW_CRASH_LOG_MAX_BYTES) {
+    if (new_bytes >= max_bytes) {
         return 0;
     }
 
-    uint32_t max_old_untrunc = OPENFW_CRASH_LOG_MAX_BYTES - new_bytes;
+    uint32_t max_old_untrunc = max_bytes - new_bytes;
     if (old_size > (uint64_t)max_old_untrunc) {
         if (max_old_untrunc <= trunc_len + 32u) {
             return 0;
@@ -639,7 +640,7 @@ static int crash_copy_old_tail(exfat_vol_t *vol, const exfat_entry_t *old_ent,
         return -1;
     }
 
-    /* Guaranteed <= max_old_untrunc (<= 16 KiB) even if old_ent->size was corrupt */
+    /* Guaranteed <= max_old_untrunc (<= max_bytes) even if old_ent->size was corrupt */
     uint32_t copy_rem = (uint32_t)(old_size - keep_off);
     uint8_t  chunk[256];
     uint64_t off = keep_off;
@@ -661,6 +662,149 @@ static int crash_copy_old_tail(exfat_vol_t *vol, const exfat_entry_t *old_ent,
     return 0;
 }
 
+static int crash_copy_old_tail(exfat_vol_t *vol, const exfat_entry_t *old_ent,
+                               uint32_t new_bytes, exfat_writer_t *w)
+{
+    return log_copy_old_tail(vol, old_ent, new_bytes, OPENFW_CRASH_LOG_MAX_BYTES,
+                             "[... older crash entries truncated ...]\n", w);
+}
+
+/* The /cassini directory, made when missing. A missing directory (1) is told from a root-directory read failure
+ * (-1) so a transient sector read glitch never allocates a duplicate /cassini entry. */
+static int persist_cassini_dir(exfat_vol_t *vol, exfat_entry_t *cas_dir)
+{
+    exfat_entry_t root_dir;
+    persist_zero(&root_dir, (uint32_t)sizeof(root_dir));
+    root_dir.first_cluster = vol->root_dir_cluster;
+    root_dir.is_dir        = 1u;
+    exfat_dir_pos_t rpos   = { 0 };
+    int rrc = exfat_find_in_dir_resume(vol, &root_dir, "cassini", &rpos, 0, 0, cas_dir);
+    if (rrc < 0) {
+        return -1;
+    }
+    if (rrc == 1) {
+        if (exfat_mkdir(vol, "cassini") != 0 ||
+            exfat_find_path(vol, "/cassini", cas_dir) != 0) {
+            return -1;
+        }
+    }
+    return cas_dir->is_dir ? 0 : -1;
+}
+
+/* =========================================================================
+ * Bluetooth session log (/cassini/bt.log)
+ *
+ * The 4 KiB SRAM log ring is the only record of a Bluetooth session, and the next session overwrites it. The app
+ * (main.c, CPU0, never while a recording is open) appends what the ring gained since the last call to a text file
+ * capped at OPENFW_BT_LOG_MAX_BYTES; the oldest lines go first. Staged like crash.log: bt.tmp, then replace, so a
+ * failed or interrupted write keeps the old file. *saved_widx is the ring position already in the file; it moves
+ * only when the append succeeded. Returns 0 (also when there is nothing new), -1 on a card error.
+ * ========================================================================= */
+int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, uint32_t *saved_widx,
+                         const rtc_datetime_t *dt, uint32_t uptime_ms)
+{
+    if (!vol || !ring || !saved_widx || !dt) {
+        return -1;
+    }
+    uint32_t ring_magic = *(const volatile uint32_t *)&ring->magic;
+    uint32_t ring_size  = *(const volatile uint32_t *)&ring->size;
+    if (ring_magic != OPENFW_LOG_MAGIC || ring_size != OPENFW_LOG_SIZE) {
+        return -1;
+    }
+    uint32_t widx  = *(const volatile uint32_t *)&ring->write_idx;
+    uint32_t fresh = widx - *saved_widx;
+    if (fresh > 0x80000000u) {
+        fresh = widx;                        /* the ring was reset since (XREC log reset): all of it is new */
+    }
+    if (fresh == 0u) {
+        return 0;
+    }
+    uint32_t lost = 0u;
+    if (fresh > OPENFW_LOG_SIZE) {
+        lost  = fresh - OPENFW_LOG_SIZE;     /* the ring wrapped before this call: these bytes are gone */
+        fresh = OPENFW_LOG_SIZE;
+    }
+
+    char     hdr[96];
+    uint32_t hp = 0u;
+    uint32_t yr = dt->year;
+    hdr[0] = '\0';
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), "--- BT LOG ");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), yr);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '-');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), dt->month);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), '-');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), dt->day);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), ' ');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), dt->hour);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), ':');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), dt->minute);
+    crash_put_ch(hdr, &hp, (uint32_t)sizeof(hdr), ':');
+    crash_put_2d(hdr, &hp, (uint32_t)sizeof(hdr), dt->second);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " UP_MS=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), uptime_ms);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " BYTES=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), fresh);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " LOST=");
+    crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), lost);
+    crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " ---\n");
+
+    uint32_t start   = (widx - fresh) & (OPENFW_LOG_SIZE - 1u);
+    int      need_nl = (ring->buf[(widx - 1u) & (OPENFW_LOG_SIZE - 1u)] != '\n') ? 1 : 0;
+    uint32_t new_bytes = hp + fresh + (uint32_t)need_nl;
+
+    exfat_entry_t cas_dir;
+    if (persist_cassini_dir(vol, &cas_dir) != 0) {
+        return -1;
+    }
+    /* a read failure (-1) is not "no file" (1): readable history is never replaced by a shorter file */
+    exfat_dir_pos_t dpos = { 0 };
+    exfat_entry_t   old_ent;
+    int find_rc = exfat_find_in_dir_resume(vol, &cas_dir, "bt.log", &dpos, 0, 0, &old_ent);
+    if (find_rc < 0 || (find_rc == 0 && old_ent.is_dir)) {
+        return -1;
+    }
+
+    (void)exfat_delete_file(vol, "/cassini", "bt.tmp");
+    exfat_writer_t w;
+    if (exfat_create_file(vol, "/cassini", "bt.tmp", &w) != 0) {
+        return -1;
+    }
+    if (find_rc == 0 && old_ent.size > 0u &&
+        log_copy_old_tail(vol, &old_ent, new_bytes, OPENFW_BT_LOG_MAX_BYTES,
+                          "[... older Bluetooth log lines truncated ...]\n", &w) != 0) {
+        goto fail_writer;
+    }
+    if (exfat_write(&w, hdr, hp) != 0) {
+        goto fail_writer;
+    }
+    uint32_t first_len = OPENFW_LOG_SIZE - start;
+    if (first_len > fresh) {
+        first_len = fresh;
+    }
+    if (crash_write_ring_slice(&w, ring->buf, start, first_len) != 0 ||
+        (fresh > first_len && crash_write_ring_slice(&w, ring->buf, 0u, fresh - first_len) != 0)) {
+        goto fail_writer;
+    }
+    if (need_nl && exfat_write(&w, "\n", 1u) != 0) {
+        goto fail_writer;
+    }
+    if (exfat_close_file(&w) != 0) {
+        goto fail_writer;
+    }
+    if (exfat_replace_file(vol, "/cassini", "bt.tmp", "bt.log") != 0) {
+        (void)exfat_delete_file(vol, "/cassini", "bt.tmp");
+        return -1;
+    }
+    *saved_widx = widx;
+    return 0;
+
+fail_writer:
+    (void)exfat_abort_writer(&w);
+    (void)exfat_delete_file(vol, "/cassini", "bt.tmp");
+    return -1;
+}
+
 int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
                             const openfw_log_t *log_ring)
 {
@@ -668,25 +812,8 @@ int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
         return -1;
     }
 
-    /* Distinguish missing /cassini (1) from root-directory I/O read failure (-1) so
-     * a transient sector read glitch never allocates a duplicate /cassini entry. */
-    exfat_entry_t root_dir;
-    persist_zero(&root_dir, (uint32_t)sizeof(root_dir));
-    root_dir.first_cluster = vol->root_dir_cluster;
-    root_dir.is_dir        = 1u;
-    exfat_dir_pos_t rpos   = { 0 };
-    exfat_entry_t   cas_dir;
-    int rrc = exfat_find_in_dir_resume(vol, &root_dir, "cassini", &rpos, 0, 0, &cas_dir);
-    if (rrc < 0) {
-        return -1;
-    }
-    if (rrc == 1) {
-        if (exfat_mkdir(vol, "cassini") != 0 ||
-            exfat_find_path(vol, "/cassini", &cas_dir) != 0) {
-            return -1;
-        }
-    }
-    if (!cas_dir.is_dir) {
+    exfat_entry_t cas_dir;
+    if (persist_cassini_dir(vol, &cas_dir) != 0) {
         return -1;
     }
 

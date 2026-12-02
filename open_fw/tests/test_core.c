@@ -6912,6 +6912,143 @@ static void test_crash_log_persistence(void)
     printf("  [PASS] Persistent /cassini/crash.log formatting, ring wrap sanitization, & <=16 KiB rotation\n");
 }
 
+static void btlog_ring_push(openfw_log_t *ring, const char *text)
+{
+    for (uint32_t i = 0u; text[i] != '\0'; i++) {
+        ring->buf[ring->write_idx & (OPENFW_LOG_SIZE - 1u)] = text[i];
+        ring->write_idx++;
+    }
+}
+
+/* SD:/cassini/bt.log: what the log ring gained since the last append, under a size cap (persist.c). */
+static void test_bt_log_persistence(void)
+{
+    enum { SECS = 512u };
+    uint8_t *disk = (uint8_t *)malloc((size_t)SECS * 512u);
+    assert(disk != NULL);
+    init_big_exfat(disk, SECS);
+    stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+    crash_rd_fault_t rflt = { &sd, 0xFFFFFFFFu, 0 };
+    blkdev_t dev = { crash_fault_read_sectors, crash_fault_write_sectors, SECS, &rflt };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+
+    openfw_log_t *ring = (openfw_log_t *)calloc(1u, sizeof(*ring));
+    char *rb = (char *)malloc((size_t)OPENFW_BT_LOG_MAX_BYTES + 1u);
+    assert(ring != NULL && rb != NULL);
+    rtc_datetime_t dt = { 2026u, 12u, 2u, 3u, 18u, 28u, 5u };
+    exfat_entry_t ent;
+    uint32_t got = 0u;
+    uint32_t saved = 0u;
+
+    /* 1. An invalid ring is refused; a valid one with nothing new writes nothing */
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 1u) == -1);
+    ring->magic = OPENFW_LOG_MAGIC;
+    ring->size  = OPENFW_LOG_SIZE;
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 1u) == 0);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) != 0);
+
+    /* 2. First session: header line with time, uptime, byte count; the ring text follows; /cassini is made */
+    btlog_ring_push(ring, "BT bg sync started\nBT XREC poke started (paging bonded phone)\n");
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 123456u) == 0);
+    assert(saved == ring->write_idx);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0 && !ent.is_dir);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strcmp(rb, "--- BT LOG 2026-12-02 18:28:05 UP_MS=123456 BYTES=62 LOST=0 ---\n"
+                      "BT bg sync started\nBT XREC poke started (paging bonded phone)\n") == 0);
+    uint32_t size1 = (uint32_t)ent.size;
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 123999u) == 0);   /* nothing new: the file stays */
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0 && ent.size == size1);
+
+    /* 3. Second session: appended behind the first; a byte that is no text is replaced, a missing line end added */
+    dt.minute = 30u;
+    btlog_ring_push(ring, "BT bg sync stop: phone not in range (75 s)\nhalf\x01line");
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 200000u) == 0);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strncmp(rb, "--- BT LOG 2026-12-02 18:28:05 ", 31u) == 0);
+    assert(strstr(rb, "paging bonded phone)\n--- BT LOG 2026-12-02 18:30:05 UP_MS=200000 BYTES=52 LOST=0 ---\n"
+                      "BT bg sync stop: phone not in range (75 s)\nhalf.line\n") != NULL);
+    assert(rb[got - 1u] == '\n');
+
+    /* 4. The ring wrapped before the append: the newest 4096 bytes in order, and the loss is stated */
+    for (uint32_t i = 0u; i < 100u; i++) {
+        char head[32], line[64];
+        snprintf(head, sizeof(head), "BT mem heap free %05u", i);
+        snprintf(line, sizeof(line), "%-49s\n", head);                                 /* 50 bytes */
+        btlog_ring_push(ring, line);
+    }
+    assert(ring->write_idx - saved == 5000u);
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 300000u) == 0 && saved == ring->write_idx);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    const char *blk = strstr(rb, " UP_MS=300000 BYTES=4096 LOST=904 ---\n");
+    assert(blk != NULL);
+    blk = strchr(blk, '\n') + 1;
+    assert(strlen(blk) == 4096u);
+    /* 5000 new bytes, 4096 kept: the last 46 bytes of line 18, then lines 19..99 */
+    assert(strncmp(blk, "em heap free 00018 ", 19u) == 0 && strstr(blk, "heap free 00017 ") == NULL);
+    assert(strncmp(blk + 4096u - 50u, "BT mem heap free 00099 ", 23u) == 0 && blk[4095] == '\n');
+    for (uint32_t i = 19u; i < 99u; i++) {                                    /* in order, none twice */
+        char a[40], b[40];
+        snprintf(a, sizeof(a), "heap free %05u ", i);
+        snprintf(b, sizeof(b), "heap free %05u ", i + 1u);
+        const char *pa = strstr(blk, a);
+        assert(pa != NULL && strstr(pa + 1, a) == NULL && strstr(pa, b) != NULL);
+    }
+
+    /* 5. The ring was reset (XREC log reset): its whole content is new, nothing counts as lost */
+    ring->write_idx = 0u;
+    btlog_ring_push(ring, "after reset\n");
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 400000u) == 0 && saved == 12u);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strstr(rb, " UP_MS=400000 BYTES=12 LOST=0 ---\nafter reset\n") != NULL);
+
+    /* 6. A read error on the old file: nothing is replaced, the ring position stays, the retry appends */
+    uint32_t size_before = (uint32_t)ent.size;
+    btlog_ring_push(ring, "kept for the retry\n");
+    rflt.fail_on_lba = vol.heap_lba + ((ent.first_cluster - 2u) << vol.spc_shift);
+    rflt.fail_once   = 1;
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 500000u) == -1 && saved == 12u);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0 && ent.size == size_before);
+    assert(exfat_find_path(&vol, "/cassini/bt.tmp", &ent) != 0);
+    assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 500001u) == 0 && saved == ring->write_idx);
+
+    /* 7. Size cap: the oldest lines go, cut at a line start behind a marker; the newest block is whole */
+    for (uint32_t k = 0u; k < 20u; k++) {
+        for (uint32_t i = 0u; i < 60u; i++) {
+            char head[32], line[64];
+            snprintf(head, sizeof(head), "BT session %02u line %02u", k, i);
+            snprintf(line, sizeof(line), "%-49s\n", head);                             /* 50 bytes */
+            btlog_ring_push(ring, line);
+        }
+        assert(openfw_bt_log_append(&vol, ring, &saved, &dt, 600000u + k) == 0);
+        assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0 && ent.size <= OPENFW_BT_LOG_MAX_BYTES);
+    }
+    assert(ent.size > OPENFW_BT_LOG_MAX_BYTES - 4096u);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    static const char k_cut[] = "[... older Bluetooth log lines truncated ...]\n";
+    assert(strncmp(rb, k_cut, sizeof(k_cut) - 1u) == 0);
+    assert(strncmp(rb + sizeof(k_cut) - 1u, "BT session ", 11u) == 0 ||
+           strncmp(rb + sizeof(k_cut) - 1u, "--- BT LOG ", 11u) == 0);
+    assert(strstr(rb, "after reset") == NULL && strstr(rb, "BT bg sync started") == NULL);
+    assert(strstr(rb, " UP_MS=600019 BYTES=3000 LOST=0 ---\nBT session 19 line 00 ") != NULL);
+    assert(strncmp(rb + got - 50u, "BT session 19 line 59 ", 22u) == 0 && rb[got - 1u] == '\n');
+    assert(exfat_find_path(&vol, "/cassini/bt.tmp", &ent) != 0);
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) != 0);          /* the crash log is a file of its own */
+
+    free(rb);
+    free(ring);
+    free(disk);
+    printf("  [PASS] Persistent /cassini/bt.log (session append, ring wrap and reset, read error, <=32 KiB cap)\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -6962,6 +7099,7 @@ int main(int argc, char **argv)
     test_record_unsynced_count();
     test_m6_phase3_regressions();
     test_crash_log_persistence();
+    test_bt_log_persistence();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

@@ -915,11 +915,51 @@ def t4_22(w: Path) -> Tuple[bool, str]:
     return ok, f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} after_on={snaps['after']['phone_on']}"
 
 
+def t4_23(w: Path) -> Tuple[bool, str]:
+    """A recording made right after a completed sync: radio on for it, the phone paged again when it is saved."""
+    img = w / "t4_23.img"
+    out = w / "t4_23_out.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0042.wav", ec.build_pcm_wav(1.0))
+    # Boot: one recording waits. The phone connects, reports +XREC:SYNC,0 (bt:queue:0) and the session ends by itself
+    # (4 s of idle link). 6 s later a 40 s recording; the phone stays silent from then on.
+    events = [
+        "bt:conn@3000", "bt:queue:0@4000", "snap:done@12000",
+        "rec:1@18000", "snap:rec@40000", "rec:0@58000", "snap:saved@60000", "snap:late@140000",
+    ]
+    sim = ec.run_fw_sim(img, events=events, end_ms=141000, out_img=out, bt=True, vbat_mv=4020)
+    snaps = {s["tag"]: s for s in sim["snaps"]}
+    starts, stops, pokes = sim["bt_starts"], sim["bt_stops"], sim["bt_pokes"]
+    rec_pokes = [p for p in pokes if 18000 <= p < 58000]
+    saved_pokes = [p for p in pokes if p >= 58000]
+    ok = (
+        # the completed sync turned the radio off
+        snaps["done"]["phone_on"] == 0 and len(stops) >= 1 and stops[0] < 12000
+        # the recording turns it on again at once and keeps it on; the phone is paged during the recording
+        and len(starts) == 2 and 18000 <= starts[1] <= 18400   # the REC switch is debounced
+        and snaps["rec"]["phone_on"] == 1 and len(rec_pokes) == 3
+        # saved: paged again within a second, then at +15 s and +38 s, and the session waits its 75 s for the phone
+        and snaps["saved"]["phone_on"] == 1 and len(saved_pokes) == 3 and 58000 <= saved_pokes[0] <= 58400
+        and 72900 <= saved_pokes[1] <= 73500 and 95900 <= saved_pokes[2] <= 96500
+        and len(stops) == 2 and 132900 <= stops[1] <= 133300 and snaps["late"]["phone_on"] == 0
+    )
+    # every session of the boot is in SD:/cassini/bt.log (the 4 KiB ring alone is overwritten by the next one)
+    raw = out.read_bytes()
+    fs_rc, _, _ = ec.fsck_exfat(out)
+    log_ok = (
+        raw.count(b"--- BT LOG ") >= 2 and b"BT bg sync stop: sync complete (SYNC,0)" in raw
+        and b"BT bg sync stop: phone not in range (75 s)" in raw and fs_rc == 0
+    )
+    return ok and log_ok, (
+        f"starts={starts} stops={stops} pokes={pokes} log_blocks={raw.count(b'--- BT LOG ')} fsck={fs_rc}"
+    )
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
     ("T4-13", "Workflow", t4_13),
-    ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22),
+    ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
 ]

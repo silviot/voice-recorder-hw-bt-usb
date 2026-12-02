@@ -257,6 +257,55 @@ static struct {
 static uint32_t g_hp_idle_since_ms;
 static uint32_t g_hp_quiet_since_ms;   /* headset connected, nothing streaming, since (0 = not): home loop */
 
+/* Persistent Bluetooth session log, SD:/cassini/bt.log (persist.c openfw_bt_log_append). The 4 KiB log ring is all
+ * that tells what a Bluetooth session did, and the next session overwrites it: a phone link that failed in the field
+ * left no trace. What the ring gained is appended when a session has ended (main loop, leaving the Phone screen),
+ * before USB disk mode and at power-off, and during a long session before the ring wraps. App task (CPU0) only, from
+ * the top of the loop (not from inside bt_bg_stop: stack depth); never while a recording is open or the REC switch is
+ * on, never while audio plays. */
+#define BT_LOG_MIDSESSION_BYTES 3072u
+static uint32_t g_btlog_saved_widx;
+static uint8_t  g_btlog_dirty;       /* a Bluetooth session ran since the last append */
+
+static void bt_log_flush(void)
+{
+    if (!g_btlog_dirty || !g_sd_mounted || !g_sd_card.initialized ||
+        recorder_is_active() || keys_read_rec_switch()) {
+        return;
+    }
+    g_btlog_dirty = 0u;
+    rtc_datetime_t dt;
+    rtc_get(&dt);
+    exfat_set_timestamp(&g_exfat_vol, rtc_to_dos_timestamp(&dt));
+    wdt_feed();
+    if (openfw_bt_log_append(&g_exfat_vol, &g_openfw_log, &g_btlog_saved_widx, &dt, millis()) != 0) {
+        /* one try per call site: a card that fails is not written on every pass of the loop */
+        g_btlog_saved_widx = g_openfw_log.write_idx;
+        openfw_log_puts("BT log not saved (SD)\n");
+    }
+    wdt_feed();
+}
+
+static void bt_log_service(int rec_active)
+{
+    if (g_bt_bg.active || bt_hp_active()) {
+        g_btlog_dirty = 1u;
+        if ((uint32_t)(g_openfw_log.write_idx - g_btlog_saved_widx) >= BT_LOG_MIDSESSION_BYTES &&
+            !rec_active && !bt_hp_streaming() && !audio_dac_is_busy()) {
+            /* the ring is about to wrap in a long session (a 10 min wait for transcripts, an idle headset). Not
+             * while the phone's SPP link is open: an XREC upload may hold a file open on the card. */
+            bt_status_t st;
+            bt_xrec_get_status(&st);
+            if (!st.spp_open && !st.xfer_active) {
+                bt_log_flush();
+                g_btlog_dirty = 1u;
+            }
+        }
+    } else if (!rec_active) {
+        bt_log_flush();
+    }
+}
+
 static int bt_bg_busy_for_poweroff(uint32_t now_ms)
 {
     if (!g_bt_bg.active) {
@@ -309,6 +358,7 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
         aout_stop();                        /* the headset route too (design §3.1 R-14) */
     }
     (void)bt_shutdown();                    /* phone or headphones mode, whichever runs (design §6.7) */
+    bt_log_flush();
 #endif
 
     if (screen == UI_SCR_USB) {
@@ -2567,6 +2617,7 @@ static int run_usb_msc_mode(int auto_mode)
     g_ui.bt_bg_state   = UI_BT_BG_OFF;
     g_ui.bt_sync_pending = 0u;
     (void)bt_shutdown();      /* headphones/phone mode must not flush bonds while the host owns the card (§6.7) */
+    bt_log_flush();           /* before the host owns the card: the sessions of this boot are in SD:/cassini/bt.log */
 #endif
     sweep_stale_xrec_temps();
     if (g_cfg_dirty
@@ -2906,6 +2957,9 @@ static void run_bt_xrec_mode(void)
 #endif
     g_ui_screen   = UI_SCR_BT;
     crash_bc_update(UI_SCR_BT);
+#if OPENFW_BT_HP
+    g_btlog_dirty = 1u;
+#endif
     g_ui.bt_state = 0u;
     g_ui.bt_xfer_name[0] = '\0';
     g_ui.bt_xfer_done    = 0u;
@@ -3401,6 +3455,7 @@ static void run_bt_xrec_mode(void)
     bt_xrec_stop();
     g_ui.toast_msg[0] = '\0';
 #if OPENFW_BT_HP
+    bt_log_flush();
     if (lowbatt_exit) {
         ui_show_toast(ui_tr_bt(UI_BT_STR_LOWBATT_BT_OFF), UI_COL_AMBER, millis(), 2500u);
     }
@@ -3698,6 +3753,7 @@ static int hp_start_session(void)
         bt_bg_stop("headphones");
     }
     g_bt_bg.requested = 0u;
+    g_btlog_dirty     = 1u;
     if (!bt_xrec_plat_start_allowed()) {
         ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_FAULT), UI_COL_AMBER, millis(), 2500u);
         return -1;
@@ -4575,6 +4631,7 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
         g_bt_bg.seen_cwx_seq    = si0.cwx_seq;
         g_bt_bg.seen_fs_seq     = si0.fs_seq;
         g_ui.bt_bg_syncing      = 1u;
+        g_btlog_dirty           = 1u;
         if (dirty) {
             *dirty = 1;
         }
@@ -6836,6 +6893,9 @@ int openfw_main(void)
     uint32_t prev_in_exp = openfw_mmio_rd32(AON_BACKUP_ADDR(5u));
     int has_prev_fault = ((prev_f0 & OPENFW_FAULT_MAGIC_MASK) == OPENFW_FAULT_MAGIC_BASE) ? 1 : 0;
     uint8_t pre_crash_wrapped = (uint8_t)openfw_log_has_wrapped();
+#if OPENFW_BT_HP
+    g_btlog_saved_widx = openfw_log_is_valid() ? g_openfw_log.write_idx : 0u;   /* bt.log: this boot's lines only */
+#endif
     if (has_prev_fault) {
         g_prev_fault_code = prev_f0;
     } else {
@@ -7716,6 +7776,9 @@ int openfw_main(void)
             int bench_active = 0;
 #if OPENFW_BT_BENCH
             bench_active = bench_home;
+#endif
+#if OPENFW_BT_HP
+            bt_log_service(rec_active || recorder_is_active());
 #endif
             auto_poweroff_poll(scr, rec_active || recorder_is_active() || (rec_sw != prev_rec_sw), bench_active);
         }
