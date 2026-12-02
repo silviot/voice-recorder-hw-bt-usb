@@ -2747,7 +2747,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#ff3b3b",
+                      "bg_color": "#dc2828",
                       "bg_opa": 0,
                       "radius": 1,
                       "border_color": "#9cb0ce"
@@ -2825,7 +2825,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#ff3b3b",
+                  "bg_color": "#dc2828",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -3909,7 +3909,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#5d6b82",
+                      "text_color": "#7888a2",
                       "text_align": "LEFT",
                       "pad_top": -1
                     }
@@ -5274,7 +5274,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#5d6b82",
+                  "text_color": "#7888a2",
                   "text_align": "CENTER"
                 }
               }
@@ -7491,7 +7491,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#344055",
+                  "text_color": "#7888a2",
                   "text_align": "CENTER"
                 }
               }
@@ -10163,7 +10163,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#ff3b3b",
+                      "bg_color": "#dc2828",
                       "bg_opa": 0,
                       "radius": 1,
                       "border_color": "#9cb0ce"
@@ -10241,7 +10241,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#ff3b3b",
+                  "bg_color": "#dc2828",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -13727,7 +13727,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#5d6b82",
+                  "text_color": "#7888a2",
                   "text_align": "LEFT"
                 }
               }
@@ -14635,6 +14635,10 @@
       "name": "red"
     },
     {
+      "objID": "e07fef76-a77f-5f0e-aa7e-cc6a5ed4a71b",
+      "name": "red_bar"
+    },
+    {
       "objID": "6d9dae51-e478-5e29-9fe6-5268b1277354",
       "name": "dred"
     },
@@ -14663,12 +14667,13 @@
         "#2a64b0",
         "#1a2232",
         "#344055",
-        "#5d6b82",
+        "#7888a2",
         "#9cb0ce",
         "#ffffff",
         "#000000",
         "#42c8ff",
         "#ff3b3b",
+        "#dc2828",
         "#5a1418",
         "#ffb020",
         "#3ddc84",

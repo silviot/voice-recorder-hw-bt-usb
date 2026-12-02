@@ -99,6 +99,7 @@ The output goes to `$(BUILD_DIR)/ui_gallery/` (default `/tmp/sl6801_openfw/ui_ga
 - `sheet_<LANG>_<NN>.png`: captioned contact sheets at 3x, built by `open_fw/tools/ui_gallery_sheets.py` (needs Pillow).
 - `NNN_<LANG>_<state>.ppm`: the single 160x80 screenshots.
 - `audit.tsv`: the text-fit audit. It always covers all 18 languages, whatever `UI_GALLERY_LANGS` says.
+- `contrast.tsv`: every text colour and the colour behind it as rendered, with the contrast ratio, lowest first.
 
 The audit walks the LVGL object tree of each state and reports every visible label whose text does not fit. `make -C open_fw test-host` runs it as a gate (`--check`), so any finding fails the host tests:
 
@@ -112,6 +113,7 @@ The audit walks the LVGL object tree of each state and reports every visible lab
 | `OVERLAP` | Glyphs of two labels touch the same pixels |
 | `MISSING` | A character has no glyph in the label's font |
 | `TOOLONG` | A toast text does not fit the 40-byte `ui_model_t.toast_msg` |
+| `CONTRAST` | A text colour is too close to the colour behind it: below 4.5:1, or 3:1 for `ui_font_lg` (WCAG 2 ratio from the sRGB values) |
 
 States whose name ends in `_long` hold deliberately long user data (file, book and device names). Shortening with `...` is the expected result there, so `DOT` and `ELLIPSIS` are not reported for them.
 

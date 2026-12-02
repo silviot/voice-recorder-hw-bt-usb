@@ -23,12 +23,15 @@
 #define UI_HEX_PILL_HI  0x2A64B0u
 #define UI_HEX_OFF      0x1A2232u
 #define UI_HEX_FAINT    0x344055u
-#define UI_HEX_MUTE     0x5D6B82u
+#define UI_HEX_MUTE     0x7888A2u
 #define UI_HEX_DIM      0x9CB0CEu
+#define UI_HEX_DIM_SEL  0xBCCCE4u
 #define UI_HEX_TEXT     0xFFFFFFu
 #define UI_HEX_BLACK    0x000000u
 #define UI_HEX_CYAN     0x42C8FFu
 #define UI_HEX_RED      0xFF3B3Bu
+#define UI_HEX_RED_BAR  0xDC2828u
+#define UI_HEX_ON_RED   0xFFFFFFu
 #define UI_HEX_DRED     0x5A1418u
 #define UI_HEX_REC_DIM  0xA01818u
 #define UI_HEX_AMBER    0xFFB020u

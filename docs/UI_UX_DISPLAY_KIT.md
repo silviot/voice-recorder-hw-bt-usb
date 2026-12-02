@@ -51,8 +51,11 @@ Three 4-bit anti-aliased LVGL v9 fonts (~`14.8 KiB` combined glyph bitmaps) are 
 | `UI_COL_PILL` | `#1F4E8C` | `0x1A71` | Focused tile / active selection pill |
 | `UI_COL_TEXT` | `#FFFFFF` | `0xFFFF` | Primary text & active labels |
 | `UI_COL_DIM` | `#9CB0CE` | `0x9D99` | Secondary labels & footer hints |
+| `UI_COL_DIM_SEL` | `#BCCCE4` | `0xBE7C` | Secondary text on the selection pill (`UI_COL_DIM` is too dark there) |
+| `UI_COL_MUTE` | `#7888A2` | `0x7C54` | Tertiary text: file name while recording, other transcript lines, finished marks |
 | `UI_COL_CYAN` | `#42C8FF` | `0x465F` | Playback accent, values, Speaker 1 |
-| `UI_COL_RED` | `#FF3B3B` | `0xF9C7` | Active recording, delete guard, overload |
+| `UI_COL_RED` | `#FF3B3B` | `0xF9C7` | Red text and marks on dark: errors, overload, low battery |
+| `UI_COL_RED_BAR` | `#DC2828` | `0xD945` | Red behind white text (`UI_COL_ON_RED`): REC and Delete bars, red toasts and warnings |
 | `UI_COL_AMBER` | `#FFB020` | `0xFD84` | Paused, VOR standby, warnings, Speaker 2 |
 | `UI_COL_GREEN` | `#3DDC84` | `0x3EF0` | Saved, charging, healthy VU level, Speaker 3 |
 | `UI_COL_PINK` | `#FF7AC8` | `0xFBD9` | Speaker 4 in synced CWX transcripts |
@@ -89,4 +92,5 @@ All interactions use physical buttons + 1 hardware slide switch (`1 kHz` IRQ SAR
    | `ui_font_md` | `20 px` | `15 px` | `10 px` | `14 px` (`ĥ`: `15 px`) | `4 px` |
    | `ui_font_lg` | `31 px` | `24 px` | `15 px` | `22 px` | `5 px` |
 
-5. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/cassini.eez-project`](../open_fw/cassini.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.
+5. **Keep text at 4.5:1 or better against what is behind it** (3:1 for the 22 px headline font). The same gate measures every text and background pair on the rendered screens and writes them to `contrast.tsv`; the lowest today is cyan on the selection pill at 4.55:1. The ratio comes from the palette's sRGB values, so it is a floor for legibility and not a measurement of the TFT: judge the final look on the device. Two colours exist only for this reason: red text on dark uses `UI_COL_RED`, while a red background under white text uses the darker `UI_COL_RED_BAR`; secondary text is `UI_COL_DIM`, or `UI_COL_DIM_SEL` on the selection pill.
+6. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/cassini.eez-project`](../open_fw/cassini.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.

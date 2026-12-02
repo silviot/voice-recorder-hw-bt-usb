@@ -9,7 +9,8 @@
  *   ui_gallery <out_dir> [--langs EN,IT,...|all|none] [--check]
  *
  * --langs picks the languages that get screenshots (default EN); the audit always covers all 18 languages and is
- * written to <out_dir>/audit.tsv. --check makes the exit status 1 when the audit has findings.
+ * written to <out_dir>/audit.tsv, with every text / background colour pair and its contrast ratio in
+ * <out_dir>/contrast.tsv. --check makes the exit status 1 when the audit has findings.
  *
  * State tags that end in "_long" hold deliberately long user data (file, book and device names). Truncation with
  * "..." is the expected result there, so DOT / ELLIPSIS are not findings in those states; everything else is.
@@ -142,6 +143,89 @@ static int under(lv_obj_t *o, lv_obj_t *ancestor)
     return 0;
 }
 
+/* Text contrast: every (text colour, colour behind it, font) pair the UI shows, with the WCAG 2 contrast ratio.
+ * The colour behind a text is read back from the rendered panel: the most frequent pixel in the text's ink box
+ * that is not the text colour itself. */
+typedef struct {
+    uint16_t fg, bg;
+    uint8_t  font;                  /* 0 sm, 1 md, 2 lg */
+    uint32_t count;
+    char     lang[4], tag[40], txt[48];
+} contrast_pair_t;
+#define CONTRAST_CAP 256
+/* WCAG 2 AA: 4.5:1 for text, 3:1 for large text (ui_font_lg, 22 px bold). Computed from the palette's sRGB values:
+ * a floor for legibility, not a measurement of the TFT. */
+#ifndef CONTRAST_MIN
+#define CONTRAST_MIN        4.5
+#endif
+#ifndef CONTRAST_MIN_LARGE
+#define CONTRAST_MIN_LARGE  3.0
+#endif
+static contrast_pair_t g_contrast[CONTRAST_CAP];
+static int             g_contrast_n;
+
+static double srgb_lin(unsigned c8)
+{
+    double c = (double)c8 / 255.0;
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+static double rel_luminance(uint16_t c565)
+{
+    uint8_t r, g, b;
+    rgb565_to_rgb888(c565, &r, &g, &b);
+    return 0.2126 * srgb_lin(r) + 0.7152 * srgb_lin(g) + 0.0722 * srgb_lin(b);
+}
+
+static double contrast_ratio(uint16_t a, uint16_t b)
+{
+    double la = rel_luminance(a), lb = rel_luminance(b);
+    return la > lb ? (la + 0.05) / (lb + 0.05) : (lb + 0.05) / (la + 0.05);
+}
+
+static void note_contrast(lv_obj_t *o, const lv_font_t *font, const lv_area_t *ink, const char *lang, const char *tag,
+                          const char *txt)
+{
+    struct { uint16_t c; uint32_t n; } hist[96];
+    int hn = 0;
+    for (int y = ink->y1; y <= ink->y2; y++) {
+        for (int x = ink->x1; x <= ink->x2; x++) {
+            uint16_t c = g_fb[y][x];
+            int k = 0;
+            while (k < hn && hist[k].c != c) k++;
+            if (k == hn) {
+                if (hn == 96) continue;
+                hist[hn].c = c;
+                hist[hn].n = 0u;
+                hn++;
+            }
+            hist[k].n++;
+        }
+    }
+    uint16_t fg = lv_color_to_u16(lv_obj_get_style_text_color(o, LV_PART_MAIN));
+    int best = -1;
+    for (int k = 0; k < hn; k++) {
+        if (hist[k].c != fg && (best < 0 || hist[k].n > hist[best].n)) best = k;
+    }
+    if (best < 0) return;
+    uint16_t bg = hist[best].c;
+    uint8_t fid = (font == &ui_font_lg) ? 2u : (font == &ui_font_md) ? 1u : 0u;
+    int i = 0;
+    while (i < g_contrast_n && !(g_contrast[i].fg == fg && g_contrast[i].bg == bg && g_contrast[i].font == fid)) i++;
+    if (i == g_contrast_n) {
+        if (g_contrast_n == CONTRAST_CAP) return;
+        contrast_pair_t *cp = &g_contrast[g_contrast_n++];
+        memset(cp, 0, sizeof(*cp));
+        cp->fg = fg;
+        cp->bg = bg;
+        cp->font = fid;
+        snprintf(cp->lang, sizeof(cp->lang), "%s", lang);
+        snprintf(cp->tag, sizeof(cp->tag), "%s", tag);
+        snprintf(cp->txt, sizeof(cp->txt), "%.40s", txt);
+    }
+    g_contrast[i].count++;
+}
+
 /* Glyph ink boxes of the labels on the screen, for the OVERLAP check. */
 typedef struct {
     const char *txt;
@@ -164,6 +248,7 @@ static int         g_glyph_n;
  *   VCUT       rows of glyph ink lost above/below: top=, bot=, and base= rows lost from letters without descender
  *   OVERLAP    glyphs of two labels on the screen touch the same pixels
  *   TOOLONG    a toast text longer than ui_model_t.toast_msg (set_toast())
+ *   CONTRAST   a text colour too close to the colour behind it (contrast.tsv lists every pair)
  */
 static void audit_label(lv_obj_t *o, uint8_t lang, const char *tag, int on_screen)
 {
@@ -249,6 +334,14 @@ static void audit_label(lv_obj_t *o, uint8_t lang, const char *tag, int on_scree
     if (tx1 < clip.x1 || tx2 > clip.x2) {
         snprintf(detail, sizeof(detail), "x %d..%d in %d..%d", (int)tx1, (int)tx2, (int)clip.x1, (int)clip.x2);
         finding(L, tag, "PARENTCUT", detail, txt);
+    }
+    /* A toast covers part of the screen under it: only the toast's own text is measured in those states. */
+    if (!(on_screen && strncmp(tag, "toast_", 6) == 0)) {
+        /* one pixel around the ink too: a solid icon glyph leaves little background inside its own box */
+        lv_area_t vis = { tx1 - 1, ink_top - 1, tx2 + 1, ink_bot + 1 };
+        lv_area_t panel = { 0, 0, 159, 79 };
+        const lv_area_t *limit = under(o, objects.ptr_viewport) ? &clip : &panel;
+        if (_lv_area_intersect(&vis, &vis, limit)) note_contrast(o, font, &vis, L, tag, txt);
     }
     /* The transcript lines scroll under their viewport on purpose. */
     if (!under(o, objects.ptr_viewport)) {
@@ -1164,8 +1257,20 @@ static void sweep_toasts(uint8_t lang)
         show(UI_SCR_HOME, &m, tag);
     }
     m = fresh(lang);
+    set_toast(&m, ui_tr_lang(lang, UI_STR_TOAST_SAVE_FAILED), "toast_red");
+    m.toast_col = UI_COL_RED;
+    show(UI_SCR_HOME, &m, "toast_red");
+    m = fresh(lang);
     ui_i18n_set_lang(lang);
     ui_render_screen(UI_SCR_HOME, &m);          /* take the last toast down */
+    settle();
+    m = fresh(lang);
+    snprintf(m.rec_warn, sizeof(m.rec_warn), "%s", ui_tr_lang(lang, UI_STR_STORAGE_ERROR));
+    m.rec_warn_col = UI_COL_RED;
+    show(UI_SCR_REC, &m, "rec_warn_red");
+    m = fresh(lang);
+    ui_i18n_set_lang(lang);
+    ui_render_screen(UI_SCR_HOME, &m);
     settle();
 }
 
@@ -1232,7 +1337,44 @@ int main(int argc, char **argv)
     lcd_set_rotation(1);
     init_base();
     for (uint8_t lang = 0u; lang < (uint8_t)UI_LANG_COUNT; lang++) sweep(lang);
+
+    /* contrast.tsv: lowest ratio first */
+    snprintf(path, sizeof(path), "%s/contrast.tsv", g_out_dir);
+    FILE *cf = fopen(path, "w");
+    if (!cf) {
+        perror(path);
+        return 2;
+    }
+    fprintf(cf, "ratio\ttext\tbehind\tfont\tlabels\tlang\tstate\texample\n");
+    for (int done = 0; done < g_contrast_n; done++) {
+        int lo = -1;
+        for (int i = 0; i < g_contrast_n; i++) {
+            if (g_contrast[i].count != 0u &&
+                (lo < 0 || contrast_ratio(g_contrast[i].fg, g_contrast[i].bg) <
+                               contrast_ratio(g_contrast[lo].fg, g_contrast[lo].bg))) {
+                lo = i;
+            }
+        }
+        const contrast_pair_t *cp = &g_contrast[lo];
+        uint8_t fr, fgc, fb, br, bgc, bb;
+        rgb565_to_rgb888(cp->fg, &fr, &fgc, &fb);
+        rgb565_to_rgb888(cp->bg, &br, &bgc, &bb);
+        double ratio = contrast_ratio(cp->fg, cp->bg);
+        fprintf(cf, "%.2f\t#%02X%02X%02X\t#%02X%02X%02X\t%s\t%u\t%s\t%s\t%s\n",
+                ratio, fr, fgc, fb, br, bgc, bb,
+                cp->font == 2u ? "lg" : cp->font == 1u ? "md" : "sm", (unsigned)cp->count, cp->lang, cp->tag, cp->txt);
+        if (ratio < (cp->font == 2u ? CONTRAST_MIN_LARGE : CONTRAST_MIN)) {
+            char detail[64], what[96];
+            snprintf(detail, sizeof(detail), "%.2f:1 #%02X%02X%02X on #%02X%02X%02X", ratio, fr, fgc, fb, br, bgc, bb);
+            snprintf(what, sizeof(what), "%s (%s, %u labels)", cp->txt[0] ? cp->txt : "(icon)",
+                     cp->font == 2u ? "lg" : cp->font == 1u ? "md" : "sm", (unsigned)cp->count);
+            finding(cp->lang, cp->tag, "CONTRAST", detail, what);
+        }
+        g_contrast[lo].count = 0u;
+    }
+    fclose(cf);
     fclose(g_audit);
+    snprintf(path, sizeof(path), "%s/audit.tsv", g_out_dir);
 
     printf("ui_gallery: %u states in %u languages, %d screenshots, %u text-fit findings (%s)\n",
            g_states / (unsigned)UI_LANG_COUNT, (unsigned)UI_LANG_COUNT, g_shot_no, g_findings, path);

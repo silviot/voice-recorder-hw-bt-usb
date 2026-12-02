@@ -330,8 +330,9 @@ void ui_toast_update(const char *msg, uint16_t rgb565_col)
     }
 
     if (!s_toast_visible || s_toast_last_col != eff_col) {
-        lv_color_t pcol = ui_color_from_rgb565(eff_col);
-        lv_color_t tcol = (eff_col == UI_COL_RED) ? lv_color_hex(UI_HEX_TEXT) : lv_color_hex(UI_HEX_BLACK);
+        /* a red toast carries white text: the bar red, not the brighter red of text and marks */
+        lv_color_t pcol = (eff_col == UI_COL_RED) ? lv_color_hex(UI_HEX_RED_BAR) : ui_color_from_rgb565(eff_col);
+        lv_color_t tcol = (eff_col == UI_COL_RED) ? lv_color_hex(UI_HEX_ON_RED) : lv_color_hex(UI_HEX_BLACK);
         lv_obj_set_style_bg_color(s_toast_pill, pcol, 0);
         lv_obj_set_style_text_color(s_toast_lbl, tcol, 0);
         s_toast_last_col = eff_col;

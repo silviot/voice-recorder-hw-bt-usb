@@ -25,12 +25,15 @@
 #define UI_COL_PILL_HI  0x2B36u /* #2A64B0 Highlighted pill */
 #define UI_COL_OFF      0x1906u /* #1A2232 Tracks, unlit meter segments */
 #define UI_COL_FAINT    0x320Au /* #344055 Prev transcript line, idle arrows */
-#define UI_COL_MUTE     0x5B50u /* #5D6B82 Tertiary text, upcoming words */
+#define UI_COL_MUTE     0x7C54u /* #7888A2 Tertiary text, upcoming words */
 #define UI_COL_DIM      0x9D99u /* #9CB0CE Secondary text, hint labels */
+#define UI_COL_DIM_SEL  0xBE7Cu /* #BCCCE4 Secondary text on the selection pill */
 #define UI_COL_TEXT     0xFFFFu /* #FFFFFF Primary text, hint keys */
 #define UI_COL_BLACK    0x0000u /* #000000 Text on bright pills/bars */
 #define UI_COL_CYAN     0x465Fu /* #42C8FF Playback, values, S1 */
-#define UI_COL_RED      0xF9C7u /* #FF3B3B Recording, delete, overload */
+#define UI_COL_RED      0xF9C7u /* #FF3B3B Red text and marks on dark: errors, overload, low battery */
+#define UI_COL_RED_BAR  0xD945u /* #DC2828 Red behind text: REC and Delete bars, red toasts and warnings */
+#define UI_COL_ON_RED   0xFFFFu /* #FFFFFF Text on UI_COL_RED_BAR */
 #define UI_COL_DRED     0x58A3u /* #5A1418 Not-recording storage fault bar */
 #define UI_COL_REC_DIM  0xA0C3u /* #A01818 Blinking REC dot dim phase */
 #define UI_COL_AMBER    0xFD84u /* #FFB020 Paused, VOR wait, warnings, S2 */

@@ -33,12 +33,13 @@ PALETTE = [
     ("pill_hi", "#2a64b0"),
     ("off",     "#1a2232"),
     ("faint",   "#344055"),
-    ("mute",    "#5d6b82"),
+    ("mute",    "#7888a2"),
     ("dim",     "#9cb0ce"),
     ("text",    "#ffffff"),
     ("black",   "#000000"),
     ("cyan",    "#42c8ff"),
     ("red",     "#ff3b3b"),
+    ("red_bar", "#dc2828"),
     ("dred",    "#5a1418"),
     ("amber",   "#ffb020"),
     ("green",   "#3ddc84"),
@@ -325,7 +326,7 @@ def build_pages() -> list[dict]:
     rec_vm_r = [w_panel(f"rec_vmr_{i}", f"rec_vmr_{i}", 153, 42 + (7 - i) * 3, 4, 2, "default",
                         bg=COL["off"], bg_opa=255, radius=1) for i in range(8)]
     pages.append(make_page("rec", COL["bg"], [
-        make_status_bar("rec", "REC", "2ch \u00b7 Raw", COL["red"], COL["text"]),
+        make_status_bar("rec", "REC", "2ch \u00b7 Raw", COL["red_bar"], COL["text"]),
         w_label("rec_tm", "rec_timer", 3, 14, 90, 26, "00:00", "ui_font_lg", COL["text"]),
         w_panel("rec_gp", "rec_gain_pill", 107, 16, 50, 13, "st_pill", bg=COL["tile"], bg_opa=255, radius=6,
                 children=[w_label("rec_gl", "rec_gain_lbl", 0, 1, 50, 11, "Gain 20", "ui_font_sm", COL["text"], "CENTER")]),
@@ -391,7 +392,7 @@ def build_pages() -> list[dict]:
     # 6. Files Empty
     pages.append(make_page("files_empty", COL["bg"], [
         make_status_bar("files_e", "Files", "14:32"),
-        w_label("fe_ic", "files_empty_ic", 0, 18, 160, 20, "\uE007", "ui_font_md", COL["faint"], "CENTER"),
+        w_label("fe_ic", "files_empty_ic", 0, 18, 160, 20, "\uE007", "ui_font_md", COL["mute"], "CENTER"),
         w_label("fe_t", "files_empty_title", 0, 38, 160, 20, "No recordings yet", "ui_font_md", COL["text"], "CENTER"),
         w_label("fe_f", "files_empty_foot", 0, FOOT_Y, 160, FOOT_H, "Slide REC to record", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
@@ -470,7 +471,7 @@ def build_pages() -> list[dict]:
 
     # 9. Delete Confirmation
     pages.append(make_page("delete_confirm", COL["bg"], [
-        make_status_bar("del", "Delete?", "", COL["red"], COL["text"]),
+        make_status_bar("del", "Delete?", "", COL["red_bar"], COL["text"]),
         w_label("del_dt", "del_date", 4, 17, 152, 20, "Today 14:32", "ui_font_md", COL["text"], "CENTER", "DOT"),
         w_label("del_sb", "del_sub", 4, 35, 152, 16, "03:12 \u00b7 REC_0043.wav", "ui_font_sm", COL["dim"], "CENTER", "DOT"),
         w_bar("del_hb", "del_hold_bar", 10, 54, 140, 7, "st_prog_red", 0, 100, 55),

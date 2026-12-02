@@ -1275,8 +1275,8 @@ static void bind_rec(const ui_model_t *m, bool entering)
         bind_status_bar(objects.rec_bar, objects.rec_bar_ic, objects.rec_bar_l, objects.rec_bar_sub,
                         objects.rec_bar_r, objects.rec_bar_hp, objects.rec_batt,
                         objects.rec_batt_fill, objects.rec_batt_nub,
-                        m, UI_COL_RED, UI_COL_TEXT, UI_ICON_DOT,
-                        m->rec_blink ? UI_COL_TEXT : UI_COL_REC_DIM, "REC", NULL, badge, 1);
+                        m, UI_COL_RED_BAR, UI_COL_ON_RED, UI_ICON_DOT,
+                        m->rec_blink ? UI_COL_ON_RED : UI_COL_REC_DIM, "REC", NULL, badge, 1);
     }
 
     char tbuf[16], free_s[24], ftxt[40];
@@ -1334,15 +1334,17 @@ static void bind_rec(const ui_model_t *m, bool entering)
                      (m->cfg.channels == 1u) ? m->rec_clip_l : m->rec_clip_r);
 
     if (m->rec_warn[0] != '\0') {
+        /* a red warning carries white text: the bar red, not the brighter red of text and marks */
         set_changed_bg_color(objects.rec_foot_box,
-                             ui_color_from_rgb565(m->rec_warn_col ? m->rec_warn_col : UI_COL_AMBER));
+                             ui_color_from_rgb565(m->rec_warn_col == UI_COL_RED ? UI_COL_RED_BAR
+                                                  : m->rec_warn_col ? m->rec_warn_col : UI_COL_AMBER));
         set_changed_bg_opa(objects.rec_foot_box, LV_OPA_COVER);
         set_hidden(objects.rec_foot_bar, true);
         set_hidden(objects.rec_foot_right, true);
         set_hidden(objects.rec_foot_left, false);
         set_changed_text(objects.rec_foot_left, m->rec_warn);
         set_changed_text_color(objects.rec_foot_left,
-                               lv_color_hex((m->rec_warn_col == UI_COL_RED) ? UI_HEX_TEXT : UI_HEX_BLACK));
+                               lv_color_hex((m->rec_warn_col == UI_COL_RED) ? UI_HEX_ON_RED : UI_HEX_BLACK));
         set_changed_text_align(objects.rec_foot_left, LV_TEXT_ALIGN_CENTER);
         set_changed_width(objects.rec_foot_left, 152);
     } else if (m->rec_vor_wait) {
@@ -1686,7 +1688,7 @@ static void bind_files(const ui_model_t *m)
             } else if (f->mark == UI_MARK_DONE) {
                 set_hidden(marks[r], false);
                 set_changed_text(marks[r], ui_icon_glyph(UI_ICON_CHECK));
-                set_changed_text_color(marks[r], lv_color_hex(sel ? UI_HEX_DIM : UI_HEX_MUTE));
+                set_changed_text_color(marks[r], lv_color_hex(sel ? UI_HEX_DIM_SEL : UI_HEX_MUTE));
             } else if (f->mark == UI_MARK_SHUFFLE) {
                 set_hidden(marks[r], false);
                 set_changed_text(marks[r], ui_icon_glyph(UI_ICON_SHUFFLE));
@@ -2342,7 +2344,7 @@ static void bind_delete(const ui_model_t *m)
     bind_status_bar(objects.del_bar, objects.del_bar_ic, objects.del_bar_l, objects.del_bar_sub,
                     objects.del_bar_r, objects.del_bar_hp, objects.del_batt,
                     objects.del_batt_fill, objects.del_batt_nub,
-                    m, UI_COL_RED, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_DELETE_Q), NULL, NULL, 1);
+                    m, UI_COL_RED_BAR, UI_COL_ON_RED, UI_ICON_NONE, UI_COL_ON_RED, ui_tr_lang(lang, UI_STR_DELETE_Q), NULL, NULL, 1);
     const ui_file_entry_t *f = &m->play_file;
     int rel = m->file_sel - m->files_offset;
     if (m->files && m->file_sel >= 0 && m->file_sel < m->file_count && rel >= 0 &&
@@ -2479,7 +2481,8 @@ static void bind_settings(const ui_model_t *m)
                 lv_snprintf(val_buf, sizeof(val_buf), "%s", val);
                 val_str = val_buf;
                 set_changed_text(vals[r], val_str);
-                set_changed_text_color(vals[r], lv_color_hex((idx == 8 && sel && m->vbus_present) ? UI_HEX_CYAN : UI_HEX_DIM));
+                set_changed_text_color(vals[r], lv_color_hex((idx == 8 && sel && m->vbus_present) ? UI_HEX_CYAN
+                                                             : sel ? UI_HEX_DIM_SEL : UI_HEX_DIM));
             }
         }
         /* the value takes its text width, the label the rest of the row ("Voice trigger" next to "Off") */
@@ -2550,7 +2553,9 @@ static void bind_list(const ui_model_t *m)
         }
         set_changed_text(lbls[r], m->list_lbl[idx]);
         set_changed_text(vals[r], m->list_val[idx]);
-        set_changed_text_color(vals[r], lv_color_hex(cols[m->list_val_col[idx] & 3u]));
+        uint32_t vcol = cols[m->list_val_col[idx] & 3u];
+        if (vcol == UI_HEX_DIM && idx == m->list_sel) vcol = UI_HEX_DIM_SEL;     /* legible on the selection pill */
+        set_changed_text_color(vals[r], lv_color_hex(vcol));
         const char *v = m->list_val[idx];
         int32_t vw = v[0] ? lv_text_get_width(v, (uint32_t)lv_strlen(v), &ui_font_sm, 0) + 2 : 0;
         if (vw > 70) vw = 70;
