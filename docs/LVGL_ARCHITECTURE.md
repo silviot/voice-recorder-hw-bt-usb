@@ -82,3 +82,37 @@ The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw
    - Leave `ui_port.c` (display flush, tick, keypad `indev`) and `openfw_ui.h` (`ui_model_t`) untouched.
    - `open_fw/src/ui/ui_screens.c` is a thin, layout-free data binder that maps `ui_model_t` onto EEZ's generated `objects.*` widget handles.
    - Rebuild and verify instantly on host with `make -C open_fw all test-host`.
+
+---
+
+## 5. UI Gallery & Text-Fit Audit
+
+`open_fw/tests/ui_gallery.c` renders about 230 UI states per language with the real UI code (the same LCD mock as `test_ui_render`, `open_fw/tests/ui_lcd_mock.h`). It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, and every toast.
+
+```
+make -C open_fw ui-gallery                        # English screenshots
+make -C open_fw ui-gallery UI_GALLERY_LANGS=IT,DE # or "all"
+```
+
+The output goes to `$(BUILD_DIR)/ui_gallery/` (default `/tmp/sl6801_openfw/ui_gallery/`):
+
+- `sheet_<LANG>_<NN>.png`: captioned contact sheets at 3x, built by `open_fw/tools/ui_gallery_sheets.py` (needs Pillow).
+- `NNN_<LANG>_<state>.ppm`: the single 160x80 screenshots.
+- `audit.tsv`: the text-fit audit. It always covers all 18 languages, whatever `UI_GALLERY_LANGS` says.
+
+The audit walks the LVGL object tree of each state and reports every visible label whose text does not fit:
+
+| Kind | Meaning |
+| :--- | :--- |
+| `CLIP` | Text is wider than its label and is cut at the edge with no `...` |
+| `DOT`, `ELLIPSIS` | Text was shortened with `...` (by LVGL, or by the presenter) |
+| `WRAPCUT` | Text wraps to more lines than the label shows |
+| `PARENTCUT` | A parent object or the panel edge cuts the text |
+| `VCUT` | Rows of glyph ink are lost above or below (`base=` counts rows lost from letters without a descender) |
+| `OVERLAP` | Glyphs of two labels touch the same pixels |
+| `MISSING` | A character has no glyph in the label's font |
+
+States whose name ends in `_long` hold deliberately long user data (file, book and device names). Shortening with `...` is the expected result there, so `DOT` and `ELLIPSIS` are not reported for them.
+
+To add a state, set up a `ui_model_t` in one of the `sweep_*()` functions and call `show(screen, &m, "state_name")`.
+

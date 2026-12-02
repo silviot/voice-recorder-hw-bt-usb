@@ -193,7 +193,7 @@ OUT_UP      := ../dumps/update_openfw.up
 # never go to ../dumps, whose 2 MB image is what tools/dev_cycle.py flash writes (docs/BT_HW_RESULTS.md).
 HCI_PROBE_QEMU_ONLY := $(filter-out 0,$(HCI_PROBE_AUTORUN) $(HCI_PROBE_WAIVE_LIVENESS))
 
-.PHONY: all test-host test-host-san test-qemu test-qemu-rtos test-qemu-bt test-qemu-hciprobe test-qemu-hciprobe-full qemu-stub update-up wasm clean force-config fetch-lvgl
+.PHONY: all test-host test-host-san ui-gallery test-qemu test-qemu-rtos test-qemu-bt test-qemu-hciprobe test-qemu-hciprobe-full qemu-stub update-up wasm clean force-config fetch-lvgl
 
 CONFIG_STAMP := $(BUILD_DIR)/.config
 
@@ -549,6 +549,25 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_hsp_exfat.img
 	$(BUILD_DIR)/test_hsprobe $(BUILD_DIR)/test_hsp_exfat.img
 	/usr/sbin/fsck.exfat -n $(BUILD_DIR)/test_hsp_exfat.img
+
+# UI gallery (tests/ui_gallery.c): every UI state rendered by the real UI code, as PNG contact sheets, plus the
+# text-fit audit of all 18 languages in $(UI_GALLERY_DIR)/audit.tsv. Screenshots: UI_GALLERY_LANGS=EN,IT,... or all.
+UI_GALLERY_DIR   ?= $(BUILD_DIR)/ui_gallery
+UI_GALLERY_LANGS ?= EN
+UI_GALLERY_SRCS  := tests/ui_gallery.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
+	src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_i18n_bt.c src/ui/ui_screens.c \
+	$(EEZ_SRCS)
+
+$(BUILD_DIR)/ui_gallery_bin: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a $(UI_GALLERY_SRCS) tests/ui_lcd_mock.h \
+		include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 $(UI_GALLERY_SRCS) \
+		$(BUILD_DIR)/liblvgl_host.a -lm -o $@
+
+ui-gallery: $(BUILD_DIR)/ui_gallery_bin
+	@mkdir -p $(UI_GALLERY_DIR)
+	@rm -f $(UI_GALLERY_DIR)/*.ppm $(UI_GALLERY_DIR)/sheet_*.png
+	$(BUILD_DIR)/ui_gallery_bin $(UI_GALLERY_DIR) --langs $(UI_GALLERY_LANGS)
+	python3 tools/ui_gallery_sheets.py $(UI_GALLERY_DIR)
 
 test-host-san:
 	$(MAKE) test-host HOST_CFLAGS="$(HOST_CFLAGS) -fsanitize=undefined,address -fno-omit-frame-pointer" LVGL_HOST_CFLAGS="$(LVGL_HOST_CFLAGS) -fsanitize=undefined,address -fno-omit-frame-pointer" BUILD_DIR="$(BUILD_DIR)_san"
