@@ -2791,6 +2791,7 @@ int bt_hp_disconnect(void)
     }
     g->user_disc = 1u;
     g->rc_active = 0u;
+    g->pick_pending = 0u;
     if (g->link == BT_HP_LINK_NONE) {
         return 0;
     }
@@ -2828,6 +2829,7 @@ int bt_hp_forget(void)
     }
     g->user_disc = 1u;
     g->rc_active = 0u;
+    g->pick_pending = 0u;
     bt_xrec_plat_bond_purge(bda);
     esp_err_t r = esp_bt_gap_remove_bond_device(bda);   /* also takes the link down (bta_dm_remove_device) */
     lbegin("forget");
@@ -2908,6 +2910,7 @@ void bt_hp_suspend(void)
         return;
     }
     g->rc_active = 0u;
+    g->pick_pending = 0u;
     bt_hp_scan_cancel();
     if (s_state == BT_HP_ST_READY && g->link == BT_HP_LINK_STARTED) {
         g->mc_want = MC_SUSPEND;

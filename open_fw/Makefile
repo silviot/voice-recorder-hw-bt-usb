@@ -303,9 +303,6 @@ LVGL_FAST_RODATA := \
 
 # Keep RTOS_HEAP_LO free for FreeRTOS/Bluedroid heap_5 (~56 KiB): hot LVGL pixel/font/blend/fill/spectrogram
 # loops already live in .data (.fast_ramtext), and OPENFW_UI_FASTFUNC keeps CPU1 fault/live-sync helpers in .ui_fast.
-# Placing 32 KiB of general LVGL functions in .ui_fast starved Bluedroid down to <1 KiB free heap (300k+ malloc fails).
-LVGL_UI_FAST_SRCS :=
-LVGL_UI_FAST_FNS  :=
 
 # Compile non-pixel-loop LVGL SRAM files at -Os (keeping pixel inner loops & string builtins at -O2)
 LVGL_OS_OBJS := $(addprefix $(BUILD_DIR)/lvgl_arm/,\
@@ -339,10 +336,6 @@ $(BUILD_DIR)/lvgl_arm/%.o: $(LVGL_DIR)/%.c include/lv_conf.h include/board_confi
 	@case " $(LVGL_DATA_FAST_SRCS) " in *" $(notdir $<) "*) \
 		test -n "$(OBJCOPY)" || (echo "Error: llvm-objcopy not found" >&2; exit 1); \
 		$(OBJCOPY) $(foreach f,$(LVGL_DATA_FAST_FNS),--rename-section .text.$(f)=.fast_ramtext.$(f)) $@ ;; \
-	esac
-	@case " $(LVGL_UI_FAST_SRCS) " in *" $(notdir $<) "*) \
-		test -n "$(OBJCOPY)" || (echo "Error: llvm-objcopy not found" >&2; exit 1); \
-		$(OBJCOPY) $(foreach f,$(LVGL_UI_FAST_FNS),--rename-section .text.$(f)=.ui_fast.text.$(f)) $@ ;; \
 	esac
 	@case " $(LVGL_FAST_RODATA_SRCS) " in *" $(notdir $<) "*) \
 		test -n "$(OBJCOPY)" || (echo "Error: llvm-objcopy not found" >&2; exit 1); \

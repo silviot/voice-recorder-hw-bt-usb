@@ -173,13 +173,25 @@ static uint32_t parse_rec_index(const char *name)
     return (name[12] == '\0') ? num : 0u;
 }
 
+typedef struct {
+    uint32_t max_idx;
+    uint32_t seen;
+    uint8_t  used[1250]; /* 10,000 bits for REC_0001..REC_9999 */
+} rec_scan_ctx_t;
+
 static int max_rec_cb(const exfat_entry_t *entry, void *user)
 {
+    rec_scan_ctx_t *ctx = (rec_scan_ctx_t *)user;
+    if ((++ctx->seen & 63u) == 0u) {
+        wdt_feed();
+    }
     if (!entry->is_dir) {
-        uint32_t *max_idx = (uint32_t *)user;
         uint32_t idx = parse_rec_index(entry->name);
-        if (idx > *max_idx && idx <= 9999u) {
-            *max_idx = idx;
+        if (idx >= 1u && idx <= 9999u) {
+            ctx->used[idx >> 3] |= (uint8_t)(1u << (idx & 7u));
+            if (idx > ctx->max_idx) {
+                ctx->max_idx = idx;
+            }
         }
     }
     return 0;
@@ -235,42 +247,25 @@ static int open_next_wav_file(exfat_vol_t *vol)
         }
     }
 
-    uint32_t max_idx = 0u;
-    (void)exfat_list_dir_entry(vol, &rec_dir, max_rec_cb, &max_idx);
-    uint32_t next_idx = (max_idx < 9999u) ? (max_idx + 1u) : 1u;
+    rec_scan_ctx_t scan;
+    scan.max_idx = 0u;
+    scan.seen    = 0u;
+    for (size_t i = 0u; i < sizeof(scan.used); i++) {
+        scan.used[i] = 0u;
+    }
+    (void)exfat_list_dir_entry(vol, &rec_dir, max_rec_cb, &scan);
+    uint32_t next_idx = (scan.max_idx < 9999u) ? (scan.max_idx + 1u) : 1u;
 
     for (uint32_t tries = 0u; tries < 9999u; tries++) {
         uint32_t cand_idx = ((next_idx - 1u + tries) % 9999u) + 1u;
+        if ((scan.used[cand_idx >> 3] & (uint8_t)(1u << (cand_idx & 7u))) != 0u) {
+            continue;
+        }
         char name[16];
         format_rec_filename(cand_idx, name);
-
-        /* Fast path: when max_idx < 9999, next_idx = max_idx + 1 is guaranteed unused,
-         * so skip the redundant exfat_find_path() directory scan. */
-        if (tries == 0u && max_idx < 9999u) {
-            if (exfat_create_file(vol, "/record", name, &g_writer) != 0) {
-                rec_log_err("create", cand_idx);
-                return -1;
-            }
-        } else {
-            char full[24];
-            const char *pfx = "/record/";
-            int p = 0;
-            for (int i = 0; pfx[i] != '\0'; i++) {
-                full[p++] = pfx[i];
-            }
-            for (int i = 0; name[i] != '\0'; i++) {
-                full[p++] = name[i];
-            }
-            full[p] = '\0';
-
-            exfat_entry_t existing;
-            if (exfat_find_path(vol, full, &existing) == 0) {
-                continue;
-            }
-            if (exfat_create_file(vol, "/record", name, &g_writer) != 0) {
-                rec_log_err("create", cand_idx);
-                return -1;
-            }
+        if (exfat_create_file(vol, "/record", name, &g_writer) != 0) {
+            rec_log_err("create", cand_idx);
+            return -1;
         }
 
         uint8_t hdr[44];

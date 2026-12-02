@@ -182,8 +182,8 @@ SECTIONS
 
     _sibt_fast = LOADADDR(.bt_fast);
 
-    /* Hot CPU1 LVGL draw/label/font/refresh/anim and live UI sync code placed in zero-wait SRAM
-     * (RTOS_HEAP_LO) so CPU1 never stalls on SPI NOR XIP fetches. Copied at boot by ui_fast_static_init(). */
+    /* CPU1 fault handlers and live UI sync helpers (OPENFW_UI_FASTFUNC, <1 KiB) placed in zero-wait SRAM
+     * (RTOS_HEAP_LO) and copied at boot by ui_fast_static_init(). Keep small so RTOS_HEAP_LO stays >= ~55 KiB. */
     .ui_fast : ALIGN(8) {
         _sui_fast = .;
         *(.ui_fast.text .ui_fast.text.*)
