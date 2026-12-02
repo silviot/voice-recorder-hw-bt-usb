@@ -44,6 +44,8 @@ extern const lv_font_t ui_font_md;
 static exfat_vol_t *s_bt_sim_vol = NULL;
 static int sim_hp_connected;
 static uint8_t sim_hp_out;            /* bt:hp_out: the output setting (BT_HP_OUT_*); not speaker = a known headset */
+static int sim_hp_active;
+static int sim_hp_parked;             /* bt:hp_park: the headset session parked (state DEAD), the phone session not */
 static int sim_auto_off_preset = -1;   /* bt:auto_off: the auto power-off choice of SD:/bt_phone_cfg.bin (-1: none) */
 
 static uint16_t sim_col565(lv_color_t c)
@@ -936,6 +938,13 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 g_fw_sim.bt_sim_stop_countdown = 0u;
                 g_fw_sim.bt_sim_spp_open = 0u;
                 g_fw_sim.bt_sim_xfer_active = 0u;
+            } else if (strcmp(ev->str, "hp_park") == 0) {
+                /* a BT fault while a recording runs in headphones mode: the headset session parks (bt_hp_bluedroid.c
+                 * park()); the platform park is shared (bt_xrec_plat_parked), the phone session's own is not set */
+                openfw_log_puts("BT parked (fault while recording), reason 9 (sim headset)\n");
+                sim_hp_parked = 1;
+                sim_hp_active = 0;
+                sim_hp_connected = 0;
             } else if (strcmp(ev->str, "off") == 0) {
                 g_fw_sim.bt_sim_active = 0u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;
@@ -1623,7 +1632,6 @@ int bt_phone_cfg_save(const bt_phone_cfg_t *cfg)
 }
 int bt_phone_has_bond_files(void) { return 1; }
 
-static int sim_hp_active;
 
 static void bt_sim_note(uint32_t *list, uint32_t *n)
 {
@@ -1636,6 +1644,7 @@ static void bt_sim_note(uint32_t *list, uint32_t *n)
 static void bt_sim_park_hard_path(void)
 {
     g_fw_sim.bt_sim_parked = 0u;
+    sim_hp_parked = 0;
     bt_sim_note(g_fw_sim.bt_sim_hard_path_ms, &g_fw_sim.bt_sim_hard_paths);
     g_fw_sim.rebooted = 1u;
     snprintf(g_fw_sim.reboot_toast, sizeof(g_fw_sim.reboot_toast), "%s", g_fw_sim.last_model.toast_msg);
@@ -1643,7 +1652,7 @@ static void bt_sim_park_hard_path(void)
 }
 int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
 {
-    if (sim_hp_active || g_fw_sim.bt_sim_parked) return -1;
+    if (sim_hp_active || g_fw_sim.bt_sim_parked || sim_hp_parked) return -1;
     s_bt_sim_vol = sd_mounted ? vol : NULL;
     if (!g_fw_sim.bt_sim_active) bt_sim_note(g_fw_sim.bt_sim_start_ms, &g_fw_sim.bt_sim_starts);
     g_fw_sim.bt_sim_active = 1u;
@@ -1671,8 +1680,8 @@ void bt_xrec_poll(void)
 void bt_xrec_stop(void)
 {
     /* bt_xrec_stop() is bt_shutdown() on target: a parked session (state DEAD) runs the deferred hard path once the
-     * recorder stopped (bt_xrec_bluedroid.c) */
-    if (g_fw_sim.bt_sim_parked) {
+     * recorder stopped (bt_xrec_bluedroid.c; a parked headset session through bt_hp_shutdown_hook -> bt_hp_stop) */
+    if (g_fw_sim.bt_sim_parked || sim_hp_parked) {
         if (!recorder_is_active()) {
             bt_sim_park_hard_path();
         }
@@ -1745,8 +1754,16 @@ void bt_xrec_get_ui(bt_xrec_ui_t *out)
 uint32_t bt_xrec_ui_sig(void) { return g_fw_sim.bt_sim_cwx_seq + (uint32_t)g_fw_sim.bt_sim_active; }
 int  bt_xrec_ssp_answer(int accept) { (void)accept; return -1; }
 void bt_xrec_set_ssp_auto_accept(int on) { (void)on; }
-int  bt_xrec_plat_start_allowed(void) { return g_fw_sim.bt_sim_parked ? 0 : 1; }
-int  bt_xrec_plat_parked(void) { return g_fw_sim.bt_sim_parked ? 1 : 0; }
+int  bt_xrec_plat_start_allowed(void) { return (g_fw_sim.bt_sim_parked || sim_hp_parked) ? 0 : 1; }
+int  bt_xrec_plat_parked(void) { return (g_fw_sim.bt_sim_parked || sim_hp_parked) ? 1 : 0; }
+/* the platform's deferred hard path, for whichever session parked: 1 while the recording runs, else the reboot */
+int  bt_xrec_plat_park_poll(void)
+{
+    if (!g_fw_sim.bt_sim_parked && !sim_hp_parked) return 0;
+    if (recorder_is_active()) return 1;
+    bt_sim_park_hard_path();
+    return 0;
+}
 int  bt_xrec_plat_entropy_ready(void) { return 1; }
 int  bt_shutdown(void) { bt_xrec_stop(); return bt_hp_stop(); }
 
@@ -1754,12 +1771,23 @@ int bt_hp_start(exfat_vol_t *vol, int sd_mounted)
 {
     (void)vol;
     (void)sd_mounted;
-    if (g_fw_sim.bt_sim_active) return -1;
+    if (g_fw_sim.bt_sim_active || sim_hp_parked) return -1;   /* parked: state DEAD, start refused */
     sim_hp_active = 1;
     return 0;
 }
+/* parked: bt_hp_poll() leaves the deferred hard path to main.c bt_park_reboot_poll (bt_hp_bluedroid.c); an explicit
+ * bt_hp_stop() takes it once the recorder stopped */
 void bt_hp_poll(void) { }
-int  bt_hp_stop(void) { sim_hp_active = 0; sim_hp_connected = 0; return 0; }
+int  bt_hp_stop(void)
+{
+    if (sim_hp_parked) {
+        if (!recorder_is_active()) bt_sim_park_hard_path();
+        return 9;
+    }
+    sim_hp_active = 0;
+    sim_hp_connected = 0;
+    return 0;
+}
 int  bt_hp_active(void) { return sim_hp_active; }
 int  bt_hp_scan(uint8_t secs) { (void)secs; return -1; }
 void bt_hp_scan_cancel(void) { }
@@ -1770,7 +1798,7 @@ int  bt_hp_forget(void) { return 0; }
 void bt_hp_get_ui(bt_hp_ui_t *out)
 {
     memset(out, 0, sizeof(*out));
-    out->state = sim_hp_active ? BT_HP_ST_READY : BT_HP_ST_OFF;
+    out->state = sim_hp_parked ? BT_HP_ST_DEAD : sim_hp_active ? BT_HP_ST_READY : BT_HP_ST_OFF;
     out->link = bt_hp_stream_ready() ? BT_HP_LINK_OPEN : BT_HP_LINK_NONE;
     out->has_last = sim_hp_out != BT_HP_OUT_SPEAKER;
 }

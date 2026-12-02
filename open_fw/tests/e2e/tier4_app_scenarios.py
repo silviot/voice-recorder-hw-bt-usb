@@ -1155,6 +1155,62 @@ def t4_27(w: Path) -> Tuple[bool, str]:
     return ok, f"hard={hard} rebooted={sim['rebooted']} first={len(first)} extra={len(extra)}"
 
 
+def t4_28(w: Path) -> Tuple[bool, str]:
+    """A headset session parked by a fault during a recording: one deferred reboot, settled, never with REC on."""
+    # Headphones on and connected (as in T4-13), REC on at 8 s: the session stays up (design 6.9). A BT fault at 10 s
+    # parks the headset session (integration review 2026-12-02). Before, bt_hp_poll() took the deferred hard path on
+    # the first home-loop pass after the recording stopped, outside bt_park_reboot_poll(): no settle wait, no REC
+    # switch check, no "Restarting Bluetooth" and no bt.log flush; and bt_park_reboot_poll() itself could not reboot a
+    # headset park (it went through bt_xrec_poll(), which acts only on the phone session's own park). The simulator's
+    # bt_hp_poll() is a stub: this checks main.c's side (the one owner); bt_hp_bluedroid.c's side is read in review.
+    open_headphones = (
+        _press_seq("RIGHT", 3000) + _press_seq("RIGHT", 3200)  # Files -> Setup -> Sync
+        + _press_seq("ENTER", 3400) + _press_seq("RIGHT", 3700) + _press_seq("ENTER", 3900)
+        + _press_seq("RIGHT", 4300) + _press_seq("ENTER", 4500) + ["snap:on@4850"]
+        + _press_seq("BACK", 5000) + ["bt:hp_link:1@5500"]
+    )
+    detail = []
+    oks = []
+    # lowbatt: the battery falls below 3450 mV at 13 s: the recording stops, the switch stays on, the battery recovers
+    #   to 3500 mV (inside the hysteresis band). No reboot until the switch goes off (40 s), then after the 5 s settle.
+    # next_note: REC off at 14 s and on again at 15 s for the next note (off at 25 s): the note is recorded whole; one
+    #   reboot after it, with the message shown and bt.log flushed first.
+    runs = {
+        "lowbatt": ["rec:1@8000", "bt:hp_park:1@10000", "snap:parked@12000", "vbat:3400@13000", "vbat:3500@14000",
+                    "snap:held@39000", "rec:0@40000"],
+        "next_note": ["rec:1@8000", "bt:hp_park:1@10000", "snap:parked@12000", "rec:0@14000", "rec:1@15000",
+                      "rec:0@25000"],
+    }
+    for tag, evs in runs.items():
+        img = w / f"t4_28_{tag}.img"
+        out = w / f"t4_28_{tag}_out.img"
+        b = ec.ExfatImageBuilder(img, size_mb=8)
+        b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+        sim = ec.run_fw_sim(img, events=open_headphones + evs, end_ms=70000, out_img=out, bt=True)
+        hard = sim["bt_hard_paths"]
+        snaps = {s["tag"]: s for s in sim["snaps"]}
+        first = _read_sd_file(w, out, "/record/REC_0002.wav", f"t4_28_{tag}_a")
+        second = _read_sd_file(w, out, "/record/REC_0003.wav", f"t4_28_{tag}_b")
+        btlog = _read_sd_file(w, out, "/cassini/bt.log", f"t4_28_{tag}_log")
+        fs_rc, _, _ = ec.fsck_exfat(out)
+        common = (
+            snaps["on"]["hp_on"] == 1 and snaps["parked"]["hp_on"] == 0 and len(hard) == 1 and sim["rebooted"] == 1
+            and sim["reboot_toast"] == "Restarting Bluetooth"
+            and b"BT parked (fault while recording), reason 9 (sim headset)" in btlog
+            and b"BT parked: recorder idle, restart to recover Bluetooth" in btlog and fs_rc == 0
+        )
+        if tag == "lowbatt":
+            ok = (common and snaps["held"]["t"] == 39000 and 45000 <= hard[0] <= 48000
+                  and _wav_intact(first, 4.0, 5.6) and second == b"")
+        else:
+            ok = (common and 31000 <= hard[0] <= 33000
+                  and _wav_intact(first, 5.0, 6.2) and _wav_intact(second, 9.0, 10.2))
+        oks.append(ok)
+        detail.append(f"{tag}: hard={hard} rebooted={sim['rebooted']} toast={sim['reboot_toast']!r}"
+                      f" first={len(first)} second={len(second)} btlog={len(btlog)} fsck={fs_rc}")
+    return all(oks), "; ".join(detail)
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1163,5 +1219,5 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-13", "Workflow", t4_13),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
-    ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27),
+    ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27), ("T4-28", "PhoneLink", t4_28),
 ]

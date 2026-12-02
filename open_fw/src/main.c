@@ -4726,10 +4726,11 @@ static void bt_bg_handle_timeout(uint32_t now_ms, int rec_active, const char *wh
     }
 }
 
-/* A session parked by a fault during a recording (F8) recovers by a reboot, the deferred hard path that
- * bt_xrec_poll() takes once the recorder stopped. Nothing else polls a session this loop does not own: without this
- * the reboot waited until the user opened the Phone screen. It waits for a settled idle recorder with the REC switch
- * off (openfw_power_policy.h openfw_bt_park_reboot_due: 5 s without a key, at most 30 s), and says why on screen. */
+/* A session parked by a fault during a recording (F8), phone or headset, recovers by a reboot: the deferred hard path
+ * (bt_xrec_plat_park_poll). This is its one owner: bt_xrec_poll() skips it while the background sync is down and
+ * bt_hp_poll() never takes it, so neither reboots on the first pass after REC stopped. It waits for a settled idle
+ * recorder with the REC switch off (openfw_power_policy.h openfw_bt_park_reboot_due: 5 s without a key, at most
+ * 30 s), and says why on screen. */
 static uint32_t g_bt_park_idle_ms;
 
 static void bt_park_reboot_poll(uint32_t now_ms, int rec_active)
@@ -4755,7 +4756,9 @@ static void bt_park_reboot_poll(uint32_t now_ms, int rec_active)
         mdelay(100u);
     }
     wdt_feed();
-    bt_xrec_poll();                          /* bt_xrec_plat_park_poll: fault record 0xB3 + reboot */
+    /* fault record 0xB3 + reboot, for whichever session parked: bt_xrec_poll() would reach it only for the phone
+     * session's own park (a headset park never sets it) */
+    (void)bt_xrec_plat_park_poll();
 }
 
 static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_block_bt, int *dirty)

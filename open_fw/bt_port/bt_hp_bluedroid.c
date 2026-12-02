@@ -2399,7 +2399,8 @@ static int shutdown_now(void)
 /* F8 (docs/BT_SYNC_SPEED_AND_RECORDING.md 2.5; bt_xrec_bluedroid.h bt_xrec_plat_park): a fault while a recording
  * runs. No graceful teardown, no automatic restart, no reboot: the output leaves the headset, late BTC callbacks are
  * dropped, the platform silences RW-BT. No Bluedroid API is called and the session memory stays allocated (the BTC
- * tick may still touch it). The deferred hard path runs once REC stops (bt_hp_poll / bt_hp_stop). */
+ * tick may still touch it). The deferred hard path runs once REC stopped and the recorder settled, from main.c
+ * bt_park_reboot_poll() (bt_xrec_plat_park_poll); bt_hp_poll() leaves it alone, an explicit bt_hp_stop() takes it. */
 
 static void park(uint32_t reason)
 {
@@ -2718,7 +2719,10 @@ static void auto_restart_poll(void)
 void bt_hp_poll(void)
 {
     if (s_hp_parked) {
-        (void)park_poll();
+        /* F8: the deferred hard path (a reboot) has one owner, main.c bt_park_reboot_poll(), for whichever session
+         * parked: it waits for a settled recorder with the REC switch off, says why on screen and flushes bt.log
+         * first. Taken here (home loop, player, headphones screens) it rebooted on the first pass after REC stopped,
+         * also after a low-battery stop with the switch still on (the next boot then recorded again). */
         return;
     }
     if (g == NULL) {
