@@ -1207,7 +1207,7 @@ or the device reboots). The trailer (`BENCH LOGCAP`, `BENCH final`) always survi
 | `scan` | `hp_secs` s inquiry + name pass; logs every device (`BENCH hp dev i=.. addr=..:..:.. cod=.. audio=.. name=..`) | 4a |
 | `connect` | picks `hp_addr`, or `hp_pick=first` (a scan, then the first device of major class Audio/Video, headset/headphones/speaker types first; phones and PCs that only set the Audio service bit are never picked), or `hp_pick=last` (the headset stored by an earlier stage: no scan, no pairing); opens its window if `hp_pair=1`, connects, holds the link; stats every second for 15 s, then every 15 s | 4b |
 | `tone` | as `connect`, then streams a 16 kHz mono tone through the full output path (`aout` -> ring -> x3 resampler -> SBC): `hp_tone_hz=1000` (default) or `hp_tone_hz=0` (440/880 Hz alternating each second) | 4c |
-| `player` | as `connect`, then plays `hp_file` (or the first recording of the file list) once in the player, Audio output forced to Headphones for that file; at `secs` the run injects BACK into the player (`BENCH hp play: time limit, BACK`), so a long file ends with the run | 4d |
+| `player` | as `connect`, then plays `hp_file` (or the first recording of the file list) once in the player, Audio output forced to Headphones for that file; at `secs` the run injects BACK into the player (`BENCH hp play: time limit, BACK`), so a long file ends with the run. Since 2026-12-03 a plugged wired jack plays too (`BENCH hp play <file> jack 1`): unplug it for headset measurements | 4d |
 
 `hp_pin=1` (any connect stage, diagnostic): answer a **legacy** PIN Code Request from the picked device inside its
 pairing window with `0000` (`BT hp legacy PIN pairing answered 0000 ...`). Not needed since patch 0040 (session 7);
