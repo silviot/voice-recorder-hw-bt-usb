@@ -817,15 +817,29 @@ def t4_13(w: Path) -> Tuple[bool, str]:
     sim = ec.run_fw_sim(img, events=events, end_ms=16300, bt=True)
     snaps = {s["tag"]: s for s in sim["snaps"]}
     owners = {tag: (s["hp_on"], s["phone_on"]) for tag, s in snaps.items()}
+    # The headset drops its link after 34.5 s connected: headphones mode keeps its 3 min reconnect window from the
+    # loss (not from the last key), then ends and the queued sync starts.
     long_link = ec.run_fw_sim(
-        img, events=open_headphones + ["bt:hp_link:1@5500", "bt:hp_link:0@190000", "snap:lost@191000"],
-        end_ms=191500, bt=True,
+        img, events=open_headphones + ["bt:hp_link:1@5500", "bt:hp_link:0@40000", "snap:lost@41000",
+                                       "snap:window@150000", "snap:expired@223000"],
+        end_ms=223500, bt=True,
     )
-    lost = long_link["snaps"][-1]
-    owners["after_link_loss"] = (lost["hp_on"], lost["phone_on"])
+    for s in long_link["snaps"][-3:]:
+        owners["link_" + s["tag"]] = (s["hp_on"], s["phone_on"])
+    # The headset stays connected and idle on Home (player closed) while a sync is queued: after 60 s quiet it is
+    # released and the sync starts (owner test 2026-12-02: a recording played on the headset never synced while the
+    # headset stayed on; before, headphones mode held the radio for as long as the headset was connected).
+    held = ec.run_fw_sim(
+        img, events=open_headphones + ["bt:hp_link:1@5500", "snap:held@60000", "snap:yielded@70000"],
+        end_ms=70500, bt=True,
+    )
+    for s in held["snaps"][-2:]:
+        owners["idle_" + s["tag"]] = (s["hp_on"], s["phone_on"])
     return snaps["playing"]["scr"] == 4 and owners == {
         "queued": (0, 1), "menu": (0, 1), "on": (1, 0), "waiting": (1, 0),
-        "playing": (1, 0), "off": (0, 0), "resumed": (0, 1), "after_link_loss": (1, 0),
+        "playing": (1, 0), "off": (0, 0), "resumed": (0, 1),
+        "link_lost": (1, 0), "link_window": (1, 0), "link_expired": (0, 1),
+        "idle_held": (1, 0), "idle_yielded": (0, 1),
     }, str(owners)
 
 

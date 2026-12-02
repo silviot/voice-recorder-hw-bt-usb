@@ -254,6 +254,7 @@ static struct {
     uint32_t seen_fs_seq;
 } g_bt_bg;
 static uint32_t g_hp_idle_since_ms;
+static uint32_t g_hp_quiet_since_ms;   /* headset connected, nothing streaming, since (0 = not): home loop */
 
 static int bt_bg_busy_for_poweroff(uint32_t now_ms)
 {
@@ -7106,6 +7107,33 @@ int openfw_main(void)
                 (void)bt_hp_stop();
                 g_hp_idle_since_ms = 0u;
                 dirty = 1;
+            }
+        }
+        /* A headset that stays connected must not hold a queued phone sync for ever (openfw_power_policy.h): this
+         * loop only runs with the player closed. Not in a bench run (the run owns Bluetooth). */
+        {
+            uint32_t key_ms  = 0u;
+            int      has_key = keys_last_activity(&key_ms);
+            g_hp_quiet_since_ms = openfw_bt_hp_quiet_since(g_hp_quiet_since_ms, bt_hp_stream_ready(), bt_hp_streaming(),
+                                                           rec_active || recorder_is_active() || keys_read_rec_switch(),
+                                                           has_key, key_ms, now_ms);
+            int bench_run = 0;
+#if OPENFW_BT_BENCH
+            bench_run = bench_home;
+#endif
+            int queued = g_phone_cfg.auto_sync && g_sd_mounted && !bench_run && !g_bt_bg.active &&
+                         g_bt_bg.requested && !g_bt_bg.suppress_until_rec;
+            if (openfw_bt_hp_yield_due(queued, g_hp_quiet_since_ms, now_ms)) {
+                bt_hp_ui_t hu;
+                bt_hp_get_ui(&hu);
+                /* only when the sync can start once the controller is free (else the headset would go for nothing) */
+                if (!hu.scanning && !hu.pairing && bt_phone_has_bond_files() && bt_xrec_plat_start_allowed()) {
+                    openfw_log_puts("BT hp idle: connected headset released for the queued phone sync\n");
+                    (void)bt_hp_stop();
+                    g_hp_idle_since_ms = 0u;
+                    dirty = 1;
+                }
+                g_hp_quiet_since_ms = 0u;    /* stopped, or asked again after another quiet minute */
             }
         }
 #endif

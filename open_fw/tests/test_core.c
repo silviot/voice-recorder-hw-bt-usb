@@ -4594,6 +4594,25 @@ static void test_completed_sync_idle(void)
     assert(!openfw_bt_bg_timer_due(0u, 5000u));
     assert(!openfw_bt_bg_timer_due(0x00000010u, 0xFFFFFFFEu));
     assert(openfw_bt_bg_timer_due(0x00000010u, 0x00000010u));
+
+    /* A connected, idle headset yields to a queued phone sync after 60 s (owner test 2026-12-02: a recording played
+     * on the headset was never synced while the headset stayed on). Quiet clock: (since, connected, streaming, rec,
+     * has_key, key_ms, now). */
+    assert(openfw_bt_hp_quiet_since(0u, 1, 0, 0, 0, 0u, 5000u) == 5000u);       /* starts at the first quiet pass */
+    assert(openfw_bt_hp_quiet_since(5000u, 1, 0, 0, 0, 0u, 9000u) == 5000u);    /* and keeps running */
+    assert(openfw_bt_hp_quiet_since(0u, 1, 0, 0, 0, 0u, 0u) == 1u);             /* 0 means "not running" */
+    assert(openfw_bt_hp_quiet_since(5000u, 0, 0, 0, 0, 0u, 9000u) == 0u);       /* no headset: the 3 min rule's case */
+    assert(openfw_bt_hp_quiet_since(5000u, 1, 1, 0, 0, 0u, 9000u) == 0u);       /* audio (or the closed player's tail) */
+    assert(openfw_bt_hp_quiet_since(5000u, 1, 0, 1, 0, 0u, 9000u) == 0u);       /* recording / REC switch */
+    assert(openfw_bt_hp_quiet_since(5000u, 1, 0, 0, 1, 4000u, 9000u) == 5000u); /* an older key changes nothing */
+    assert(openfw_bt_hp_quiet_since(5000u, 1, 0, 0, 1, 8000u, 9000u) == 8000u); /* BACK out of the player, browsing */
+    assert(openfw_bt_hp_quiet_since(0xFFFFFF00u, 1, 0, 0, 1, 0x00000010u, 0x20u) == 0x10u);   /* across the wrap */
+    assert(!openfw_bt_hp_yield_due(1, 0u, 500000u));                            /* clock not running */
+    assert(!openfw_bt_hp_yield_due(0, 5000u, 500000u));                         /* nothing queued: the headset stays */
+    assert(!openfw_bt_hp_yield_due(1, 5000u, 5000u + OPENFW_BT_HP_YIELD_QUIET_MS - 1u));
+    assert(openfw_bt_hp_yield_due(1, 5000u, 5000u + OPENFW_BT_HP_YIELD_QUIET_MS));
+    assert(!openfw_bt_hp_yield_due(1, 0xFFFFFF00u, 0x00000010u));               /* wrap: 272 ms, not 4e9 */
+    assert(openfw_bt_hp_yield_due(1, 0xFFFFFF00u, 0xFFFFFF00u + OPENFW_BT_HP_YIELD_QUIET_MS));
 }
 
 static void test_auto_poweroff_policy(void)

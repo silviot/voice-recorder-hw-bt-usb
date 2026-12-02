@@ -148,6 +148,40 @@ static inline int openfw_bt_bg_timer_due(uint32_t retry_at_ms, uint32_t now_ms)
     return (retry_at_ms != 0u && (int32_t)(now_ms - retry_at_ms) >= 0) ? 1 : 0;
 }
 
+/* Headphones yield to a queued phone sync (BT=1, home loop only: never while the player, the headphones screen or
+ * the Bluetooth menu is open). One controller owner: the background sync cannot start while headphones mode runs, and
+ * headphones mode ends by itself only after 3 min WITHOUT a headset. A headset that stayed connected after playback
+ * therefore held a queued sync for as long as it stayed on (hours). Rule: a sync is queued, the headset is connected
+ * but its stream is suspended, no recording runs, and that has lasted OPENFW_BT_HP_YIELD_QUIET_MS -> stop headphones
+ * mode; the next PLAY reconnects the headset (hp_auto_connect_for_play). A session without a headset is not touched:
+ * its 3 min reconnect window stays.
+ *
+ * The quiet clock: 0 while the headset is not connected, streams (also the silence a closed player leaves until the
+ * idle suspend) or a recording runs / the REC switch is on; else the later of the first quiet pass and the last key
+ * edge (the BACK that left the player, keys while browsing: the user may be about to press PLAY). */
+#define OPENFW_BT_HP_YIELD_QUIET_MS 60000u
+
+static inline uint32_t openfw_bt_hp_quiet_since(uint32_t quiet_since_ms, int hp_connected, int hp_streaming,
+                                                int rec_active, int has_key, uint32_t key_ms, uint32_t now_ms)
+{
+    if (!hp_connected || hp_streaming || rec_active) {
+        return 0u;
+    }
+    if (quiet_since_ms == 0u) {
+        quiet_since_ms = now_ms ? now_ms : 1u;
+    }
+    if (has_key && (int32_t)(key_ms - quiet_since_ms) > 0) {
+        quiet_since_ms = key_ms ? key_ms : 1u;
+    }
+    return quiet_since_ms;
+}
+
+static inline int openfw_bt_hp_yield_due(int sync_queued, uint32_t quiet_since_ms, uint32_t now_ms)
+{
+    return (sync_queued && quiet_since_ms != 0u &&
+            (uint32_t)(now_ms - quiet_since_ms) >= OPENFW_BT_HP_YIELD_QUIET_MS) ? 1 : 0;
+}
+
 /* Recording low-battery cutoff (< 3450 mV, 100 mV hysteresis -> 3550 mV recovery, AGENTS.md).
  * Unlike bt_lowbatt.h (which clears on VBUS and debounces 3 samples), recording refuses/stops
  * immediately below 3450 mV and stays latched across the hysteresis band even with VBUS present. */
