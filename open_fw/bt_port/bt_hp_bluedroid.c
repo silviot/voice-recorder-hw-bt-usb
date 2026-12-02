@@ -140,6 +140,8 @@ typedef struct {
     uint8_t  start_demand;             /* demand arrived while start_failed: START again after the cooldown */
     uint8_t  susp_retries, susp_retry_due;   /* refused SUSPENDs retried (audit r3 item 5) */
     uint32_t susp_refused_at;
+    uint8_t  susp_inflight;            /* our SUSPEND is out: the stream is still STARTED until its audio state */
+    uint8_t  start_after_susp;         /* the player asked for audio meanwhile: START once it is suspended */
     uint32_t last_real_pcm, last_real_t;
     uint8_t  ct_conn, abs_vol, ct_tl;
     uint16_t ct_hdl;                   /* the AVRCP CT connection's handle (AVCTP may open before A2DP CONNECTED) */
@@ -1070,6 +1072,7 @@ static void mc_issue(uint8_t cmd)
         g->d.starts++;
     } else {
         g->d.suspends++;
+        g->susp_inflight = 1u;
     }
 }
 
@@ -1108,6 +1111,11 @@ static void link_request_start(void)
     if (g->link == BT_HP_LINK_OPEN && g->mc_out != MC_START && g->start_retries == 0u) {
         g->mc_want = MC_START;        /* (start_retries 1: ready_poll sends the one retry at start_retry_at) */
         mc_pump();
+    } else if (g->link == BT_HP_LINK_STARTED && (g->susp_inflight || g->mc_want == MC_SUSPEND)) {
+        /* our SUSPEND is under way (idle, REC switch) and the stream still counts as STARTED: nothing to START yet.
+         * Remembered, because the demand is not repeated: once the stream is suspended the ring fills, aout_write()
+         * takes no frames and asks no more (the player then "played" into a suspended stream until pause + play) */
+        g->start_after_susp = 1u;
     }
     g->last_real_t = now;             /* demand restarts the idle clock */
 }
@@ -1299,6 +1307,8 @@ static void on_link_down(const char *why, uint32_t pev)
     g->conn_hdl = ESP_A2D_INVALID_CONN_HDL;   /* a later connect's timeout / cancel goes by address (STEP10 C12) */
     g->stall_disc = 0u;
     g->stall_wait_logged = 0u;
+    g->susp_inflight = 0u;
+    g->start_after_susp = 0u;
     if (was == BT_HP_LINK_OPEN || was == BT_HP_LINK_STARTED || was == BT_HP_LINK_STALLED) {
         g->d.disconnects++;
         set_msg(BT_HP_MSG_DISCONNECTED);
@@ -1441,6 +1451,8 @@ static void on_a2d_audio(const ev_t *e)
             g->start_fail_cycles = 0u;
             g->susp_retries = 0u;
             g->susp_retry_due = 0u;
+            g->susp_inflight = 0u;
+            g->start_after_susp = 0u;
             g->last_real_t = bt_xrec_plat_now_ms();
             hp_tx_t *t = hp_tx_bd();
             lbegin("stream");
@@ -1470,6 +1482,16 @@ static void on_a2d_audio(const ev_t *e)
             g->d.remote_suspends++;
             player_event(BT_HP_PEV_REMOTE_SUSPEND);
         }
+        bool again = g->start_after_susp != 0u;
+        g->susp_inflight = 0u;
+        g->start_after_susp = 0u;
+        if (again && was_started && e->c && !g->sink.mute && hp_sink_queued(&g->sink) > 0u) {
+            /* the player asked for audio while our SUSPEND was out and still waits (unmuted, audio in the ring): the
+             * demand that link_request_start() could not act on. Not after the headset's own SUSPEND (the player
+             * pauses on that event) and not for a player that paused or left meanwhile. */
+            log1("START: the player asked for audio during our SUSPEND");
+            link_request_start();
+        }
     }
 }
 
@@ -1496,6 +1518,8 @@ static void on_a2d_ack(const ev_t *e)
          * again a few times (ready_poll); otherwise only the next idle suspend would. */
         g->susp_refused_at = bt_xrec_plat_now_ms();
         g->susp_retry_due = g->susp_retries < BT_HP_SUSPEND_RETRIES ? 1u : 0u;
+        g->susp_inflight = 0u;        /* the stream stays STARTED: a waiting player's audio flows again */
+        g->start_after_susp = 0u;
         lbegin("SUSPEND refused");
         lku("retry", g->susp_retry_due);
         lku("n", g->susp_retries);
@@ -2565,6 +2589,8 @@ static void ready_poll(uint32_t now)
         bt_xrec_plat_unlock();
         if (out == MC_START) {
             start_failure("no ack", false);
+        } else {
+            g->susp_inflight = 0u;    /* a late SUSPEND state still restarts for a waiting player (on_a2d_audio) */
         }
     }
     mc_pump();

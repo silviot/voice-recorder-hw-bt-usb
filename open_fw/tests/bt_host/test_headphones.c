@@ -163,7 +163,8 @@ typedef struct {
     void (*request_start)(void);
 } link_t;
 
-static volatile int s_feed;            /* the "player" writes a 1 kHz tone, 16 kHz mono */
+static volatile int s_feed;            /* the "player" writes a 1 kHz tone, 16 kHz mono. 1: it also demands the stream
+                                          on every pass (a play press); 2: only with frames written, as aout_write() */
 static volatile uint32_t s_fed, s_keys[8], s_pev;
 static uint32_t s_phase;
 static volatile uint32_t s_vol31_req = 0xFFu;
@@ -191,6 +192,7 @@ static void app_hook(void)
         return;
     }
     int16_t buf[256];
+    uint32_t wrote = 0u;
     for (int round = 0; round < 8; round++) {
         uint32_t fr = hp_sink_free(sk);
         if (fr < 256u) {
@@ -202,11 +204,14 @@ static void app_hook(void)
         uint32_t w = hp_sink_write(sk, buf, 256u, 1u);
         s_phase += w;
         s_fed += w;
+        wrote += w;
         if (w == 0u) {
             break;
         }
     }
-    l->request_start();                /* demand start, as aout_write does */
+    if (s_feed == 1 || wrote != 0u) {
+        l->request_start();            /* demand start; mode 2: only when the ring took frames, as aout_write does */
+    }
 }
 
 static int fn_start(uint32_t a) { (void)a; return bt_hp_start(bthx_card(), 1); }
@@ -214,6 +219,19 @@ static int fn_stop(uint32_t a) { (void)a; return bt_hp_stop(); }
 static int fn_scan(uint32_t a) { return bt_hp_scan((uint8_t)a); }
 static int fn_pair_hp(uint32_t a) { return bt_hp_connect_addr(s_hp_bda, (int)a); }
 static int fn_suspend(uint32_t a) { (void)a; bt_hp_suspend(); return 0; }
+/* One player loop pass: bt_hp_poll() sends a SUSPEND (the idle one; here bt_hp_suspend's), then the player asks for
+ * audio (unpause: aout_set_mute(0), or a write that took frames) before the SUSPEND has completed. */
+static int fn_suspend_then_demand(uint32_t a)
+{
+    (void)a;
+    const link_t *l = (const link_t *)s_att_link;
+    if (l == NULL) {
+        return -1;
+    }
+    bt_hp_suspend();
+    l->request_start();
+    return 0;
+}
 static int fn_forget(uint32_t a) { (void)a; return bt_hp_forget(); }
 /* the remembered headset's key removed without Forget (what a Forget that left the name behind did) */
 static int fn_remove_last_bond(uint32_t a)
@@ -1502,6 +1520,35 @@ int bth_headphones_scenario(const char *img_path)
         bt_hp_get_debug(&d1);
         SCHECK(d1.start_fail == d0.start_fail + 4u, "S5d: start_fail %u -> %u", d0.start_fail, d1.start_fail);
         s_feed = 0;
+        (void)WAIT(0, 100);
+    }
+
+    /* S5e: the player wants audio while our own SUSPEND is in flight (play pressed as the idle suspend goes out, a
+     * new file, the speed dial turning audible). The stream is still STARTED then, so the demand could not START it,
+     * and once it is suspended the ring is full: aout_write() takes no frames and demands nothing more. Before the
+     * fix the stream stayed suspended with the player "playing": frozen position, silence, until pause + play. */
+    {
+        bt_hp_debug_t a, b;
+        s_feed = 2;                                          /* demand only with frames written, as aout_write() */
+        SCHECK(wait_link(BT_HP_LINK_STARTED, 5000), "S5e: not STARTED (link %u)", UI().link);
+        (void)WAIT(0, 300);                                  /* the ring is kept full */
+        bt_hp_get_debug(&a);
+        SCHECK(bthx_call_fn(fn_suspend_then_demand, 0u, 2000u) == 0, "S5e: SUSPEND, then demand in the same pass");
+        bool back = WAIT((bt_hp_get_debug(&b), b.suspends == a.suspends + 1u && b.starts == a.starts + 1u) &&
+                         UI().link == BT_HP_LINK_STARTED, 4000);
+        bt_hp_get_debug(&b);
+        SCHECK(back, "S5e: demand during our SUSPEND lost: suspends %u -> %u, STARTs %u -> %u, link %u (want STARTED)",
+               a.suspends, b.suspends, a.starts, b.starts, UI().link);
+        uint32_t pk1 = H.pkts;
+        SCHECK(WAIT(H.pkts > pk1 + 20u, 3000), "S5e: no media after the SUSPEND (%u packets)", H.pkts - pk1);
+        SCHECK(b.remote_suspends == a.remote_suspends, "S5e: remote suspends %u -> %u", a.remote_suspends,
+               b.remote_suspends);
+        s_feed = 0;
+        if (!back) {                                         /* leave the scenario as S5d did: STARTED */
+            s_feed = 1;
+            (void)wait_link(BT_HP_LINK_STARTED, 5000);
+            s_feed = 0;
+        }
         (void)WAIT(0, 100);
     }
 
