@@ -4613,6 +4613,15 @@ static void test_completed_sync_idle(void)
     assert(openfw_bt_hp_yield_due(1, 5000u, 5000u + OPENFW_BT_HP_YIELD_QUIET_MS));
     assert(!openfw_bt_hp_yield_due(1, 0xFFFFFF00u, 0x00000010u));               /* wrap: 272 ms, not 4e9 */
     assert(openfw_bt_hp_yield_due(1, 0xFFFFFF00u, 0xFFFFFF00u + OPENFW_BT_HP_YIELD_QUIET_MS));
+    /* ...and with a memory of the outcome: the phone answered last time (0) -> released after the quiet minute; the
+     * last round did not reach it -> not again until the failed-sync interval (slow retry: 5 / 20 min) has passed */
+    assert(openfw_bt_hp_yield_allowed(0u, 1200000u, 5000u));                    /* phone reached / new recording */
+    assert(!openfw_bt_hp_yield_allowed(100000u, 1200000u, 160000u));            /* a listening break 1 min later */
+    assert(!openfw_bt_hp_yield_allowed(100000u, 1200000u, 100000u + 1199999u));
+    assert(openfw_bt_hp_yield_allowed(100000u, 1200000u, 100000u + 1200000u));  /* one release per interval */
+    assert(openfw_bt_hp_yield_allowed(100000u, 300000u, 400000u));              /* on external power: 5 min */
+    assert(!openfw_bt_hp_yield_allowed(0xFFFFFF00u, 300000u, 0x00000100u));    /* wrap: 512 ms, not 4e9 */
+    assert(openfw_bt_hp_yield_allowed(0xFFFFFF00u, 300000u, 0xFFFFFF00u + 300000u));
 
     /* Slow retry: armed only when the sync is idle with nothing armed and a saved recording still waits */
     assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 1u, 0u, 0u) == 1);

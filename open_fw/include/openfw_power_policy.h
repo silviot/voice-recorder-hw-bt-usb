@@ -182,6 +182,17 @@ static inline int openfw_bt_hp_yield_due(int sync_queued, uint32_t quiet_since_m
             (uint32_t)(now_ms - quiet_since_ms) >= OPENFW_BT_HP_YIELD_QUIET_MS) ? 1 : 0;
 }
 
+/* Memory of the outcome (review 2026-12-02): "queued" only says that a recording waits, and every player exit re-arms
+ * the sync, so with the phone away the headset was dropped after every listening break and the radio paged the
+ * absent phone each time. no_phone_ms is when the last sync round ended without reaching the phone (0: it was reached,
+ * or a recording was saved since). The headset is released again only once a failed-sync interval (the background
+ * sync's slow retry: 5 min on external power, 20 min on battery) has passed since then, so at most once per interval;
+ * a phone that answered (or a new recording) releases it after the 60 s quiet minute as before. */
+static inline int openfw_bt_hp_yield_allowed(uint32_t no_phone_ms, uint32_t backoff_ms, uint32_t now_ms)
+{
+    return (no_phone_ms == 0u || (uint32_t)(now_ms - no_phone_ms) >= backoff_ms) ? 1 : 0;
+}
+
 /* Background phone sync is idle (not running, not requested, no retry armed) although a saved recording still waits
  * for the phone: arm the slow retry. Never while a recording runs (its own range probes apply), with no paired phone
  * to page or after a peer that authenticated left by itself (slow_off), or once the user asked to power off after the

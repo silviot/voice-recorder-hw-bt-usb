@@ -11,6 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Tuple
@@ -792,6 +793,17 @@ def t4_12(w: Path) -> Tuple[bool, str]:
     )
 
 
+def _settings_screen_never() -> bytes:
+    """/cassini/settings.bin (OFC1 v1) with the screen kept on (screen_off_idx 4): the simulator has no power key to
+    wake a screen that went off, and the scenario presses keys minutes after the last one."""
+    body = struct.pack(
+        "<IHBB10B2sI32s6s", 0x3143464F, 1, 0, 0,
+        0, 20, 1, 2, 0, 3, 4, 0, 18, 18,   # lang, mic_gain, sound_mode, channels, vor, brightness, screen_off=4 (never)
+        b"\x00\x00", 0, b"\x00" * 32, b"\x00" * 6,
+    )
+    return body + struct.pack("<H", ec.crc16_ccitt_false(body))
+
+
 def t4_13(w: Path) -> Tuple[bool, str]:
     """With a bonded phone out of range, the headphones power key owns the radio."""
     img = w / "t4_13.img"
@@ -835,11 +847,41 @@ def t4_13(w: Path) -> Tuple[bool, str]:
     )
     for s in held["snaps"][-2:]:
         owners["idle_" + s["tag"]] = (s["hp_on"], s["phone_on"])
-    return snaps["playing"]["scr"] == 4 and owners == {
+    # The phone is away (review 2026-12-02): the first release (65 s) leads to a 75 s round that does not reach it.
+    # The user turns the headset on again (Headphones on, 160 s) and leaves it idle on Home; the sync's retry (260 s)
+    # queues it again, but the headset is not released again within the failed-sync interval (20 min on battery from
+    # the failed round's end): before, it was dropped after every quiet minute and the absent phone paged each time.
+    # Once the interval has passed it is released once more (1341 s: the slow retry's own pace).
+    away_img = w / "t4_13_away.img"
+    ba = ec.ExfatImageBuilder(away_img, size_mb=8)
+    ba.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    ba.write_bytes("/cassini", "settings.bin", _settings_screen_never())
+    hp_on_again = (
+        _press_seq("ENTER", 160000) + _press_seq("RIGHT", 160500) + _press_seq("ENTER", 161000)
+        + _press_seq("RIGHT", 161500) + _press_seq("ENTER", 162000) + ["bt:hp_link:1@163000"]
+        + _press_seq("BACK", 164000)
+    )
+    away = ec.run_fw_sim(
+        away_img,
+        events=open_headphones + ["bt:auto_off:0@1", "bt:hp_link:1@5500", "snap:yielded@70000",
+                                  "snap:failed@150000"] + hp_on_again
+        + ["snap:again@166000", "snap:retry@270000", "snap:quiet@600000", "snap:interval@1330000",
+           "snap:released@1350000"],
+        end_ms=1351000, bt=True, timeout=600.0,
+    )
+    for s in away["snaps"][-7:]:
+        owners["away_" + s["tag"]] = (s["hp_on"], s["phone_on"])
+    away_starts = [t // 1000 for t in away["bt_starts"]]
+    owners["away_starts"] = away_starts
+    ok_away = len(away_starts) == 3 and away_starts[1] == 65 and 1340 <= away_starts[2] <= 1343
+    return ok_away and snaps["playing"]["scr"] == 4 and owners == {
         "queued": (0, 1), "menu": (0, 1), "on": (1, 0), "waiting": (1, 0),
         "playing": (1, 0), "off": (0, 0), "resumed": (0, 1),
         "link_lost": (1, 0), "link_window": (1, 0), "link_expired": (0, 1),
         "idle_held": (1, 0), "idle_yielded": (0, 1),
+        "away_yielded": (0, 1), "away_failed": (0, 0), "away_again": (1, 0), "away_retry": (1, 0),
+        "away_quiet": (1, 0), "away_interval": (1, 0), "away_released": (0, 1),
+        "away_starts": away_starts,
     }, str(owners)
 
 

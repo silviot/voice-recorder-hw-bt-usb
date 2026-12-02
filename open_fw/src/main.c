@@ -242,6 +242,8 @@ static struct {
     uint8_t  poke_busy_retries;
     uint8_t  suppress_until_rec;
     uint8_t  slow_off;           /* no slow retry until new work or a re-arm (no paired phone; peer left by itself) */
+    uint32_t no_phone_ms;        /* the last round ended without reaching the phone (0: reached / new recording since):
+                                  * gates the idle headset release (openfw_bt_hp_yield_allowed) */
     uint32_t start_ms;
     uint32_t ready_ms;
     uint32_t poke_ready_ms;
@@ -3414,6 +3416,9 @@ static void run_bt_xrec_mode(void)
             } else if (st_end.xrec_auth || si.sync_seen || si.cwx_seq > 0u) {
                 g_bt_bg.ever_connected = 1u;
             }
+            if (g_bt_bg.ever_connected) {
+                g_bt_bg.no_phone_ms = 0u;
+            }
             g_bt_bg.disc_rearms        = 0u;
             g_bt_bg.poke_busy_retries  = 0u;
             g_bt_bg.xfer_incomplete = openfw_bt_bg_xfer_incomplete(st_end.xfer_active, st_end.xfer_upload,
@@ -4565,6 +4570,7 @@ static void sync_mark_saved_recording_pending(uint32_t now_ms, int allow_bg_star
     bt_xrec_clear_sync_done();
     g_phone_cfg.sync_pending   = 1u;
     g_phone_cfg_dirty          = 1u;
+    g_bt_bg.no_phone_ms        = 0u;   /* new work: one more headset release for it (openfw_bt_hp_yield_allowed) */
     g_bt_bg.suppress_until_rec = 0u;
     g_bt_bg.slow_off           = 0u;
     g_bt_bg.rec_reprobe        = 0u;
@@ -4649,6 +4655,9 @@ static void bt_bg_handle_timeout(uint32_t now_ms, int rec_active, const char *wh
                          g_bt_bg.idle_retries < 2u;
     if (!can_rec_probe && !can_idle_retry) {
         g_bt_bg.suppress_until_rec = 1u;
+    }
+    if (!g_bt_bg.ever_connected) {
+        g_bt_bg.no_phone_ms = now_ms ? now_ms : 1u;   /* the phone was not reached: no headset release for a while */
     }
     bt_bg_stop(why);
     if (can_rec_probe) {
@@ -4867,6 +4876,7 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
 
     if ((st.spp_open && st.xrec_auth) || si.sync_seen) {
         g_bt_bg.ever_connected = 1u;
+        g_bt_bg.no_phone_ms    = 0u;
         g_bt_bg.poke_armed     = 0u;
         g_bt_bg.rec_reprobe    = 0u;
         g_bt_bg.fault_retries  = 0u;
@@ -7209,8 +7219,15 @@ int openfw_main(void)
 #if OPENFW_BT_BENCH
             bench_run = bench_home;
 #endif
+            /* ...and not again after a round that did not reach the phone, until a failed-sync interval passed
+             * (the slow retry's) or a recording was saved: with the phone away, one release per interval at most,
+             * not one after every listening break */
             int queued = g_phone_cfg.auto_sync && g_sd_mounted && !bench_run && !g_bt_bg.active &&
-                         g_bt_bg.requested && !g_bt_bg.suppress_until_rec;
+                         g_bt_bg.requested && !g_bt_bg.suppress_until_rec &&
+                         openfw_bt_hp_yield_allowed(g_bt_bg.no_phone_ms,
+                                                    vbus_present_cached(now_ms) ? BT_BG_SLOW_RETRY_VBUS_MS
+                                                                                : BT_BG_SLOW_RETRY_MS,
+                                                    now_ms);
             if (openfw_bt_hp_yield_due(queued, g_hp_quiet_since_ms, now_ms)) {
                 bt_hp_ui_t hu;
                 bt_hp_get_ui(&hu);
