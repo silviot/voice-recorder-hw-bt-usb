@@ -250,6 +250,63 @@ int main(void)
               ac.fail_msg == BT_HP_MSG_CONNECT_FAIL,
           "second CONNECT_FAIL after fresh attempt must fail");
 
+    /* 6. fallback (a failure plays the file on the jack / speaker, docs/BT_A2DP_HP_SESSION.md "Output follows the
+     * headset"): the session this attempt started stays up and keeps reconnecting (so the file moves to the headset
+     * when it comes), and the user waits one page, not two */
+    {
+        /* 6a. started here, the page times out: FAIL_MSG at the session's CONNECT_FAIL, no stop */
+        mock_reset();
+        bt_hp_autoconn_init(&ac, 1, 1000u, 0u);
+        ac.fallback = 1u;
+        M.ui.state = BT_HP_ST_READY;
+        M.ui.link  = BT_HP_LINK_CONNECTING;
+        CHECK(bt_hp_autoconn_step(&ac, 1500u, 0, 0, 0, &k_ops) == BT_HP_AC_WAIT, "6a wait");
+        M.ui.link    = BT_HP_LINK_NONE;
+        M.ui.msg     = BT_HP_MSG_CONNECT_FAIL;
+        M.ui.msg_seq = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 6700u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG && M.stop_calls == 0u,
+              "6a: fallback stopped the session it started (stop_calls=%u)", M.stop_calls);
+
+        /* 6b. a background reconnect in flight fails: no second page (before: a fresh connect_addr, ~5 s more) */
+        mock_reset();
+        M.ui.state   = BT_HP_ST_READY;
+        M.ui.link    = BT_HP_LINK_CONNECTING;
+        M.ui.msg_seq = 8u;
+        bt_hp_autoconn_init(&ac, 0, 20000u, 8u);
+        ac.fallback = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 20000u, 0, 0, 0, &k_ops) == BT_HP_AC_WAIT, "6b enter on inherited connect");
+        M.ui.link    = BT_HP_LINK_NONE;
+        M.ui.msg     = BT_HP_MSG_CONNECT_FAIL;
+        M.ui.msg_seq = 9u;
+        CHECK(bt_hp_autoconn_step(&ac, 21000u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG && M.connect_calls == 0u,
+              "6b: fallback paged a second time (calls=%u)", M.connect_calls);
+
+        /* 6c. PAIR_AGAIN known: at once, session kept */
+        mock_reset();
+        M.ui.state = BT_HP_ST_READY;
+        M.connect_rc = -1;
+        M.connect_sets_msg = BT_HP_MSG_PAIR_AGAIN;
+        bt_hp_autoconn_init(&ac, 1, 1000u, 0u);
+        ac.fallback = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 1000u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG &&
+                  ac.fail_msg == BT_HP_MSG_PAIR_AGAIN && M.stop_calls == 0u,
+              "6c: PAIR_AGAIN with fallback");
+
+        /* 6d. BACK still cancels: no playback, so the session started here goes */
+        mock_reset();
+        bt_hp_autoconn_init(&ac, 1, 1000u, 0u);
+        ac.fallback = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 1200u, 0, 0, 1, &k_ops) == BT_HP_AC_SILENT_ABORT && M.stop_calls == 1u,
+              "6d: BACK with fallback left the session up (stop_calls=%u)", M.stop_calls);
+
+        /* 6e. bring-up never reaches READY: the safety bound still ends the wait */
+        mock_reset();
+        bt_hp_autoconn_init(&ac, 1, 1000u, 0u);
+        ac.fallback = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 1000u + BT_HP_AUTOCONN_START_TO_MS, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_CONNECT,
+              "6e: bound");
+    }
+
     printf("test_bt_hp_autoconn: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail != 0;
 }

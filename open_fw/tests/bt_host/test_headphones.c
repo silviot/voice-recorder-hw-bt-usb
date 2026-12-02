@@ -1434,6 +1434,15 @@ int bth_headphones_scenario(const char *img_path)
         SCHECK(hp_tx_lat_ms(t) == 150u, "pacer latency %u ms (sink reported 150.0)", hp_tx_lat_ms(t));
     }
     SCHECK(WAIT(bond_file_size() > 0, 3000), "bt_hp_bonds.bin not written");
+    /* owner decision 2026-12-02: pairing a headset makes it the output (S1 left Speaker), saved in bt_hp_cfg.bin like
+     * the Settings row (byte 5); main.c follows bt_hp_out_mode() */
+    SCHECK(bt_hp_out_mode() == BT_HP_OUT_HEADPHONES && s_cfg_len >= 6u && s_cfg_blob[5] == BT_HP_OUT_HEADPHONES,
+           "S3: pairing did not select the headset as the output (mode %u, saved %u)", bt_hp_out_mode(),
+           s_cfg_len >= 6u ? s_cfg_blob[5] : 0xFFu);
+    /* the user sets Speaker by hand afterwards: nothing but a new pairing or a Forget changes it (S7 checks a
+     * reconnect does not) */
+    SCHECK(bthx_call_fn(fn_set_out, BT_HP_OUT_SPEAKER, 1000u) == (int)BT_HP_OUT_SPEAKER && s_cfg_blob[5] == 0u,
+           "S3: Speaker by hand not taken");
 
     /* ---- S4 ---- */
     bth_log("[S4] stream a 1 kHz tone (heap seq %u)\n", (unsigned)bth_heap_seq());
@@ -1698,6 +1707,10 @@ int bth_headphones_scenario(const char *img_path)
     SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "no reconnect (link %u)", UI().link);
     bth_step_done();
     SCHECK(fake_peer.pairings == pairings, "reconnect paired again (%u)", fake_peer.pairings);
+    SCHECK(bt_hp_out_mode() == BT_HP_OUT_SPEAKER && s_cfg_blob[5] == BT_HP_OUT_SPEAKER,
+           "S7: a reconnect changed the output mode set by hand (mode %u)", bt_hp_out_mode());
+    SCHECK(bthx_call_fn(fn_set_out, BT_HP_OUT_HEADPHONES, 1000u) == (int)BT_HP_OUT_HEADPHONES,
+           "S7: back to Headphones by hand");
 
     /* ---- S8 ---- */
     bth_log("[S8] credit stall while streaming (heap seq %u)\n", (unsigned)bth_heap_seq());
@@ -2292,9 +2305,12 @@ int bth_headphones_scenario(const char *img_path)
     /* S13b: a fresh pairing with the headset, then Forget */
     peer_link_reset();
     if (start_ready("S13 start")) {
+        /* output Both already plays to the headset: a new pairing keeps it */
+        SCHECK(bthx_call_fn(fn_set_out, BT_HP_OUT_BOTH, 1000u) == (int)BT_HP_OUT_BOTH, "S13: Both by hand");
         SCHECK(bthx_call_fn(fn_pair_hp2, 1u, 2000u) == 0, "S13: pick the headset again (pair)");
         SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "S13: re-pairing did not open (link %u)", UI().link);
         SCHECK(UI().has_last, "S13: no remembered headset to forget");
+        SCHECK(bt_hp_out_mode() == BT_HP_OUT_BOTH, "S13: pairing replaced Both (mode %u)", bt_hp_out_mode());
         int nb0 = bthx_call_fn(fn_bond_num, 0u, 2000u);
         SCHECK(bthx_call_fn(fn_forget, 0u, 2000u) == 0, "S13: Forget refused in READY");
         SCHECK(!UI().has_last && UI().last_name[0] == '\0', "S13: still remembered (last %u '%s')", UI().has_last,
@@ -2303,6 +2319,9 @@ int bth_headphones_scenario(const char *img_path)
                bthx_call_fn(fn_bond_num, 0u, 2000u));
         SCHECK(s_cfg_len >= 8u && s_cfg_blob[7] == 0u, "S13: the saved settings still name a headset (last_valid %u)",
                s_cfg_len >= 8u ? s_cfg_blob[7] : 0xFFu);
+        /* Forget: no headset left, the output goes back to the speaker (saved) */
+        SCHECK(bt_hp_out_mode() == BT_HP_OUT_SPEAKER && s_cfg_blob[5] == BT_HP_OUT_SPEAKER,
+               "S13: Forget left output mode %u (saved %u)", bt_hp_out_mode(), s_cfg_blob[5]);
         bt_hp_debug_t f0, f1;
         bt_hp_get_debug(&f0);
         uint32_t pages0 = fake_peer.conn_count;

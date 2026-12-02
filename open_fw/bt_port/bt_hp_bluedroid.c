@@ -1595,6 +1595,18 @@ static void on_auth(const ev_t *e)
         if (accepted) {
             set_msg(BT_HP_MSG_PAIRED);
             window_close("paired");
+            /* Owner decision 2026-12-02: pairing a headset makes it the output. Speaker -> Headphones, saved like the
+             * Settings row (main.c follows bt_hp_out_mode()); Both already includes the headset and stays. Only a new
+             * pairing or a Forget changes the mode: a reconnect never does, so a mode set by hand is kept. */
+            cfg_load();
+            if (s_cfg.out_mode == BT_HP_OUT_SPEAKER) {
+                s_cfg.out_mode = BT_HP_OUT_HEADPHONES;
+                cfg_save();
+                lbegin("output mode");
+                lks("now", "headphones");
+                lks("why", "paired");
+                lend();
+            }
             /* The card's bond file was read at this start and rejected (held, never written). A file that every
              * start rejects made each pairing last one session only, for ever. This pairing was made on purpose
              * (picked headset, open window): it replaces that file. A file this start could not read or use (SD
@@ -2951,6 +2963,10 @@ int bt_hp_forget(void)
     s_cfg.last_valid = 0u;
     memset(s_cfg.last, 0, sizeof(s_cfg.last));
     memset(s_cfg.last_name, 0, sizeof(s_cfg.last_name));
+    if (s_cfg.out_mode != BT_HP_OUT_SPEAKER) {
+        s_cfg.out_mode = BT_HP_OUT_SPEAKER;   /* no headset left to play to (owner decision 2026-12-02) */
+        log1("output mode now=speaker why=forget");
+    }
     cfg_save();
     return 0;
 }

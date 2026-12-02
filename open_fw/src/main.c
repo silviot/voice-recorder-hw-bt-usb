@@ -3770,6 +3770,17 @@ static void hp_build(const bt_hp_ui_t *u)
     copy_cstr(g_ui.list_foot, (int)sizeof(g_ui.list_foot), foot);
 }
 
+/* The session changes the output mode itself (a new pairing -> Headphones, Forget -> Speaker; bt_hp_bluedroid.c
+ * on_auth / bt_hp_forget, saved in SD:/bt_hp_cfg.bin): follow it in the Settings row and in audio_out. */
+static void hp_out_mode_sync(void)
+{
+    uint8_t mode = bt_hp_out_mode();
+    if (mode != g_ui.bt_out_mode) {
+        g_ui.bt_out_mode = mode;
+        aout_set_mode((aout_mode_t)mode);
+    }
+}
+
 static int hp_start_session(void)
 {
     if (bt_hp_active()) {
@@ -3950,6 +3961,7 @@ static void run_bt_hp_screen(int bench)
                 }
                 if (name != NULL) {
                     aout_set_mode(AOUT_MODE_HEADPHONES);
+                    aout_set_fallback_ok(0);   /* the bench measures the headset: never the speaker instead */
                     openfw_log_puts("BENCH hp play ");
                     openfw_log_puts(dir);
                     openfw_log_putc('/');
@@ -3992,6 +4004,7 @@ static void run_bt_hp_screen(int bench)
             last_ui = now;
             pmu_poll_charge_manage();
             bt_hp_get_ui(&u);
+            hp_out_mode_sync();          /* a pairing selects the headset as the output, Forget the speaker */
             hp_build(&u);
             if (u.msg_seq != g_hp_msg_seen) {
                 g_hp_msg_seen = u.msg_seq;
@@ -4212,42 +4225,46 @@ static const bt_hp_autoconn_ops_t k_hp_autoconn_ops = {
 };
 
 /*
- * When "BT" (AOUT_MODE_HEADPHONES) or "Both" (AOUT_MODE_BOTH with a remembered
- * headset that was not explicitly disconnected) is selected as output and no
- * headset stream is ready yet, automatically start headphones mode (if off)
- * and connect to the remembered headset before entering the player.
- * Returns 1 if playback should proceed, 0 if cancelled / failed in BT-only
- * mode / interrupted by the REC switch.
+ * A play press with output "Headphones" (AOUT_MODE_HEADPHONES) or "Both" (AOUT_MODE_BOTH with a remembered headset
+ * that was not explicitly disconnected) and no headset stream ready yet: start headphones mode (if off) and connect
+ * to the remembered headset before entering the player. When that fails (no headset remembered, BT refused for low
+ * battery or a fault, the page timed out, the headset refused our key, ...), the file plays on the fallback output:
+ * the wired jack when plugged, else the speaker, with "No headset: speaker" (player.c). The wait is what the connect
+ * attempt reports (docs/BT_A2DP_HP_SESSION.md "Output follows the headset": 0 s without a session or a remembered
+ * headset, one page timeout, ~5 s, for a headset that is off), and the session keeps reconnecting in the background
+ * so the file moves to the headset when it comes. This press is what allows the speaker (aout_set_fallback_ok).
+ * Returns 1 if playback should proceed, 0 if cancelled (BACK) or interrupted by the REC switch.
  */
 static int hp_auto_connect_for_play(void)
 {
+    hp_out_mode_sync();
     aout_mode_t mode = aout_get_mode();
-    if ((mode != AOUT_MODE_HEADPHONES && mode != AOUT_MODE_BOTH) || bt_hp_stream_ready()) {
+    if (mode != AOUT_MODE_HEADPHONES && mode != AOUT_MODE_BOTH) {
+        return 1;
+    }
+    aout_set_fallback_ok(1);   /* the user's play press (privacy rule: never the speaker without one) */
+    if (bt_hp_stream_ready()) {
         return 1;
     }
 
     bt_hp_ui_t u;
     bt_hp_get_ui(&u);
-    if (mode == AOUT_MODE_BOTH && (!u.has_last || bt_hp_user_disconnected())) {
-        return 1;
+    if (!u.has_last || (mode == AOUT_MODE_BOTH && bt_hp_user_disconnected())) {
+        return 1;              /* nothing to connect to: the fallback output at once */
     }
 
     int started_here = !bt_hp_active();
     if (started_here) {
         if (hp_start_session() != 0) {
-            if (mode == AOUT_MODE_BOTH) {
-                return 1;
-            }
-            if (g_ui.toast_msg[0] == '\0') {
-                ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_HP_NOT_CONNECTED), UI_COL_AMBER, millis(), 2000u);
-            }
-            return 0;
+            g_ui.toast_msg[0] = '\0';
+            return 1;          /* BT refused (low battery, fault this boot): the fallback output at once */
         }
         bt_hp_get_ui(&u);
     }
 
     bt_hp_autoconn_t ac;
     bt_hp_autoconn_init(&ac, started_here, millis(), u.msg_seq);
+    ac.fallback = 1u;          /* a failure plays the fallback: keep the session reconnecting, no second page */
     uint32_t last_ui = 0u;
     uint8_t shown_phase = 0u; /* 1=Starting, 2=Connecting */
 
@@ -4298,18 +4315,14 @@ static int hp_auto_connect_for_play(void)
             } else if (back_pressed) {
                 g_ui.toast_msg[0] = '\0';
                 keys_ignore_held();
-            } else if (mode == AOUT_MODE_BOTH) {
+            } else {
+                /* the connect attempt failed (page timeout, refused key, low battery, fault, bound reached): the
+                 * fallback output, with the player's "No headset: speaker" */
                 g_ui.toast_msg[0] = '\0';
                 keys_ignore_held();
                 return 1;
-            } else if (rc == BT_HP_AC_FAIL_NOT_CONNECTED) {
-                ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_HP_NOT_CONNECTED), UI_COL_AMBER, now, 2000u);
-            } else if (rc == BT_HP_AC_FAIL_CONNECT) {
-                ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_CONNECT_FAILED), UI_COL_AMBER, now, 2000u);
-            } else if (rc == BT_HP_AC_FAIL_MSG) {
-                const char *t = hp_msg_text(ac.fail_msg);
-                ui_show_toast(t[0] ? t : ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_HP_NOT_CONNECTED), UI_COL_AMBER, now, 2000u);
             }
+            aout_set_fallback_ok(0);
             return 0;
         }
 
