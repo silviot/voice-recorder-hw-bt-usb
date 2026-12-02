@@ -4616,6 +4616,12 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         }
         return;
     }
+    if (!g_bt_bg.active && !rec_active && !bt_xrec_plat_start_allowed()) {
+        /* A fault parked Bluetooth during a recording that has now ended: nothing else polls a session this loop
+         * does not own, and without this poll the deferred recovery (reboot) waited until the user opened the Phone
+         * screen or powered off, with every start refused in between. No-op in a boot that follows a BT fault. */
+        bt_xrec_poll();
+    }
     if (usb_busy || bench_block_bt || !g_phone_cfg.auto_sync) {
         g_bt_bg.retry_at_ms = 0u;
         if (g_bt_bg.active) {

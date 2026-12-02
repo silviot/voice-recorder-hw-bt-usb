@@ -271,7 +271,7 @@ void     bt_xrec_plat_bond_purge(const uint8_t bda[6]);
 /* App task. */
 void    *bt_xrec_plat_alloc(size_t n);       /* NULL on failure (fail soft) */
 void     bt_xrec_plat_free(void *p);
-int      bt_xrec_plat_start_allowed(void);   /* 0 after a BT-fault reboot (fault record 0xB1): BT stays off this boot */
+int      bt_xrec_plat_start_allowed(void);   /* 0 while parked, and after a BT-fault reboot (record 0xB1) this boot */
 int      bt_xrec_plat_entropy_ready(void);   /* 1 once credited DRBG entropy is available for +XREC:CHAL */
 void     bt_xrec_plat_identity(uint8_t bd_addr[6]);
 int      bt_xrec_plat_entropy(void *out, size_t n);   /* 0 = OK; anything else fails closed (plan M2) */
@@ -312,7 +312,8 @@ void     bt_xrec_plat_hard_path(uint32_t reason);
  * bt_stop + IRQ 26 masked, RW-BT silenced without the ROM, the task supervisor and the bt_ctrl hang guard disarmed;
  * the recording continues and BT stays silent; no Bluedroid API may be called afterwards. Idempotent (the first
  * reason is kept). park_poll: 0 when not parked; while parked, 1 as long as the recording runs, then the deferred
- * hard path (fault record 0xB1 + reboot; on the host it returns 0 and counts as a hard path). */
+ * hard path (fault record 0xB3 + reboot, after which BT may start again; on the host it returns 0 and counts as a
+ * hard path). Whoever owns the app loop must keep polling after the recording: main.c bt_bg_poll() does. */
 int      bt_xrec_plat_rec_active(void);
 void     bt_xrec_plat_park(uint32_t reason);
 int      bt_xrec_plat_park_poll(void);

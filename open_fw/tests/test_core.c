@@ -6810,6 +6810,22 @@ static void test_crash_log_persistence(void)
     assert(strstr(rb, "TAG=hang_4") != NULL);
     assert(strstr(rb, "--- LOG RING (unavailable) ---") != NULL);
 
+    /* 3b. The Bluetooth hard path is a deliberate reboot: its record holds a BT fault reason and a detail, not a
+     *     PC and an LR (the device report "REASON=IRQ_FAULT ... PC=0x00000006" was BT fault reason 6). */
+    for (uint32_t k = 0u; k < 2u; k++) {
+        rep.fault_code = k ? OPENFW_FAULT_BT_REC : OPENFW_FAULT_BT;
+        rep.pc   = 6u;
+        rep.lr   = k ? 172u : 0u;
+        snprintf(rep.bc.tag, sizeof(rep.bc.tag), "bt_%u", k);
+        assert(openfw_crash_log_append(&vol, &rep, &bad_ring) == 0);
+    }
+    assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) == 0);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strstr(rb, "REASON=BT_FAULT\nFAULT=0xFA0170B1 BT_REASON=6 DETAIL=0 IN_EXP=") != NULL);
+    assert(strstr(rb, "REASON=BT_FAULT_REC\nFAULT=0xFA0170B3 BT_REASON=6 DETAIL=172 IN_EXP=") != NULL);
+    assert(strstr(rb, "FAULT=0xFA0170B1 PC=") == NULL);
+
     /* 4. One-shot SD read failures (root dir, /cassini dir, and crash.log data) keep old crash.log intact
      *    and never create a duplicate /cassini directory; idempotent retry skips already-published report */
     char *saved_copy = (char *)malloc(got);

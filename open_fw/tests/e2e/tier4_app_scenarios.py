@@ -894,11 +894,32 @@ def t4_21(w: Path) -> Tuple[bool, str]:
     )
 
 
+def t4_22(w: Path) -> Tuple[bool, str]:
+    """A Bluetooth fault parked during a recording is recovered when the recording ends, not at the next power-off."""
+    img = w / "t4_22.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    # REC 3..9 s on the Home loop; the session faults at 5 s and is parked (silenced, no reboot: the recording first).
+    sim = ec.run_fw_sim(
+        img, events=["rec:1@3000", "bt:park:1@5000", "snap:parked@8500", "rec:0@9000", "snap:after@9800"],
+        end_ms=10000, bt=True,
+    )
+    snaps = {s["tag"]: s for s in sim["snaps"]}
+    hard = sim["bt_hard_paths"]
+    # While the recording runs nothing reboots; the deferred hard path follows the end of the recording at once
+    # (the firmware reboots there, and that boot may start Bluetooth: fault record 0xB3, not 0xB1).
+    ok = (
+        snaps["parked"]["phone_on"] == 0 and len(hard) == 1 and 9000 <= hard[0] <= 9200
+        and snaps["after"]["phone_on"] == 1
+    )
+    return ok, f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} after_on={snaps['after']['phone_on']}"
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
     ("T4-13", "Workflow", t4_13),
-    ("T4-21", "PhoneLink", t4_21),
+    ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22),
 ]

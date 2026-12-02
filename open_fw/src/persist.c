@@ -553,6 +553,8 @@ static const char *crash_reason_name(uint32_t fault_code)
         case 0xF1u: return "RTOS_MALLOC";
         case 0xF2u: return "RTOS_STACK_OVF";
         case 0xF3u: return "LVGL_ASSERT";
+        case (OPENFW_FAULT_BT & 0xFFu):     return "BT_FAULT";
+        case (OPENFW_FAULT_BT_REC & 0xFFu): return "BT_FAULT_REC";
         default:    return "IRQ_FAULT";
         }
     }
@@ -728,6 +730,12 @@ int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
         crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " NOW_MS=");
         crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->pc);
         crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " DEADLINE_MS=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->lr);
+    } else if (rep->fault_code == OPENFW_FAULT_BT || rep->fault_code == OPENFW_FAULT_BT_REC) {
+        /* a deliberate reboot, not an exception: the two words are no PC / LR (a reader took PC=0x00000006 for one) */
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " BT_REASON=");
+        crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->pc);
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " DETAIL=");
         crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), rep->lr);
     } else {
         crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " PC=");

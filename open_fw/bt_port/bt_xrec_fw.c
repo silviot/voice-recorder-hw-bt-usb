@@ -61,7 +61,12 @@ osi_thread_t *btc_get_current_thread(void);
 #define BT_GUARD_PERIOD_MS      100u
 #define BT_HANG_LIMIT_US        3000000u  /* one bt_ctrl_run() longer than this = stuck in the ROM (probe value) */
 #define BT_FAULT_CHECK_MS       200u
-#define BT_FAULT_RECORD_CODE    0xB1u     /* plan M1: AON fault record, BT stays off on the next boot */
+#define BT_FAULT_RECORD_CODE    (OPENFW_FAULT_BT & 0xFFu)   /* plan M1: AON fault record, BT off on the next boot */
+/* The hard path deferred from a fault during a recording (F8, park_poll). That reboot is the recovery of a stack left
+ * silenced for the rest of the recording, and it cannot loop by itself (every pass needs a new recording), so the
+ * boot that follows may start Bluetooth: the recording made without it can sync. A fault in that boot takes the
+ * normal hard path (0xB1) and Bluetooth then stays off. */
+#define BT_FAULT_PARKED_CODE    (OPENFW_FAULT_BT_REC & 0xFFu)
 #define BOND_FILE               "bt_bonds.bin"
 #define BOND_TMP                ".bt_bonds.tmp"
 #define HP_BOND_FILE            "bt_hp_bonds.bin"    /* headphones mode (docs/BT_A2DP_DESIGN.md §6.4) */
@@ -230,7 +235,7 @@ static volatile uint32_t s_park_reason;   /* F8 (below): nonzero = parked; the d
 int bt_xrec_plat_start_allowed(void)
 {
     /* parked (F8): a stopped controller and BT tasks in an unknown state until the deferred reboot */
-    return g_prev_fault_code != (OPENFW_FAULT_MAGIC_BASE | BT_FAULT_RECORD_CODE) && s_park_reason == 0u;
+    return g_prev_fault_code != OPENFW_FAULT_BT && s_park_reason == 0u;
 }
 
 /* Stable per-device identity (plan M1): eFuse BD_ADDR (02:CA:55:00:01:1D on the bench unit, BT_HW_RESULTS session 1)
@@ -1123,8 +1128,8 @@ void bt_xrec_plat_stack_down_begin(void)
     post_job(JOB_DOWN);
 }
 
-static void hard_path_rec(uint32_t reason, uint32_t b) __attribute__((noreturn));
-static void hard_path_rec(uint32_t reason, uint32_t b)
+static void hard_path_code(uint32_t code, uint32_t reason, uint32_t b) __attribute__((noreturn));
+static void hard_path_code(uint32_t code, uint32_t reason, uint32_t b)
 {
     bt_ctrl_rtos_hard_stop();                            /* bt_stop + IRQ 26 masked (no ROM call) */
     if (bt_rom_real_busy()) {
@@ -1134,7 +1139,13 @@ static void hard_path_rec(uint32_t reason, uint32_t b)
     if (recorder_is_active()) {
         (void)recorder_stop();                           /* finalise the recording (static buffers only) */
     }
-    openfw_rtos_fatal(BT_FAULT_RECORD_CODE, reason, b);  /* AON fault record + reboot; BT off next boot */
+    openfw_rtos_fatal(code, reason, b);                  /* AON fault record + reboot */
+}
+
+static void hard_path_rec(uint32_t reason, uint32_t b) __attribute__((noreturn));
+static void hard_path_rec(uint32_t reason, uint32_t b)
+{
+    hard_path_code(BT_FAULT_RECORD_CODE, reason, b);     /* BT off next boot */
 }
 
 void bt_xrec_plat_hard_path(uint32_t reason)
@@ -1146,8 +1157,8 @@ void bt_xrec_plat_hard_path(uint32_t reason)
 /* docs/BT_SYNC_SPEED_AND_RECORDING.md 2.5 "BT fault during REC": the hard path would finalise the recording and
  * reboot, i.e. end it. While a recording runs the sessions park instead (bt_xrec_bluedroid.h): RW-BT is silenced the
  * way the hard path does it (no ROM call, no RF work, no wait), the supervisors that could still reset the device are
- * disarmed, and the hard path itself (fault record 0xB1 + reboot, BT off on the next boot) waits for the end of the
- * recording. Outside a recording nothing changes. */
+ * disarmed, and the hard path itself (fault record + reboot) waits for the end of the recording. Its record is 0xB3,
+ * not 0xB1 (BT_FAULT_PARKED_CODE): Bluetooth may start again on the next boot. Outside a recording nothing changes. */
 
 int bt_xrec_plat_rec_active(void) { return recorder_is_active(); }
 
@@ -1195,7 +1206,7 @@ int bt_xrec_plat_park_poll(void)
     }
     openfw_log_puts("BT parked: recording ended, deferred hard path\n");
     uint32_t detail = (reason == BT_XREC_FAULT_ASSERT) ? s_assert_line : 0u;
-    hard_path_rec(reason, detail);                       /* no recording left to finalise: fault record + reboot */
+    hard_path_code(BT_FAULT_PARKED_CODE, reason, detail);   /* no recording left to finalise: record + reboot */
 }
 
 /* ============================================ assert() (review STEP10 A9) ====================================== */

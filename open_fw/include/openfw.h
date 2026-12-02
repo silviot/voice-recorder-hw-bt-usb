@@ -76,6 +76,12 @@ void cpu1_ui_systick_tick(uint32_t now_ms);
 #define OPENFW_FAULT_CPU1_BASE      0xFA017C00u
 #define OPENFW_FAULT_WDT_TIMEOUT    0xFA017D00u
 #define OPENFW_FAULT_EXP_TIMEOUT    0xFA017E00u
+/* Bluetooth hard path (bt_port/bt_xrec_fw.c): not an exception. Words 1 and 2 of the record hold the BT fault reason
+ * (BT_XREC_FAULT_*) and a detail (the line of a failed assert), not a PC and an LR. _BT: Bluetooth stays off for the
+ * boot that follows. _BT_REC: the same reboot, deferred to the end of a recording that a fault left without Bluetooth;
+ * the boot that follows may start Bluetooth again. */
+#define OPENFW_FAULT_BT             (OPENFW_FAULT_MAGIC_BASE | 0xB1u)
+#define OPENFW_FAULT_BT_REC         (OPENFW_FAULT_MAGIC_BASE | 0xB3u)
 #define OPENFW_BOOT_STRIKE_MAGIC    0xB0070000u
 #define OPENFW_BOOT_MAX_STRIKES     3u
 
