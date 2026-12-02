@@ -1526,16 +1526,21 @@ static void drop_staged_file(xrec_ctx_t *ctx, uint8_t mode)
     }
 }
 
-/* A staged upload of a link that went during a recording (xrec_on_disconnect): dropped here, before put_writer is
- * used again, once no recording runs (or when forced at session end). */
+/* A staged upload of a link that went during a recording (xrec_on_disconnect) is parked in the volume
+ * (exfat_park_writer): it outlives this context, so a session freed during the recording leaks no open writer (an
+ * open writer keeps VolumeDirty set). Dropped here once no recording runs (or when forced), else by recorder_stop()
+ * or exfat_sync() (USB mass storage, power-off), whichever comes first. */
 static void orphan_put_flush(xrec_ctx_t *ctx, int force)
 {
-    if (ctx->put_orphan == XREC_PUT_NONE || (!force && rec_channels(ctx) != 0u)) {
+    if (!ctx->vol || !ctx->vol->parked.active) {
+        ctx->put_orphan = XREC_PUT_NONE;        /* (dropped elsewhere already) */
         return;
     }
-    uint8_t mode = ctx->put_orphan;
+    if (!force && rec_channels(ctx) != 0u) {
+        return;
+    }
     ctx->put_orphan = XREC_PUT_NONE;
-    drop_staged_file(ctx, mode);
+    (void)exfat_drop_parked(ctx->vol);
 }
 
 static void abort_staged_put(xrec_ctx_t *ctx)
@@ -2383,9 +2388,11 @@ void xrec_on_disconnect(xrec_ctx_t *ctx)
         return;
     }
     if (ctx->put_stream_mode != XREC_PUT_NONE) {
-        if (rec_channels(ctx) != 0u && ctx->put_orphan == XREC_PUT_NONE) {
-            /* F6: no card write while recording. The writer stays open and the temp stays until the recording
-             * stopped (xrec_deferred_poll) or the session ends (xrec_deferred_flush); a new link never sees it. */
+        const char *dir, *tmp;
+        put_stage_loc(ctx->put_stream_mode, &dir, &tmp);
+        if (rec_channels(ctx) != 0u && exfat_park_writer(&ctx->put_writer, dir, tmp) == 0) {
+            /* F6: no card write while recording. The writer is parked in the volume, open, with its temp, until
+             * the recording stopped (orphan_put_flush); a new link never sees it. */
             ctx->put_orphan = ctx->put_stream_mode;
         } else {
             abort_staged_put(ctx);

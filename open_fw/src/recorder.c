@@ -815,6 +815,11 @@ int recorder_stop(void)
     int fin_rc = finalize_current_wav_file();
     recorder_cleanup_uncommitted(0);
     g_rec_active = 0;
+    /* Card work held back for the recording (F6): an XREC upload parked in the volume when its Bluetooth session
+     * ended during the recording. Closed and its temp deleted now, so VolumeDirty clears (exfat_park_writer). */
+    if (g_writer.vol != NULL) {
+        (void)exfat_drop_parked(g_writer.vol);
+    }
 #if OPENFW_BENCH_MEAS
     bench_meas_rec_stop(&g_bench_meas, audio_get_frames(), audio_get_overruns());
     bm_log_rec();

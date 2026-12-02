@@ -827,11 +827,30 @@ static void test_recorder(const char *exfat_img_path)
     assert(recorder_start(&vol, 1) == 0);
     assert(recorder_is_saving() == 1);
     assert(strcmp(recorder_get_filename(), "REC_0002.wav") == 0);
+    /* F6: an XREC upload whose Bluetooth session ended during this recording is parked in the volume (its owner's
+     * memory is gone). recorder_stop() closes it and deletes its temp, so the flag clears: before, nothing did and
+     * open_writers stayed 1 (VolumeDirty set for good). */
+    {
+        static uint8_t pdata[5000];
+        memset(pdata, 0x5A, sizeof(pdata));
+        exfat_writer_t pw;
+        assert(exfat_create_file(&vol, "/record", ".xrec_rec.tmp", &pw) == 0);
+        assert(exfat_write(&pw, pdata, sizeof(pdata)) == 0 && exfat_checkpoint_file(&pw, 0, 0u) == 0);
+        assert(exfat_park_writer(&pw, "/record", ".xrec_rec.tmp") == 0 && !pw.active && vol.open_writers == 2u);
+        memset(&pw, 0xA5, sizeof(pw));
+    }
     for (int f = 0; f < 4; f++) {
         sim_dma_deliver_frame(4000, 8000, NULL);
         recorder_poll();
     }
+    assert(vol.parked.active && REC_VOL_DIRTY() && exfat_sync(&vol) == 1);   /* no card work while recording */
     assert(recorder_stop() == 0);
+    {
+        exfat_entry_t tmp_ent;
+        assert(!vol.parked.active && vol.open_writers == 0u);
+        assert(exfat_find_path(&vol, "/record/.xrec_rec.tmp", &tmp_ent) != 0);
+        assert(!REC_VOL_DIRTY() && exfat_sync(&vol) == 0);
+    }
 
     exfat_entry_t ent2;
     assert(exfat_find_path(&vol, "/record/REC_0002.wav", &ent2) == 0);

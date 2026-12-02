@@ -66,6 +66,18 @@ typedef struct {
     uint8_t  dirty_stuck;
     uint8_t  op_wrote;        /* a device write was attempted since the current directory operation began */
     uint16_t open_writers;
+    /* One writer parked by exfat_park_writer(): still counted in open_writers, closed and its file deleted by
+     * exfat_drop_parked(). The tail that was still in the writer's sector buffer is not kept (the file goes). */
+    struct {
+        uint8_t  active;
+        uint8_t  dir_slot;
+        uint8_t  total_ents;
+        uint32_t dir_lba;
+        uint32_t first_cluster;
+        uint64_t flushed;     /* bytes in sectors on the card: exactly the clusters the writer allocated */
+        char     dir[16];
+        char     name[24];
+    } parked;
     uint8_t  io_buf[4u * 512u] __attribute__((aligned(4))); /* scratch buffer for cluster/bitmap scans */
 } exfat_vol_t;
 
@@ -176,6 +188,20 @@ int  exfat_close_file(exfat_writer_t *w);
  *  -1: I/O or directory entry error (w->active preserved for retry).
  */
 int  exfat_abort_writer(exfat_writer_t *w);
+/*
+ * Parking: an open writer of a scratch file whose owner goes away while card work must wait (an XREC upload whose
+ * Bluetooth session ends during a recording, docs/BT_SYNC_SPEED_AND_RECORDING.md F6).
+ * exfat_park_writer() hands the writer to the volume with no card I/O: *w is inactive afterwards and its memory may
+ * be reused or freed. The parked writer still counts as open, so VolumeDirty stays set (true: its last clusters may
+ * not be published yet). One slot per volume. Returns 0, or -1 (slot taken, writer not active, names too long).
+ * exfat_drop_parked() publishes what the parked writer put on the card, closes it and deletes its file (dir_path /
+ * filename): no cluster is lost and VolumeDirty clears when nothing else is open. Call it once the work may run (no
+ * recording). Returns 0 (nothing parked, or done), -1 when a card write failed: the writer is given up all the same
+ * and the flag stays set for this mount (a card check clears it). exfat_sync() also drops a parked writer when it
+ * is the only one left open.
+ */
+int  exfat_park_writer(exfat_writer_t *w, const char *dir_path, const char *filename);
+int  exfat_drop_parked(exfat_vol_t *vol);
 int  exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filename);
 int  exfat_replace_file(exfat_vol_t *vol, const char *dir_path, const char *src_name, const char *dst_name);
 /*

@@ -398,6 +398,9 @@ int exfat_sync(exfat_vol_t *vol)
     if (!vol || !vol->dev || !vol->dev->read_sectors || vol->cluster_count == 0u) {
         return -1;
     }
+    if (vol->parked.active && vol->open_writers == 1u) {
+        (void)exfat_drop_parked(vol);   /* the last open writer: the card changes hands or power goes now */
+    }
     return vol_dirty_end(vol);
 }
 
@@ -2253,6 +2256,34 @@ int exfat_overwrite_sector(exfat_vol_t *vol, const exfat_entry_t *file, uint64_t
 
 static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t size, uint8_t no_fat_chain);
 
+/* The final directory entry of a writer: first_cluster and len (FirstCluster 0 when len is 0). */
+static int writer_publish(exfat_vol_t *vol, uint32_t dir_lba, uint8_t dir_slot, uint8_t total_ents,
+                          uint32_t first_cluster, uint64_t len)
+{
+    uint8_t sec[512];
+    if (vol->dev->read_sectors(vol->dev->ctx, dir_lba, 1u, sec) != 0) {
+        return -1;
+    }
+
+    uint8_t *f = &sec[(uint32_t)dir_slot * 32u];
+    uint8_t *s = &sec[((uint32_t)dir_slot + 1u) * 32u];
+    if (f[0] != 0x85u || s[0] != 0xC0u) {
+        return -1;
+    }
+
+    if (vol->default_timestamp != 0u) {
+        put_le32(f + 12u, vol->default_timestamp);
+        put_le32(f + 16u, vol->default_timestamp);
+    }
+    s[1] = 0x01u; /* AllocationPossible=1, NoFatChain=0 */
+    put_le64(s + 8u, len);
+    put_le32(s + 20u, (len > 0u) ? first_cluster : 0u);
+    put_le64(s + 24u, len);
+    put_le16(f + 2u, exfat_entry_set_checksum(f, total_ents));
+
+    return dev_write(vol, dir_lba, 1u, sec);
+}
+
 static int close_file_impl(exfat_writer_t *w)
 {
     if (vol_dirty_begin(w->vol) != 0) {
@@ -2281,33 +2312,9 @@ static int close_file_impl(exfat_writer_t *w)
         w->cur_cluster    = 0u;
         w->sec_in_cluster = 0u;
     }
-    uint32_t commit_cls = (w->bytes_written > 0u) ? w->first_cluster : 0u;
-
-    uint8_t sec[512];
-    if (w->vol->dev->read_sectors(w->vol->dev->ctx, w->dir_lba, 1u, sec) != 0) {
+    if (writer_publish(w->vol, w->dir_lba, w->dir_slot, w->total_ents, w->first_cluster, w->bytes_written) != 0) {
         return -1;
     }
-
-    uint8_t *f = &sec[(uint32_t)w->dir_slot * 32u];
-    uint8_t *s = &sec[((uint32_t)w->dir_slot + 1u) * 32u];
-    if (f[0] != 0x85u || s[0] != 0xC0u) {
-        return -1;
-    }
-
-    if (w->vol->default_timestamp != 0u) {
-        put_le32(f + 12u, w->vol->default_timestamp);
-        put_le32(f + 16u, w->vol->default_timestamp);
-    }
-    s[1] = 0x01u; /* AllocationPossible=1, NoFatChain=0 */
-    put_le64(s + 8u, w->bytes_written);
-    put_le32(s + 20u, commit_cls);
-    put_le64(s + 24u, w->bytes_written);
-    put_le16(f + 2u, exfat_entry_set_checksum(f, w->total_ents));
-
-    if (dev_write(w->vol, w->dir_lba, 1u, sec) != 0) {
-        return -1;
-    }
-
     w->active = 0u;
     return tail_err;
 }
@@ -2371,6 +2378,76 @@ int exfat_abort_writer(exfat_writer_t *w)
         vol_writer_closed(vol);
     }
     return vol_op_end(vol, rc, 0);
+}
+
+static int copy_name(char *dst, uint32_t cap, const char *src)
+{
+    uint32_t n = 0u;
+    while (src[n] != '\0') {
+        if (++n >= cap) {
+            return -1;
+        }
+    }
+    mem_copy(dst, src, n + 1u);
+    return 0;
+}
+
+int exfat_park_writer(exfat_writer_t *w, const char *dir_path, const char *filename)
+{
+    if (!w || !w->active || !w->vol || w->vol->parked.active || !dir_path || !filename) {
+        return -1;
+    }
+    exfat_vol_t *vol = w->vol;
+    if (copy_name(vol->parked.dir, (uint32_t)sizeof(vol->parked.dir), dir_path) != 0 ||
+        copy_name(vol->parked.name, (uint32_t)sizeof(vol->parked.name), filename) != 0) {
+        return -1;
+    }
+    /* Clusters are allocated only by sector writes, each counted in bytes_written once it reached the card: the
+     * flushed length covers every cluster of the chain. The partial sector still in sec_buf is not kept. */
+    vol->parked.dir_lba       = w->dir_lba;
+    vol->parked.dir_slot      = w->dir_slot;
+    vol->parked.total_ents    = w->total_ents;
+    vol->parked.first_cluster = w->first_cluster;
+    vol->parked.flushed       = (w->bytes_written >= (uint64_t)w->sec_buf_used)
+                              ? (w->bytes_written - (uint64_t)w->sec_buf_used) : 0u;
+    vol->parked.active        = 1u;
+    w->active = 0u;          /* open_writers unchanged: the volume holds it now */
+    return 0;
+}
+
+int exfat_drop_parked(exfat_vol_t *vol)
+{
+    if (!vol || !vol->parked.active) {
+        return 0;
+    }
+    if (!vol->dev || !vol->dev->read_sectors || !vol->dev->write_sectors || vol->cluster_count == 0u) {
+        return -1;
+    }
+    vol->op_wrote = 0u;
+    uint32_t first = vol->parked.first_cluster;
+    int rc = vol_dirty_begin(vol);
+    if (rc == 0 && vol->parked.flushed == 0u && first >= 2u) {
+        rc = free_file_clusters(vol, first, (uint64_t)vol->cluster_size, 0u);   /* as close: no empty chain */
+        first = 0u;
+    }
+    if (rc == 0) {
+        rc = writer_publish(vol, vol->parked.dir_lba, vol->parked.dir_slot, vol->parked.total_ents, first,
+                            vol->parked.flushed);
+    }
+    /* Given up either way: a writer retried on every poll would read the card forever. A failure leaves clusters
+     * the directory may not account for, so the flag stays for this mount (the truth). */
+    vol->parked.active = 0u;
+    vol_writer_closed(vol);
+    if (rc != 0) {
+        if (vol->dirty_set) {
+            vol->dirty_stuck = 1u;
+        }
+        (void)vol_op_end(vol, -1, 0);
+        return -1;
+    }
+    (void)vol_op_end(vol, 0, 0);
+    /* Its own operation: a failed delete leaves a complete file (a stale temp the owner's sweep removes). */
+    return exfat_delete_file(vol, vol->parked.dir, vol->parked.name) == 0 ? 0 : -1;
 }
 
 int exfat_stat_fs(exfat_vol_t *vol, uint32_t *free_mb, uint32_t *total_mb)

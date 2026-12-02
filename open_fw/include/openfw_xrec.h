@@ -32,7 +32,9 @@
  *     applied (+XREC:OK,RTC,LATER);
  *   - GETS / GET of the file being recorded streams best-effort up to ops.rec_flushed_size (checkpointed disk bytes),
  *     answering +XREC:ERR,BUSY while flushed <= 44 B (or when ops.rec_flushed_size is NULL); DEL answers ERR,BUSY;
- *   - a disconnect keeps a staged upload's writer and temp until the recording stopped (xrec_deferred_poll).
+ *   - a disconnect keeps a staged upload's writer and temp until the recording stopped: the writer is parked in the
+ *     volume (exfat_park_writer), so it outlives the session; dropped by xrec_deferred_poll, recorder_stop() or
+ *     exfat_sync(), whichever runs first once no recording runs.
  * The cap and the budget are compile-time defaults (-D...) and can be changed per context (xrec_set_rec_pace; the
  * bench image's +XREC:DBG,PACE,<bytes/s>). */
 #ifndef XREC_REC_GETS_RATE_BPS
@@ -241,8 +243,8 @@ typedef struct {
     } xfer;
 
     uint8_t        put_stream_mode;
-    uint8_t        put_orphan;         /* a staged upload whose link went during a recording: put_writer still open,
-                                        * closed and its temp deleted once the recording stopped (F6) */
+    uint8_t        put_orphan;         /* a staged upload whose link went during a recording: its writer parked in the
+                                        * volume, closed and its temp deleted once the recording stopped (F6) */
     uint8_t        put_has_last;
     uint8_t        put_last_mode;
     uint8_t        put_tainted;        /* unrecovered ERR,CRC / ERR,OFF during the active PUT upload */
@@ -281,10 +283,10 @@ void xrec_set_bound_key(xrec_ctx_t *ctx, const uint8_t key[32]);
 void xrec_open_pairing(xrec_ctx_t *ctx, const char pin_6digits[6]);
 void xrec_close_pairing(xrec_ctx_t *ctx);
 void xrec_on_disconnect(xrec_ctx_t *ctx);
-/* Card work a disconnect deferred while recording (a staged upload's temp): runs it once no recording is running.
- * Call it every session poll, connected or not. No card access while recording. */
+/* Card work a disconnect deferred while recording (a staged upload's temp, parked in the volume): runs it once no
+ * recording is running. Call it every session poll, connected or not. No card access while recording. */
 void xrec_deferred_poll(xrec_ctx_t *ctx);
-/* The same now, recording or not (session end: the context goes away). */
+/* The same now, recording or not. Not needed at session end: the parked writer outlives the context. */
 void xrec_deferred_flush(xrec_ctx_t *ctx);
 /* Returns the bytes consumed. Fewer than len only when ops.tx_free reports less than XREC_REPLY_MAX free before a byte
  * that completes a command (line end, PUT header ':' or the last PUT payload byte): the caller keeps the rest and

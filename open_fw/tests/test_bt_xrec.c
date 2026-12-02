@@ -282,10 +282,17 @@ static int mock_dev_rec_stop(void *user)
     }
     return 0;
 }
+static uint8_t m_xrec_rec_ch;     /* ops.rec_channels: what xrec_proto sees of a running recording (F6) */
+static uint8_t mock_rec_channels(void *user)
+{
+    (void)user;
+    return m_xrec_rec_ch;
+}
 static const xrec_ops_t k_dev_ops = {
     .read_log = dev_read_log,
     .rec_start = mock_dev_rec_start,
     .rec_stop  = mock_dev_rec_stop,
+    .rec_channels = mock_rec_channels,
 };
 const xrec_ops_t *bt_xrec_plat_device_ops(void) { return &k_dev_ops; }
 static const uint8_t m_key[32] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
@@ -751,6 +758,7 @@ static void mocks_reset(void)
     m_dl_latched = m_hard_reason = m_service = m_session_end = m_reboot_mode = m_saved_key = m_poll_fault = m_save_fail = 0;
     m_recording = m_park_calls = m_park_polls = 0;
     m_rec_ops_en = 0;
+    m_xrec_rec_ch = 0u;
     m_rec_started = 0;
     m_rec_stop_idle_ok = 0;
     m_rec_stop_fail_after_stop = 0;
@@ -3164,6 +3172,106 @@ static void t_sync_rec_stop_ordering(void)
     m_rec_ops_en = 0;
 }
 
+/* VolumeFlags bit 1 (VolumeDirty, offset 106 of the main boot sector) as a computer reads it at mount. */
+static int vol_dirty_on_card(void)
+{
+    uint8_t sec[512];
+    if (g_vol.dev->read_sectors(g_vol.dev->ctx, g_vol.part_lba, 1u, sec) != 0) {
+        return -1;
+    }
+    return (sec[0x6Au] & 0x02u) != 0u;
+}
+
+static int tmp_exists(void)
+{
+    exfat_entry_t e;
+    return exfat_find_path(&g_vol, "/record/.xrec_rec.tmp", &e) == 0;
+}
+
+/* The recorder's own writer while the test records (m_xrec_rec_ch): it holds VolumeDirty, as on target. */
+static exfat_writer_t g_rec_w;
+
+/* Staged PUT REC (one chunk of two), then the link drops while a recording runs and BT stops before it ends. */
+static void orphan_stage_and_teardown(void)
+{
+    mocks_reset();
+    m_vol = &g_vol;
+    bring_up();
+    pair_and_auth();
+    btc_drain(H1, m_btc_used, 1000u);
+    bt_xrec_poll();
+    uint8_t chunk[600];
+    for (uint32_t i = 0u; i < sizeof(chunk); i++) {
+        chunk[i] = (uint8_t)(i * 7u + 3u);
+    }
+    char hdr[96];
+    wire_clear();
+    snprintf(hdr, sizeof(hdr), "+XREC:PUT,0,600,%u,REC,CO.cwx:", (unsigned)openfw_crc16_ccitt_false(chunk, 600u));
+    rx_raw(H1, hdr, strlen(hdr));
+    rx_raw(H1, chunk, sizeof(chunk));
+    bt_xrec_poll();
+    CHECK(wire_has("+XREC:OK,PUT,0,600\r\n"), "PUT REC chunk staged");
+    CHECK(tmp_exists() && g_vol.open_writers == 1u && vol_dirty_on_card() == 1, "temp open, VolumeDirty set");
+    /* a recording starts (button), then the phone goes */
+    (void)exfat_delete_file(&g_vol, "/record", "ORPH.wav");
+    CHECK(exfat_create_file(&g_vol, "/record", "ORPH.wav", &g_rec_w) == 0 && exfat_write(&g_rec_w, chunk, 600u) == 0,
+          "recording file open");
+    m_xrec_rec_ch = 1u;
+    spp_close(H1);
+    bt_xrec_poll();
+    CHECK(g_vol.parked.active && g_vol.open_writers == 2u && tmp_exists(),
+          "F6: link lost while recording: writer kept, no card work");
+    stop_ok();                                /* bt_bg_stop() / reboot path while the recording still runs */
+    CHECK(g_vol.open_writers == 2u && tmp_exists() && vol_dirty_on_card() == 1,
+          "session freed while recording: the writer outlives it, still no card work");
+    CHECK(exfat_sync(&g_vol) == 1 && g_vol.parked.active, "exfat_sync while recording: no card work, flag set");
+}
+
+/* The recording stops: the recorder closes its file (on target recorder_stop(), which also drops a parked writer;
+ * here the variants below drop it by each path on its own). */
+static void rec_stop_close(void)
+{
+    m_xrec_rec_ch = 0u;
+    CHECK(exfat_close_file(&g_rec_w) == 0, "recording file closed");
+}
+
+/* [32] VolumeDirty leak: a staged XREC upload orphaned by a disconnect during a recording, then a BT teardown before
+ * the recording stopped (free_session wipes the context). The writer was never closed: open_writers stayed 1 and the
+ * flag stayed set for good (Linux: "Volume was not properly unmounted" at every mount until fsck). */
+static void t_orphan_put_teardown_while_recording(void)
+{
+    printf("[32] F6 orphaned PUT across a BT teardown during a recording: closed after REC, VolumeDirty clears\n");
+    if (!g_have_vol) {
+        printf("    (skipped: no --exfat-img)\n");
+        return;
+    }
+    /* a. the recording stops, then the next BT session's idle poll drops it */
+    orphan_stage_and_teardown();
+    rec_stop_close();
+    mocks_reset();
+    m_vol = &g_vol;
+    bring_up();                               /* polls the new session: xrec_deferred_poll, no recording */
+    CHECK(!g_vol.parked.active && g_vol.open_writers == 0u && !tmp_exists(), "next session idle poll: closed, temp gone");
+    CHECK(vol_dirty_on_card() == 0 && exfat_sync(&g_vol) == 0, "VolumeDirty clear (on card %d)", vol_dirty_on_card());
+    stop_ok();
+
+    /* b. the recording stops, no BT session: USB mass storage / power-off (exfat_sync) drops it */
+    orphan_stage_and_teardown();
+    rec_stop_close();
+    CHECK(vol_dirty_on_card() == 1, "the recording's close alone leaves the flag set (the parked writer is open)");
+    CHECK(exfat_sync(&g_vol) == 0, "exfat_sync before USB MSC / power-off returns 0 (clean)");
+    CHECK(!g_vol.parked.active && g_vol.open_writers == 0u && !tmp_exists() && vol_dirty_on_card() == 0,
+          "parked writer closed, temp deleted, VolumeDirty clear");
+
+    /* c. the recording stops, no BT session: recorder_stop() drops it (as the firmware does; no recorder here) */
+    orphan_stage_and_teardown();
+    rec_stop_close();
+    CHECK(exfat_drop_parked(&g_vol) == 0 && exfat_drop_parked(&g_vol) == 0, "drop (twice: the second is a no-op)");
+    CHECK(g_vol.open_writers == 0u && !tmp_exists() && vol_dirty_on_card() == 0, "closed, temp gone, flag clear");
+    CHECK(exfat_delete_file(&g_vol, "/record", "ORPH.wav") == 0 && exfat_sync(&g_vol) == 0, "clean after");
+    m_vol = NULL;
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -3215,6 +3323,7 @@ int main(int argc, char **argv)
     t_enc_off_and_poke_acl();
     t_xrec_lowbatt_cutoff();
     t_sync_rec_stop_ordering();
+    t_orphan_put_teardown_while_recording();
     bt_xrec_test_reset();
     printf("test_bt_xrec (%s build): %d checks, %d failures\n", TB_BENCH ? "bench" : "release", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
