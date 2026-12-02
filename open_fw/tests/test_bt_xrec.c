@@ -3237,8 +3237,8 @@ static int tmp_exists(void)
 /* The recorder's own writer while the test records (m_xrec_rec_ch): it holds VolumeDirty, as on target. */
 static exfat_writer_t g_rec_w;
 
-/* Staged PUT REC (one chunk of two), then the link drops while a recording runs and BT stops before it ends. */
-static void orphan_stage_and_teardown(void)
+/* An authenticated session on the test volume with a staged PUT REC (one chunk of two): its temp is open. */
+static void stage_put_rec(void)
 {
     mocks_reset();
     m_vol = &g_vol;
@@ -3258,11 +3258,24 @@ static void orphan_stage_and_teardown(void)
     bt_xrec_poll();
     CHECK(wire_has("+XREC:OK,PUT,0,600\r\n"), "PUT REC chunk staged");
     CHECK(tmp_exists() && g_vol.open_writers == 1u && vol_dirty_on_card() == 1, "temp open, VolumeDirty set");
-    /* a recording starts (button), then the phone goes */
+}
+
+/* A recording starts (button): the recorder's file is open (a second writer). */
+static void rec_start_open(void)
+{
+    static const uint8_t pcm[600];
     (void)exfat_delete_file(&g_vol, "/record", "ORPH.wav");
-    CHECK(exfat_create_file(&g_vol, "/record", "ORPH.wav", &g_rec_w) == 0 && exfat_write(&g_rec_w, chunk, 600u) == 0,
+    CHECK(exfat_create_file(&g_vol, "/record", "ORPH.wav", &g_rec_w) == 0 && exfat_write(&g_rec_w, pcm, 600u) == 0,
           "recording file open");
     m_xrec_rec_ch = 1u;
+}
+
+/* Staged PUT REC (one chunk of two), then the link drops while a recording runs and BT stops before it ends. */
+static void orphan_stage_and_teardown(void)
+{
+    stage_put_rec();
+    /* a recording starts (button), then the phone goes */
+    rec_start_open();
     spp_close(H1);
     bt_xrec_poll();
     CHECK(g_vol.parked.active && g_vol.open_writers == 2u && tmp_exists(),
@@ -3315,6 +3328,57 @@ static void t_orphan_put_teardown_while_recording(void)
     CHECK(exfat_drop_parked(&g_vol) == 0 && exfat_drop_parked(&g_vol) == 0, "drop (twice: the second is a no-op)");
     CHECK(g_vol.open_writers == 0u && !tmp_exists() && vol_dirty_on_card() == 0, "closed, temp gone, flag clear");
     CHECK(exfat_delete_file(&g_vol, "/record", "ORPH.wav") == 0 && exfat_sync(&g_vol) == 0, "clean after");
+    m_vol = NULL;
+}
+
+/* [33] A BT fault during a recording (F8 park) with a staged upload: park() reset the session but left the PUT's
+ * writer open in the context, so recorder_stop()'s exfat_drop_parked found nothing, open_writers stayed 1 and
+ * VolumeDirty stayed set through the deferred reboot, power-off and USB (the next mount then keeps it for good). */
+static void t_staged_put_fault_while_recording(void)
+{
+    printf("[33] F8 park with a staged PUT: the writer goes to the volume; REC stop closes it, VolumeDirty clears\n");
+    if (!g_have_vol) {
+        printf("    (skipped: no --exfat-img)\n");
+        return;
+    }
+    /* v 0: the recording stops (recorder_stop drops the parked writer), then the deferred hard path reboots;
+     * v 1: power-off or USB mass storage while still parked after the recording (exfat_sync drops it) */
+    for (int v = 0; v <= 1; v++) {
+        stage_put_rec();
+        rec_start_open();
+        m_recording = 1;
+        m_poll_fault = 2;                      /* bt_ctrl fault while recording */
+        bt_xrec_poll();
+        m_poll_fault = 0;
+        CHECK(dbg().state == BT_XREC_ST_DEAD && dbg().parked, "v%d: parked", v);
+        CHECK(g_vol.parked.active && g_vol.open_writers == 2u && tmp_exists(),
+              "v%d: the staged writer is parked in the volume (no card work while recording; parked %u writers %u)", v,
+              g_vol.parked.active, g_vol.open_writers);
+        CHECK(exfat_sync(&g_vol) == 1 && g_vol.parked.active, "v%d: exfat_sync while recording: no card work", v);
+        rec_stop_close();
+        m_recording = 0;
+        if (v == 0) {
+            CHECK(exfat_drop_parked(&g_vol) == 0, "v0: recorder_stop's drop of the parked writer");
+            bt_xrec_poll();
+            CHECK(m_hard_reason == BT_XREC_FAULT_PLATFORM && !dbg().parked, "v0: deferred hard path after REC (%d)",
+                  m_hard_reason);
+        }
+        CHECK(exfat_sync(&g_vol) == 0, "v%d: exfat_sync before the reboot / power-off / USB returns 0 (clean)", v);
+        CHECK(!g_vol.parked.active && g_vol.open_writers == 0u && !tmp_exists() && vol_dirty_on_card() == 0,
+              "v%d: writer closed, temp deleted, VolumeDirty clear (on card %d)", v, vol_dirty_on_card());
+        bt_xrec_test_reset();
+        CHECK(exfat_delete_file(&g_vol, "/record", "ORPH.wav") == 0 && exfat_sync(&g_vol) == 0, "v%d: clean after", v);
+    }
+
+    /* the platform hard path's half (bt_xrec_fw.c hard_path_code): park the staged writer, then drop it */
+    stage_put_rec();
+    bt_xrec_park_staged();
+    CHECK(g_vol.parked.active && g_vol.open_writers == 1u && tmp_exists(), "hard path: staged writer parked, no I/O");
+    bt_xrec_park_staged();
+    CHECK(g_vol.parked.active && g_vol.open_writers == 1u, "a second park is a no-op");
+    CHECK(exfat_drop_parked(&g_vol) == 0 && g_vol.open_writers == 0u && !tmp_exists() && vol_dirty_on_card() == 0 &&
+          exfat_sync(&g_vol) == 0, "hard path: dropped before the reboot: temp gone, VolumeDirty clear");
+    bt_xrec_test_reset();
     m_vol = NULL;
 }
 
@@ -3371,6 +3435,7 @@ int main(int argc, char **argv)
     t_xrec_lowbatt_cutoff();
     t_sync_rec_stop_ordering();
     t_orphan_put_teardown_while_recording();
+    t_staged_put_fault_while_recording();
     bt_xrec_test_reset();
     printf("test_bt_xrec (%s build): %d checks, %d failures\n", TB_BENCH ? "bench" : "release", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

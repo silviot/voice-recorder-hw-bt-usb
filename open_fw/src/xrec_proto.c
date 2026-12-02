@@ -2382,19 +2382,49 @@ void xrec_close_pairing(xrec_ctx_t *ctx)
     }
 }
 
+/* Hand the staged upload's writer to the volume (exfat_park_writer): no card I/O. 0 when parked; -1 when nothing is
+ * staged or the volume's slot is taken (the writer stays with the context). */
+static int park_staged_put(xrec_ctx_t *ctx)
+{
+    if (ctx->put_stream_mode == XREC_PUT_NONE) {
+        return -1;
+    }
+    const char *dir, *tmp;
+    put_stage_loc(ctx->put_stream_mode, &dir, &tmp);
+    if (exfat_park_writer(&ctx->put_writer, dir, tmp) != 0) {
+        return -1;
+    }
+    ctx->put_orphan = ctx->put_stream_mode;
+    return 0;
+}
+
+void xrec_park_staged(xrec_ctx_t *ctx)
+{
+    if (!ctx || park_staged_put(ctx) != 0) {
+        return;
+    }
+    /* the stream is gone with the link: a later chunk (none comes: the session is dead) starts a new one */
+    ctx->put_stream_mode    = XREC_PUT_NONE;
+    ctx->put_has_last       = 0u;
+    ctx->put_last_mode      = XREC_PUT_NONE;
+    ctx->put_tainted        = 0u;
+    ctx->put_hdr_len        = 0u;
+    ctx->put_written        = 0u;
+    ctx->put_stream_name[0] = '\0';
+    ctx->put_active         = 0u;
+    ctx->put_discard        = 0u;
+    ctx->xfer_valid         = 0u;
+}
+
 void xrec_on_disconnect(xrec_ctx_t *ctx)
 {
     if (!ctx) {
         return;
     }
     if (ctx->put_stream_mode != XREC_PUT_NONE) {
-        const char *dir, *tmp;
-        put_stage_loc(ctx->put_stream_mode, &dir, &tmp);
-        if (rec_channels(ctx) != 0u && exfat_park_writer(&ctx->put_writer, dir, tmp) == 0) {
-            /* F6: no card write while recording. The writer is parked in the volume, open, with its temp, until
-             * the recording stopped (orphan_put_flush); a new link never sees it. */
-            ctx->put_orphan = ctx->put_stream_mode;
-        } else {
+        /* F6: no card write while recording. The writer is parked in the volume, open, with its temp, until the
+         * recording stopped (orphan_put_flush); a new link never sees it. */
+        if (rec_channels(ctx) == 0u || park_staged_put(ctx) != 0) {
             abort_staged_put(ctx);
         }
     }

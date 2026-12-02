@@ -1912,8 +1912,11 @@ int bt_shutdown(void)
 /* F8: a fault while a recording runs. No graceful teardown (its RF/controller work and the 2 s wait), no recovery
  * ladder and no reboot: the platform silences RW-BT at once (bt_stop, IRQ 26 masked, no ROM call) and the session
  * only drops its own state, calling no Bluedroid API (a stuck BT task may hold its locks) and writing nothing to the
- * card (a staged PUT temp stays; the next upload replaces it). The session memory stays allocated: BT tasks are not
- * torn down. The recording continues; the hard path (fault record, reboot) runs once REC stops (park_poll). */
+ * card. A staged PUT's open writer is parked in the volume (xrec_park_staged, no card I/O): recorder_stop() then
+ * closes it and deletes its temp, so VolumeDirty clears before the deferred reboot (left with the session, the
+ * writer stayed open through the reboot, power-off and USB, and the flag stayed on the card for good). The session
+ * memory stays allocated: BT tasks are not torn down. The recording continues; the hard path (fault record, reboot)
+ * runs once REC stops (park_poll). */
 static void park(uint32_t reason)
 {
     bt_xrec_plat_lock();
@@ -1924,6 +1927,7 @@ static void park(uint32_t reason)
     bt_xrec_plat_unlock();
     if (s.b != NULL) {
         xrec_close_pairing(&s.b->xrec);
+        xrec_park_staged(&s.b->xrec);
         s.b->xrec.auth = 0u;
         s.b->xrec.gets_active = s.b->xrec.gets_staged = s.b->xrec.ls_active = 0u;
     }
@@ -1939,6 +1943,13 @@ static void park(uint32_t reason)
     set_state(BT_XREC_ST_DEAD);
     bt_xrec_plat_log_u32("BT fault while recording: BT silenced, recording continues, recovery after REC; reason",
                          reason);
+}
+
+void bt_xrec_park_staged(void)
+{
+    if (s.b != NULL) {
+        xrec_park_staged(&s.b->xrec);
+    }
 }
 
 static void fault(uint32_t reason)

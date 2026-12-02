@@ -283,6 +283,11 @@ void xrec_set_bound_key(xrec_ctx_t *ctx, const uint8_t key[32]);
 void xrec_open_pairing(xrec_ctx_t *ctx, const char pin_6digits[6]);
 void xrec_close_pairing(xrec_ctx_t *ctx);
 void xrec_on_disconnect(xrec_ctx_t *ctx);
+/* The parking half of xrec_on_disconnect, for a session that faulted during a recording (F8 park) or a hard path:
+ * a staged upload's open writer is handed to the volume (exfat_park_writer) with no card I/O, so recorder_stop() /
+ * exfat_sync() / exfat_drop_parked() close it and delete its temp, and VolumeDirty can clear. Nothing staged, or the
+ * volume's slot taken: no change. */
+void xrec_park_staged(xrec_ctx_t *ctx);
 /* Card work a disconnect deferred while recording (a staged upload's temp, parked in the volume): runs it once no
  * recording is running. Call it every session poll, connected or not. No card access while recording. */
 void xrec_deferred_poll(xrec_ctx_t *ctx);

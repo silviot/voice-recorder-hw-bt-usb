@@ -318,6 +318,9 @@ int      bt_xrec_plat_rec_active(void);
 void     bt_xrec_plat_park(uint32_t reason);
 int      bt_xrec_plat_park_poll(void);
 int      bt_xrec_plat_parked(void);           /* app: 1 while parked (the deferred hard path has not run yet) */
+/* Session side, for the platform's hard path: park the phone session's staged upload writer in the volume
+ * (xrec_park_staged, no card I/O), so the hard path can close it (exfat_drop_parked) before the reboot. */
+void     bt_xrec_park_staged(void);
 void     bt_xrec_plat_service(void);         /* keep the recorder serviced while waiting (recorder_poll) */
 void     bt_xrec_plat_wait(void);            /* sleep about one tick */
 /* Bond-store flush when requested (deferred while recording, F6); returns a platform fault (0 = none): 1 bt_ctrl hung /

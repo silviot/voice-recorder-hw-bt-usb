@@ -1154,9 +1154,14 @@ static void hard_path_code(uint32_t code, uint32_t reason, uint32_t b)
     if (bt_rom_real_busy()) {
         (void)bt_rom_real_silence();                     /* RWBTEN off + soft reset without the ROM */
     }
+    bt_xrec_park_staged();                               /* a staged upload's open writer: to the volume, no I/O */
     recorder_poll();
     if (recorder_is_active()) {
-        (void)recorder_stop();                           /* finalise the recording (static buffers only) */
+        (void)recorder_stop();                           /* finalise the recording (static buffers only); drops a
+                                                          * parked writer too */
+    }
+    if (s_sd && s_vol != NULL && s_vol->parked.active) {
+        (void)exfat_drop_parked(s_vol);                  /* no writer of ours left open: VolumeDirty can clear */
     }
     openfw_rtos_fatal(code, reason, b);                  /* AON fault record + reboot */
 }
