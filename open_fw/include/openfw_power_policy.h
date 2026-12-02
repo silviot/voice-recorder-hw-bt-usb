@@ -182,6 +182,23 @@ static inline int openfw_bt_hp_yield_due(int sync_queued, uint32_t quiet_since_m
             (uint32_t)(now_ms - quiet_since_ms) >= OPENFW_BT_HP_YIELD_QUIET_MS) ? 1 : 0;
 }
 
+/* Background phone sync is idle (not running, not requested, no retry armed) although a saved recording still waits
+ * for the phone: arm the slow retry. Never while a recording runs (its own range probes apply), with no paired phone
+ * to page or after a peer that authenticated left by itself (slow_off), or once the user asked to power off after the
+ * sync. */
+static inline int openfw_bt_bg_slow_retry_due(uint8_t requested,
+                                              int retry_armed,
+                                              int rec_active,
+                                              uint8_t cfg_sync_pending,
+                                              uint8_t slow_off,
+                                              uint8_t poweroff_after_sync)
+{
+    if (requested || retry_armed || rec_active || slow_off || poweroff_after_sync) {
+        return 0;
+    }
+    return cfg_sync_pending ? 1 : 0;
+}
+
 /* Recording low-battery cutoff (< 3450 mV, 100 mV hysteresis -> 3550 mV recovery, AGENTS.md).
  * Unlike bt_lowbatt.h (which clears on VBUS and debounces 3 samples), recording refuses/stops
  * immediately below 3450 mV and stays latched across the hysteresis band even with VBUS present. */

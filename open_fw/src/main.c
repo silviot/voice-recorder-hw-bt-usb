@@ -241,6 +241,7 @@ static struct {
     uint8_t  pokes;
     uint8_t  poke_busy_retries;
     uint8_t  suppress_until_rec;
+    uint8_t  slow_off;           /* no slow retry until new work or a re-arm (no paired phone; peer left by itself) */
     uint32_t start_ms;
     uint32_t ready_ms;
     uint32_t poke_ready_ms;
@@ -3346,6 +3347,7 @@ static void run_bt_xrec_mode(void)
             g_bt_bg.active             = 1u;
             g_bt_bg.requested          = 0u;
             g_bt_bg.suppress_until_rec = 0u;
+            g_bt_bg.slow_off           = 0u;
             g_bt_bg.rec_reprobe        = 0u;
             g_bt_bg.fault_retries      = 0u;
             g_bt_bg.idle_retries       = 0u;
@@ -4263,6 +4265,15 @@ static int hp_auto_connect_for_play(void)
 #define BT_BG_FAULT_RETRY_MS        5000u
 #define BT_BG_IDLE_RETRY_1_MS       120000u
 #define BT_BG_IDLE_RETRY_2_MS       300000u
+/* Slow fallback once the quick retries above are used up (or a session ended with no retry armed) while a saved
+ * recording still waits for the phone (cfg.sync_pending): one 75 s session per period, not a latch that only the next
+ * recording or a screen wake clears. On battery the period is longer than the longest auto power-off choice (15 min;
+ * a session keeps the device on and restarts that idle clock), so a recorder that powers itself off does so before
+ * the first slow retry and pays nothing for it; with auto power-off set to Never the radio runs 75 s in 20 min. On
+ * external power the battery is not a concern. */
+#define BT_BG_SLOW_RETRY_MS         1200000u
+#define BT_BG_SLOW_RETRY_VBUS_MS    300000u
+_Static_assert(BT_BG_SLOW_RETRY_MS > 900000u, "the slow phone-sync retry must come after the longest auto power-off");
 #define BT_BG_USER_WAKE_COOLDOWN_MS 10000u
 #define BT_BG_WAIT_MAX_MS           600000u
 #define BT_BG_SYNC0_DISC_MS         1200u
@@ -4357,6 +4368,7 @@ static void bt_bg_rearm_if_needed(void)
         (g_phone_cfg.sync_pending || has_untranscribed_recording()) &&
         bt_phone_has_bond_files() && bt_xrec_plat_start_allowed()) {
         g_bt_bg.suppress_until_rec = 0u;
+        g_bt_bg.slow_off           = 0u;
         g_bt_bg.rec_reprobe        = 0u;
         g_bt_bg.fault_retries      = 0u;
         g_bt_bg.idle_retries       = 0u;
@@ -4498,6 +4510,7 @@ static void sync_mark_saved_recording_pending(uint32_t now_ms, int allow_bg_star
     g_phone_cfg.sync_pending   = 1u;
     g_phone_cfg_dirty          = 1u;
     g_bt_bg.suppress_until_rec = 0u;
+    g_bt_bg.slow_off           = 0u;
     g_bt_bg.rec_reprobe        = 0u;
     g_bt_bg.fault_retries      = 0u;
     g_bt_bg.idle_retries       = 0u;
@@ -4525,6 +4538,7 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
         if (!bt_phone_has_bond_files()) {
             g_bt_bg.requested          = 0u;
             g_bt_bg.suppress_until_rec = 1u;
+            g_bt_bg.slow_off           = 1u;   /* nothing to page until a phone is paired (Phone screen) */
             return;
         }
         wdt_feed();
@@ -4626,6 +4640,12 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
             } else {
                 g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, 1000u);
             }
+        }
+        if (openfw_bt_bg_slow_retry_due(g_bt_bg.requested, g_bt_bg.retry_at_ms != 0u, rec_active,
+                                        g_phone_cfg.sync_pending, g_bt_bg.slow_off, g_poweroff_after_sync) &&
+            g_sd_mounted && now_ms >= 2500u && bt_xrec_plat_start_allowed()) {
+            g_bt_bg.retry_at_ms = bt_bg_deadline(now_ms, vbus_present_cached(now_ms) ? BT_BG_SLOW_RETRY_VBUS_MS
+                                                                                     : BT_BG_SLOW_RETRY_MS);
         }
         if (!g_bt_bg.requested || g_bt_bg.suppress_until_rec || !g_sd_mounted || now_ms < 2500u) {
             return;
@@ -4826,6 +4846,7 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         }
         if (!bt_xrec_has_mitm_bond(0)) {
             g_bt_bg.suppress_until_rec = 1u;
+            g_bt_bg.slow_off           = 1u;
             bt_bg_stop("no MITM bond");
             if (dirty) {
                 *dirty = 1;
@@ -4901,6 +4922,7 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
                 g_phone_cfg.sync_pending = 0u;
                 g_phone_cfg_dirty        = 1u;
             }
+            g_bt_bg.slow_off = 1u;   /* a peer that authenticated and left without +XREC:SYNC is not out of range */
             bt_bg_stop("idle after legacy sync");
             if (dirty) {
                 *dirty = 1;

@@ -843,10 +843,62 @@ def t4_13(w: Path) -> Tuple[bool, str]:
     }, str(owners)
 
 
+def _phone_absent_run(w: Path, tag: str, first_events: List[str], end_s: int) -> Dict[str, Any]:
+    """A recording is saved (REC 3..7 s) and the bonded phone never answers: the radio duty of the recorder."""
+    img = w / f"{tag}.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    return ec.run_fw_sim(img, events=first_events + ["rec:1@3000", "rec:0@7000"], end_ms=end_s * 1000, bt=True)
+
+
+def t4_21(w: Path) -> Tuple[bool, str]:
+    """A saved recording and a phone out of range: the recorder keeps trying, slowly, never at the battery's cost."""
+    # The three quick sessions (75 s each: after the recording, +2 min, +5 min) end at 652 s. Before the slow retry
+    # existed nothing followed them until the next recording or a screen wake.
+    quick_end_s = 652
+
+    # 1. On a charger (power only, no USB host): one session every 5 minutes, for as long as it takes.
+    chg = _phone_absent_run(w, "t4_21_chg", ["vbus:2@100"], 1500)
+    chg_starts = [t // 1000 for t in chg["bt_starts"]]
+    ok_chg = (
+        not chg["powered_off"] and len(chg_starts) == 5
+        and quick_end_s + 300 <= chg_starts[3] <= quick_end_s + 302
+        and chg_starts[4] - chg_starts[3] == 375
+        and all(e - s <= 76_000 for s, e in zip(chg["bt_starts"][1:], chg["bt_stops"][1:]))
+    )
+
+    # 2. On battery with auto power-off "Never": one session every 20 minutes (75 s of radio in 21 min).
+    nev = _phone_absent_run(w, "t4_21_never", ["bt:auto_off:0@1"], 3300)
+    nev_starts = [t // 1000 for t in nev["bt_starts"]]
+    ok_nev = (
+        not nev["powered_off"] and len(nev_starts) == 5
+        and quick_end_s + 1200 <= nev_starts[3] <= quick_end_s + 1202
+        and nev_starts[4] - nev_starts[3] == 1275
+    )
+
+    # 3. On battery with auto power-off (the longest choice, 15 min): the recorder powers off 15 min after the last
+    #    quick session, before the first slow retry. The retry never keeps a recorder on that would be off.
+    off = _phone_absent_run(w, "t4_21_off15", ["bt:auto_off:3@1"], 3300)
+    ok_off = (
+        off["powered_off"] == 1 and len(off["bt_starts"]) == 3
+        and (quick_end_s + 900) * 1000 <= off["elapsed_ms"] < (quick_end_s + 905) * 1000
+    )
+
+    # 4. The default (5 min): unchanged, off before the third quick session.
+    dfl = _phone_absent_run(w, "t4_21_off5", [], 3300)
+    ok_dfl = dfl["powered_off"] == 1 and len(dfl["bt_starts"]) == 2 and dfl["elapsed_ms"] < 600_000
+
+    return (ok_chg and ok_nev and ok_off and ok_dfl), (
+        f"charger={chg_starts} never={nev_starts} off15={[t // 1000 for t in off['bt_starts']]}@{off['elapsed_ms']}"
+        f" off5={[t // 1000 for t in dfl['bt_starts']]}@{dfl['elapsed_ms']}"
+    )
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
     ("T4-13", "Workflow", t4_13),
+    ("T4-21", "PhoneLink", t4_21),
 ]

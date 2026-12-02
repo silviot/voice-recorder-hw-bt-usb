@@ -4613,6 +4613,15 @@ static void test_completed_sync_idle(void)
     assert(openfw_bt_hp_yield_due(1, 5000u, 5000u + OPENFW_BT_HP_YIELD_QUIET_MS));
     assert(!openfw_bt_hp_yield_due(1, 0xFFFFFF00u, 0x00000010u));               /* wrap: 272 ms, not 4e9 */
     assert(openfw_bt_hp_yield_due(1, 0xFFFFFF00u, 0xFFFFFF00u + OPENFW_BT_HP_YIELD_QUIET_MS));
+
+    /* Slow retry: armed only when the sync is idle with nothing armed and a saved recording still waits */
+    assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 1u, 0u, 0u) == 1);
+    assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 0u, 0u, 0u) == 0);   /* the phone acknowledged everything */
+    assert(openfw_bt_bg_slow_retry_due(1u, 0, 0, 1u, 0u, 0u) == 0);   /* a start is already requested */
+    assert(openfw_bt_bg_slow_retry_due(0u, 1, 0, 1u, 0u, 0u) == 0);   /* a retry is already armed */
+    assert(openfw_bt_bg_slow_retry_due(0u, 0, 1, 1u, 0u, 0u) == 0);   /* recording: its own range probes */
+    assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 1u, 1u, 0u) == 0);   /* no paired phone / the peer left by itself */
+    assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 1u, 0u, 1u) == 0);   /* power-off waits for the sync to end */
 }
 
 static void test_auto_poweroff_policy(void)
