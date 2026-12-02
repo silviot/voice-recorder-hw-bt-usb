@@ -267,6 +267,7 @@ static uint32_t g_hp_quiet_since_ms;   /* headset connected, nothing streaming, 
  * on, never while audio plays. */
 #define BT_LOG_MIDSESSION_BYTES 3072u
 static openfw_bt_log_pos_t g_btlog_pos;   /* the ring position already in bt.log */
+static openfw_bt_log_keep_t g_btlog_keep OPENFW_NOINIT;   /* g_btlog_pos, kept across a soft reboot */
 static uint8_t  g_btlog_dirty;       /* a Bluetooth session ran since the last append */
 
 static void bt_log_flush(void)
@@ -286,6 +287,7 @@ static void bt_log_flush(void)
         g_btlog_pos.gen  = g_openfw_log.reset_gen;
         openfw_log_puts("BT log not saved (SD)\n");
     }
+    openfw_bt_log_keep_set(&g_btlog_keep, &g_btlog_pos);
     wdt_feed();
 }
 
@@ -6909,8 +6911,12 @@ int openfw_main(void)
     int has_prev_fault = ((prev_f0 & OPENFW_FAULT_MAGIC_MASK) == OPENFW_FAULT_MAGIC_BASE) ? 1 : 0;
     uint8_t pre_crash_wrapped = (uint8_t)openfw_log_has_wrapped();
 #if OPENFW_BT_HP
-    g_btlog_pos.widx = openfw_log_is_valid() ? g_openfw_log.write_idx : 0u;   /* bt.log: this boot's lines only */
-    g_btlog_pos.gen  = openfw_log_is_valid() ? g_openfw_log.reset_gen : 0u;
+    /* bt.log: after a soft reboot the lines of the session that ended in it (XREC REBOOT, OTA, a BT hard path: no
+     * card write there) are appended first; else this boot's lines only */
+    if (openfw_bt_log_pos_resume(&g_btlog_keep, &g_openfw_log, openfw_log_is_valid(), &g_btlog_pos)) {
+        g_btlog_dirty = 1u;
+    }
+    openfw_bt_log_keep_set(&g_btlog_keep, &g_btlog_pos);
 #endif
     if (has_prev_fault) {
         g_prev_fault_code = prev_f0;

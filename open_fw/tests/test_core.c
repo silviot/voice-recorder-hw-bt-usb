@@ -7098,6 +7098,35 @@ static void test_bt_log_persistence(void)
     assert(exfat_find_path(&vol, "/cassini/bt.tmp", &ent) != 0);
     assert(exfat_find_path(&vol, "/cassini/crash.log", &ent) != 0);          /* the crash log is a file of its own */
 
+    /* 8. A session that ends in a soft reboot (XREC REBOOT, OTA, a BT hard path): no append before it. The kept
+     *    position survives in .noinit with the ring; the next boot appends the session from there. Before, the boot
+     *    started at its own write_idx and the session never reached bt.log. */
+    openfw_bt_log_keep_t keep;
+    memset(&keep, 0, sizeof(keep));
+    openfw_bt_log_pos_t bootpos;
+    assert(openfw_bt_log_pos_resume(&keep, ring, 1, &bootpos) == 0 && bootpos.widx == ring->write_idx);   /* cold */
+    openfw_bt_log_keep_set(&keep, &pos);                       /* the last append of the session that rebooted */
+    btlog_ring_push(ring, "BT XREC REBOOT requested by the phone\n");
+    btlog_ring_push(ring, "boot banner of the next boot\n");
+    assert(openfw_bt_log_pos_resume(&keep, ring, 0, &bootpos) == 0);                      /* ring lost: nothing */
+    assert(openfw_bt_log_pos_resume(&keep, ring, 1, &bootpos) == 1 && bootpos.widx == pos.widx &&
+           bootpos.gen == pos.gen);
+    assert(openfw_bt_log_append(&vol, ring, &bootpos, &dt, 700000u) == 0 && bootpos.widx == ring->write_idx);
+    assert(exfat_find_path(&vol, "/cassini/bt.log", &ent) == 0);
+    assert(exfat_read_file(&vol, &ent, 0u, rb, (uint32_t)ent.size, &got) == 0 && got == (uint32_t)ent.size);
+    rb[got] = '\0';
+    assert(strstr(rb, " UP_MS=700000 BYTES=67 LOST=0 ---\nBT XREC REBOOT requested by the phone\n") != NULL);
+    openfw_bt_log_keep_set(&keep, &bootpos);
+    assert(openfw_bt_log_pos_resume(&keep, ring, 1, &bootpos) == 0);                      /* nothing unsaved */
+    keep.pos.widx++;                                                                       /* a torn record */
+    assert(openfw_bt_log_pos_resume(&keep, ring, 1, &bootpos) == 0 && bootpos.widx == ring->write_idx);
+    openfw_bt_log_pos_t ahead = { ring->write_idx + 10u, ring->reset_gen };               /* not this ring's */
+    openfw_bt_log_keep_set(&keep, &ahead);
+    assert(openfw_bt_log_pos_resume(&keep, ring, 1, &bootpos) == 0);
+    openfw_bt_log_pos_t oldgen = { 0u, ring->reset_gen - 1u };                            /* reset since */
+    openfw_bt_log_keep_set(&keep, &oldgen);
+    assert(openfw_bt_log_pos_resume(&keep, ring, 1, &bootpos) == 0);
+
     free(rb);
     free(ring);
     free(disk);

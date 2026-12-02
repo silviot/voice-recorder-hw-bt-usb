@@ -622,6 +622,19 @@ typedef struct {
 } openfw_bt_log_pos_t;
 int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, openfw_bt_log_pos_t *pos,
                          const rtc_datetime_t *dt, uint32_t uptime_ms);
+/* The bt.log position kept across a soft reboot (main.c, .noinit next to the ring). A session that ends in a reboot
+ * (XREC REBOOT, OTA, DFU, a BT hard path) cannot write the card there (BT task, or a fault path); its lines stay in
+ * the ring, and the next boot appends them from the kept position instead of starting at its own first line. */
+typedef struct {
+    uint32_t            magic;
+    openfw_bt_log_pos_t pos;
+    uint32_t            check;
+} openfw_bt_log_keep_t;
+void openfw_bt_log_keep_set(openfw_bt_log_keep_t *keep, const openfw_bt_log_pos_t *pos);
+/* Boot: *out = where bt.log continues. 1 = resumed from the kept position (the ring holds lines not yet in bt.log),
+ * 0 = this boot's lines only (no valid kept position, or it does not fit the ring). */
+int openfw_bt_log_pos_resume(const openfw_bt_log_keep_t *keep, const openfw_log_t *ring, int ring_valid,
+                             openfw_bt_log_pos_t *out);
 int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
                             const openfw_log_t *log_ring);
 

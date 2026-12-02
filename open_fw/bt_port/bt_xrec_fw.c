@@ -1423,6 +1423,9 @@ void bt_xrec_plat_session_end(void)
     s_sd = 0;
 }
 
+/* bt.log: no card write here (BT task; the app task owns the card, and a recording may just have closed). The
+ * session's lines stay in the .noinit ring, and the next boot appends them from the position main.c keeps across a
+ * soft reboot (g_btlog_keep, persist.c openfw_bt_log_pos_resume). */
 void bt_xrec_plat_reboot(uint8_t mode)
 {
     recorder_poll();

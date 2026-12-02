@@ -822,6 +822,45 @@ fail_writer:
     return -1;
 }
 
+#define BT_LOG_KEEP_MAGIC 0x4B474C42u   /* 'BLGK' */
+#define BT_LOG_KEEP_SALT  0x5EC7B10Bu
+
+void openfw_bt_log_keep_set(openfw_bt_log_keep_t *keep, const openfw_bt_log_pos_t *pos)
+{
+    if (!keep || !pos) {
+        return;
+    }
+    keep->magic = 0u;                    /* a reset in the middle leaves an invalid record, not a mixed one */
+    keep->pos   = *pos;
+    keep->check = BT_LOG_KEEP_SALT ^ pos->widx ^ (pos->gen * 0x9E3779B1u);
+    keep->magic = BT_LOG_KEEP_MAGIC;
+}
+
+int openfw_bt_log_pos_resume(const openfw_bt_log_keep_t *keep, const openfw_log_t *ring, int ring_valid,
+                             openfw_bt_log_pos_t *out)
+{
+    if (!out) {
+        return 0;
+    }
+    out->widx = 0u;
+    out->gen  = 0u;
+    if (!ring || !ring_valid) {
+        return 0;
+    }
+    out->widx = ring->write_idx;
+    out->gen  = ring->reset_gen;
+    if (!keep || keep->magic != BT_LOG_KEEP_MAGIC ||
+        keep->check != (BT_LOG_KEEP_SALT ^ keep->pos.widx ^ (keep->pos.gen * 0x9E3779B1u))) {
+        return 0;                        /* cold boot (SRAM lost) or an image without the record */
+    }
+    uint32_t unsaved = ring->write_idx - keep->pos.widx;
+    if (keep->pos.gen != ring->reset_gen || unsaved == 0u || unsaved > 0x80000000u) {
+        return 0;                        /* nothing unsaved, or a position that does not belong to this ring */
+    }
+    *out = keep->pos;                    /* bt_log_append counts what the ring lost (LOST=) if it wrapped since */
+    return 1;
+}
+
 int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
                             const openfw_log_t *log_ring)
 {
