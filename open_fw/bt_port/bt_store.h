@@ -51,17 +51,25 @@ void bt_store_reset(void);
 
 /* Write hold (silicon 2026-11-25: a headphones bond was replaced by an empty store). A card image whose bonds this
  * session cannot take over must not be replaced by the store Bluedroid saves at every start (btc_config_init()), which
- * is then empty. The hold is set by a bt_store_load() that rejects a non-empty image, by bt_store_hold_nonempty()
- * (Bluedroid patch 0045: the config the store holds could not be parsed) and by the app (bond file present but not
- * readable); a load that succeeds and bt_store_reset() clear it. The app writes nothing while it is set; the card file
- * is retried at the next start. */
+ * is then empty. The app writes nothing while it is set; the card file is retried at the next start. A load that
+ * succeeds and bt_store_reset() clear it. Two kinds, because only one may ever be replaced:
+ *   BT_STORE_HOLD_REJECTED  the file was read completely and no start can take it over: bt_store_load() rejected a
+ *                           non-empty image (digest, version, layout), or the app found it larger than
+ *                           BT_STORE_IMAGE_MAX
+ *   BT_STORE_HOLD_TRANSIENT this start could not read or use a file that may be good: an SD read error or short read,
+ *                           no memory for the image buffer (app), or Bluedroid could not parse the config the store
+ *                           holds (bt_store_hold_nonempty(), patch 0045: config_new() out of memory)
+ * bt_store_held() returns the kind (0: none). bt_store_hold(0) clears it. */
+#define BT_STORE_HOLD_REJECTED  1
+#define BT_STORE_HOLD_TRANSIENT 2
 int  bt_store_held(void);
-void bt_store_hold(int on);
+void bt_store_hold(int kind);
 void bt_store_hold_nonempty(void);
-/* The user paired a device on purpose while the card's image was held: the store now holds that bond, which is worth
- * more than a file no start could load (it was rejected at every start, so no pairing was ever saved again). Lifts the
- * hold and asks for the flush the hold refused. Returns 1 when a hold was lifted. Never called for the empty store of
- * a start (the case the hold exists for). */
+/* The user paired a device on purpose while the card's image was held. A REJECTED file is worth less than that bond
+ * (every start rejects it, so no pairing was ever saved again): the hold is lifted and the flush it refused is asked
+ * for; returns 1. A TRANSIENT hold stays (returns 0): the file may hold several good bonds that the next clean start
+ * loads again, and this pairing lasts this session only. Never called for the empty store of a start (the case the
+ * hold exists for). */
 int  bt_store_hold_release(void);
 
 #endif /* BT_STORE_H */

@@ -45,6 +45,8 @@
  *   S12 (silicon 2026-11-25 bond loss) a bond file whose bonds a session cannot take over (bt_store_load rejects it,
  *       or Bluedroid's config parse fails: patch 0045) is never replaced by the empty config btc_config_init() saves
  *       at every start; the next clean start loads the bond again
+ *   S12e/f (review) a good two-bond file this start could not read (SD error) or use (0045 parse out of memory) is
+ *       not replaced by a deliberate pairing (the hold of a transient failure stays); the next start loads both bonds
  *   G   (test_bt_host, rows refused) scan and connect fail at once with BT_HP_MSG_UNSUPPORTED, no reconnect
  * Not covered here (listed in docs/BT_A2DP_HP_SESSION.md): 44.1 kHz-only peers (SEID 1 fallback), page-scan / LM
  * state variants, AVRCP FF/REW scrub, the player integration (test_player BT=1 variant), soak runs.
@@ -2123,6 +2125,10 @@ int bth_headphones_scenario(const char *img_path)
     {
         static uint8_t good[BT_STORE_IMAGE_MAX], bad[BT_STORE_IMAGE_MAX], now_img[BT_STORE_IMAGE_MAX];
         int gn = bthx_read_root_file("bt_hp_bonds.bin", good, sizeof(good));
+        uint8_t k_good[16];                                  /* HP-Disp's key in `good` (S11) */
+        bth_rom_lock();
+        memcpy(k_good, fake_peer.key, 16u);
+        bth_rom_unlock();
         uint32_t cfg_len = gn > 0 ? bts1_value_len(good, (uint32_t)gn, "bt_cfg_key0") : 0u;
         SCHECK(gn > 0 && cfg_len > 0u && UI().state == BT_HP_ST_OFF, "S12: no bond file with a config (%d B, cfg %u)",
                gn, cfg_len);
@@ -2197,6 +2203,56 @@ int bth_headphones_scenario(const char *img_path)
                        "S12d: no reconnect with the saved bond after a restart (open %d msg %u pairings %u -> %u)", open,
                        UI().msg, pr1, fake_peer.pairings);
                 stop_session("S12d restart stop");
+            }
+            /* S12e / S12f (review): a GOOD file with two bonds that this start could not read (SD read error) or use
+             * (patch 0045: Bluedroid's config parse out of memory). The user pairs on purpose, as PAIR_AGAIN asks: that
+             * pairing lasts the session, the file is not replaced, and the next clean start has both bonds again
+             * (before, the pairing lifted the hold and the file became the one new bond: S3's headset lost). */
+            for (int v = 0; v < 2; v++) {
+                const char *tag = v == 0 ? "S12e" : "S12f";
+                SCHECK(put_bond_file(good, (uint32_t)gn), "%s: could not plant the two-bond image", tag);
+                peer_link_reset();
+                if (v == 0) {
+                    bthx_store_as_after_boot();              /* the first start of a boot: the store is empty */
+                    bthx_fail_bond_reads(1);
+                } else {
+                    bth_heap_fail_size((size_t)cfg_len + 1u);
+                }
+                bool up = start_ready(v == 0 ? "S12e start (read error)" : "S12f start (config parse failure)");
+                bthx_fail_bond_reads(0);
+                bth_heap_fail_size(0u);
+                if (up) {
+                    SCHECK(bthx_call_fn(fn_bond_num, 0u, 2000u) == 0, "%s: bonds loaded although the start failed",
+                           tag);
+                    (void)WAIT(UI().msg == BT_HP_MSG_PAIR_AGAIN, 5000);
+                    uint32_t pr0 = fake_peer.pairings;
+                    SCHECK(bthx_call_fn(fn_pair_hp2, 1u, 2000u) == 0, "%s: pick the headset (pair)", tag);
+                    bth_step(v == 0 ? "S12e pairing" : "S12f pairing", 90000u);
+                    bool open = wait_link(BT_HP_LINK_OPEN, 20000);
+                    bth_step_done();
+                    SCHECK(open && fake_peer.pairings == pr0 + 1u, "%s: pairing (open %d pairings %u -> %u)", tag, open,
+                           pr0, fake_peer.pairings);
+                    (void)WAIT(0, 500);                      /* flush requests */
+                    stop_session(v == 0 ? "S12e stop" : "S12f stop");
+                }
+                int nn = bthx_read_root_file("bt_hp_bonds.bin", now_img, sizeof(now_img));
+                SCHECK(nn == gn && memcmp(now_img, good, (size_t)gn) == 0,
+                       "%s: the two-bond file was replaced by a pairing after a transient load failure (%d B -> %d B)",
+                       tag, gn, nn);
+                bth_rom_lock();
+                fake_peer_set_key(k_good);                   /* the headset as it was paired in the file */
+                bth_rom_unlock();
+                peer_link_reset();
+                if (start_ready(v == 0 ? "S12e restart" : "S12f restart")) {
+                    int nb = bthx_call_fn(fn_bond_num, 0u, 2000u);
+                    SCHECK(nb == s12_bonds, "%s: the file's bonds not loaded at the next start (%d of %d)", tag, nb,
+                           s12_bonds);
+                    bth_step(v == 0 ? "S12e reconnect" : "S12f reconnect", 90000u);
+                    bool open = wait_link(BT_HP_LINK_OPEN, 20000);
+                    bth_step_done();
+                    SCHECK(open, "%s: no reconnect with the file's key after a clean start (msg %u)", tag, UI().msg);
+                    stop_session(v == 0 ? "S12e restart stop" : "S12f restart stop");
+                }
             }
         }
     }

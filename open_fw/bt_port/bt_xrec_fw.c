@@ -514,13 +514,13 @@ static void bonds_load(void)
     if (ent.size > BT_STORE_IMAGE_MAX) {
         bt_xrec_plat_log_u32("BT bond file too large (kept, not written this session), size", ent.size);
         bt_store_reset();
-        bt_store_hold(1);
+        bt_store_hold(BT_STORE_HOLD_REJECTED);
         return;
     }
     uint8_t *img = (uint8_t *)pvPortMalloc((size_t)ent.size);
     if (img == NULL) {
         bt_xrec_plat_log("BT bonds not loaded: no memory (bond file kept, not written this session)");
-        bt_store_hold(1);
+        bt_store_hold(BT_STORE_HOLD_TRANSIENT);
         return;
     }
     uint32_t nread = 0u;
@@ -532,7 +532,7 @@ static void bonds_load(void)
         }
     } else {
         bt_xrec_plat_log("BT bond file unreadable (kept, not written this session)");
-        bt_store_hold(1);
+        bt_store_hold(BT_STORE_HOLD_TRANSIENT);   /* read error or short read: the next start reads it again */
     }
     wipe_mem(img, (size_t)ent.size);
     vPortFree(img);

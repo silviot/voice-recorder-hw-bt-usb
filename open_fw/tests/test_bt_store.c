@@ -226,7 +226,9 @@ static void test_hold(void)
     memcpy(img, good, n);
     img[n - 1u] ^= 0x01u;                                    /* torn / corrupted digest */
     CHECK(bt_store_load(img, n) == ESP_ERR_INVALID_CRC, "corrupt image accepted");
-    CHECK(bt_store_held(), "rejected non-empty image not held (the empty store would replace the card's bonds)");
+    CHECK(bt_store_held() == BT_STORE_HOLD_REJECTED,
+          "rejected non-empty image not held as REJECTED (the empty store would replace the card's bonds): %d",
+          bt_store_held());
     CHECK(bt_store_load(good, n) == ESP_OK && !bt_store_held(), "a good load did not clear the hold");
     memcpy(img, good, n); img[0] = 'B'; img[3] = '2'; reseal(img, n);   /* another store version */
     CHECK(bt_store_load(img, n) == ESP_ERR_INVALID_VERSION && bt_store_held(), "other version not held");
@@ -240,11 +242,14 @@ static void test_hold(void)
     CHECK(!bt_store_held(), "empty store held by hold_nonempty");
     CHECK(bt_store_load(good, n) == ESP_OK, "reload");
     bt_store_hold_nonempty();
-    CHECK(bt_store_held(), "non-empty store not held by hold_nonempty");
+    CHECK(bt_store_held() == BT_STORE_HOLD_TRANSIENT, "non-empty store not held (transient) by hold_nonempty: %d",
+          bt_store_held());
     bt_store_hold(0);
     CHECK(!bt_store_held(), "hold(0)");
-    bt_store_hold(1);
-    CHECK(bt_store_held(), "hold(1)");
+    bt_store_hold(BT_STORE_HOLD_REJECTED);
+    CHECK(bt_store_held() == BT_STORE_HOLD_REJECTED, "hold(REJECTED)");
+    bt_store_hold(BT_STORE_HOLD_TRANSIENT);
+    CHECK(bt_store_held() == BT_STORE_HOLD_TRANSIENT, "hold(TRANSIENT)");
     nvs_close(h);
     bt_store_init(NULL);
     CHECK(!bt_store_held(), "init did not clear the hold");
@@ -263,6 +268,22 @@ static void test_hold(void)
     CHECK(bt_store_hold_release() == 1 && !bt_store_held() && g_flushes == 1,
           "release did not lift the hold and ask for the flush");
     CHECK(bt_store_hold_release() == 0 && g_flushes == 1, "second release asked again");
+
+    /* review: a transient load failure (SD read error, short read, no memory for the image, patch 0045's config parse
+     * out of memory) of a file that may hold several good bonds is never lifted by a pairing: the pairing lasts the
+     * session, the next clean start loads the file again. Before, the release replaced that file with the one bond. */
+    CHECK(bt_store_load(good, n) == ESP_OK && !bt_store_held(), "reload");
+    bt_store_hold_nonempty();                                /* patch 0045: config_new() failed for lack of memory */
+    CHECK(nvs_set_blob(h, "bt_cfg_key0", cfg, sizeof(cfg) - 2u) == ESP_OK && bt_store_dirty(), "new bond set (0045)");
+    g_flushes = 0;
+    CHECK(bt_store_hold_release() == 0 && bt_store_held() == BT_STORE_HOLD_TRANSIENT && g_flushes == 0,
+          "a pairing lifted the hold of a config parse failure (held %d, flushes %d)", bt_store_held(), g_flushes);
+    bt_store_reset();
+    bt_store_hold(BT_STORE_HOLD_TRANSIENT);                  /* the app: read error / short read / no image buffer */
+    CHECK(nvs_set_blob(h, "bt_cfg_key0", cfg, sizeof(cfg) - 1u) == ESP_OK && bt_store_dirty(), "new bond set (read)");
+    CHECK(bt_store_hold_release() == 0 && bt_store_held() == BT_STORE_HOLD_TRANSIENT && g_flushes == 0,
+          "a pairing lifted the hold of an unread file (held %d, flushes %d)", bt_store_held(), g_flushes);
+    CHECK(bt_store_load(good, n) == ESP_OK && !bt_store_held(), "the next clean load did not clear the hold");
     nvs_close(h);
     bt_store_init(NULL);
 }

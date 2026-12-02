@@ -1595,9 +1595,10 @@ static void on_auth(const ev_t *e)
         if (accepted) {
             set_msg(BT_HP_MSG_PAIRED);
             window_close("paired");
-            /* The card's bond file could not be loaded at this start (rejected, unreadable: held, never written). A
-             * file that every start rejects made each pairing last one session only, for ever. This pairing was made
-             * on purpose (picked headset, open window): it replaces that file. */
+            /* The card's bond file was read at this start and rejected (held, never written). A file that every
+             * start rejects made each pairing last one session only, for ever. This pairing was made on purpose
+             * (picked headset, open window): it replaces that file. A file this start could not read or use (SD
+             * error, no memory) stays held: it may hold other good bonds (bt_store_hold_release). */
             if (bt_store_hold_release()) {
                 log1("bond file on the card was not loaded: replaced by this pairing");
             }

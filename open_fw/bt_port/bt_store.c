@@ -29,7 +29,7 @@ static struct {
     uint32_t gen;                /* bumped on every change; serialize remembers the one it wrote */
     uint32_t ser_gen;
     int initialised;
-    int hold;                    /* bt_store_held(): the card's image must not be replaced this session */
+    int hold;                    /* bt_store_held(): the card's image must not be replaced this session (BT_STORE_HOLD_*) */
 } g;
 
 static void lock(void)   { if (g.have_p && g.p.lock) g.p.lock(g.p.ctx); }
@@ -435,7 +435,7 @@ esp_err_t bt_store_load(const uint8_t *img, size_t len)
     return ESP_OK;
 fail:
     reset_entries();
-    g.hold = len != 0u;          /* bonds the store could not take over: never replaced by the empty store */
+    g.hold = len != 0u ? BT_STORE_HOLD_REJECTED : 0;   /* read completely, not usable: never replaced by the empty store */
     unlock();
     return r;
 }
@@ -465,24 +465,26 @@ int bt_store_held(void)
     return h;
 }
 
-void bt_store_hold(int on)
+void bt_store_hold(int kind)
 {
     lock();
-    g.hold = on != 0;
+    g.hold = kind == BT_STORE_HOLD_REJECTED ? kind : (kind != 0 ? BT_STORE_HOLD_TRANSIENT : 0);
     unlock();
 }
 
 int bt_store_hold_release(void)
 {
     lock();
-    int was = g.hold;
-    g.hold = 0;
-    int flush = was && g.dirty;
+    int lift = g.hold == BT_STORE_HOLD_REJECTED;   /* a TRANSIENT hold stays: the file may be good (bt_store.h) */
+    if (lift) {
+        g.hold = 0;
+    }
+    int flush = lift && g.dirty;
     unlock();
     if (flush && g.have_p && g.p.request_flush != NULL) {
         g.p.request_flush(g.p.ctx);       /* as nvs_commit(): the commit of the new bond was refused under the hold */
     }
-    return was;
+    return lift;
 }
 
 void bt_store_hold_nonempty(void)
@@ -490,7 +492,7 @@ void bt_store_hold_nonempty(void)
     lock();
     for (unsigned i = 0; i < BT_STORE_ENTRIES_MAX; i++) {
         if (g.e[i].used) {
-            g.hold = 1;
+            g.hold = BT_STORE_HOLD_TRANSIENT;   /* the file loaded: only Bluedroid's parse of it failed this start */
             break;
         }
     }

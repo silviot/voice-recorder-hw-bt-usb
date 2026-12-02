@@ -339,13 +339,13 @@ static void bonds_load(void)
     if (ent.size > BT_STORE_IMAGE_MAX) {
         bt_xrec_plat_log_u32("BT bond file too large (kept, not written this session), size", ent.size);
         bt_store_reset();
-        bt_store_hold(1);
+        bt_store_hold(BT_STORE_HOLD_REJECTED);
         return;
     }
     uint8_t *img = (uint8_t *)pvPortMalloc(BT_STORE_IMAGE_MAX);
     if (img == NULL) {
         bt_xrec_plat_log("BT bonds not loaded: no memory (bond file kept, not written this session)");
-        bt_store_hold(1);
+        bt_store_hold(BT_STORE_HOLD_TRANSIENT);
         return;
     }
     int n = s_fail_bond_reads ? -1 : read_root_file(s_vol, BOND_FILE(s_mode), img, BT_STORE_IMAGE_MAX);
@@ -357,7 +357,7 @@ static void bonds_load(void)
         }
     } else {
         bt_xrec_plat_log("BT bond file unreadable (kept, not written this session)");
-        bt_store_hold(1);
+        bt_store_hold(BT_STORE_HOLD_TRANSIENT);
     }
     wipe_mem(img, BT_STORE_IMAGE_MAX);
     vPortFree(img);
@@ -879,6 +879,7 @@ uint32_t bthx_deadline_fired(void) { return s_dl_fired_total; }
 uint32_t bthx_bond_writes(void) { return s_bond_writes; }
 void bthx_fail_bond_writes(int on) { s_fail_bond_writes = on ? 1u : 0u; }
 void bthx_fail_bond_reads(int on) { s_fail_bond_reads = on ? 1u : 0u; }
+void bthx_store_as_after_boot(void) { s_store_mode = 0xFFu; }   /* BT off: the next start resets the store */
 uint32_t bthx_bond_write_fails(void) { return s_bond_write_fails; }
 uint32_t bthx_key_writes(void) { return s_key_writes; }
 uint32_t bthx_reboot_mode(void) { return s_reboot_mode; }
