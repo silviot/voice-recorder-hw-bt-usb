@@ -97,7 +97,7 @@ def t4_01(w: Path) -> Tuple[bool, str]:
         len(sim_last["snaps"]) == 1
         and sim_last["snaps"][0]["scr"] == 4
         and set_res.get("rc") == 0
-        and set_res.get("spk_vol") == 19
+        and set_res.get("spk_vol") == 22
     )
     ok = (
         res.returncode == 0 and rc_f == 0 and sh["vis_n"] == 4

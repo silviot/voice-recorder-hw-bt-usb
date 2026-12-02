@@ -187,21 +187,17 @@ static inline unsigned ui_vol_pct(unsigned level)
     if (level > 31u) level = 31u;
     return ((level * UI_VOL_STEPS + 15u) / 31u) * (100u / UI_VOL_STEPS);
 }
-/* One VOL+ (dir > 0) or VOL- press: the next step that way, clamped at 0 and 31. From a level off the grid
- * (an old settings.bin, a headset's own volume) that is the nearest step in the direction of the key. */
+/* One VOL+ (dir > 0) or VOL- press: the next step that way from the percent shown now, clamped at 0 and 31.
+ * So a press always changes the percent shown unless it is already 0 % or 100 %. A level off the grid (an old
+ * settings.bin, the default 18, a headset's own volume) reads as its nearest step: 18 shows 60 %, so VOL+
+ * goes to 22 (70 %) and VOL- to 16 (50 %); it does not stop on 19, which shows 60 % too. */
 static inline uint8_t ui_vol_step(unsigned level, int dir)
 {
-    if (level > 31u) level = 31u;
+    unsigned shown = ui_vol_pct(level) / (100u / UI_VOL_STEPS);
     if (dir > 0) {
-        for (unsigned s = 0u; s <= UI_VOL_STEPS; s++) {
-            if (ui_vol_step_level(s) > level) return ui_vol_step_level(s);
-        }
-        return 31u;
+        return ui_vol_step_level(shown + 1u);   /* ui_vol_step_level() clamps at UI_VOL_STEPS (31) */
     }
-    for (unsigned s = UI_VOL_STEPS + 1u; s-- > 0u;) {
-        if (ui_vol_step_level(s) < level) return ui_vol_step_level(s);
-    }
-    return 0u;
+    return ui_vol_step_level(shown > 0u ? shown - 1u : 0u);
 }
 
 typedef enum {
@@ -356,8 +352,8 @@ typedef struct {
     uint8_t        play_bt_vol;      /* 0..31 BT headphone volume */
     uint8_t        play_vu_l;
     uint8_t        play_vu_r;
-    uint8_t        play_text_hold;   /* 1: the time readout keeps what it showed (dial at UI_SPEED_CALM and faster:
-                                      * the player clears it every UI_CALM_TEXT_MS; play_pos_sec itself stays live) */
+    uint8_t        play_text_hold;   /* 1: the time readout keeps what it showed (dial at UI_SPEED_CALM and faster;
+                                      * play_pos_sec itself stays live for auto-resume) unless play_text_seq moved */
     int            play_has_transcript;
     uint8_t        play_has_prev;    /* set by caller: a previous file exists */
     uint8_t        play_has_next;    /* set by caller: a next file exists */
@@ -366,6 +362,10 @@ typedef struct {
     uint8_t        player_hide_cwx;  /* 1 to hide .cwx text view and show standard player */
     uint8_t        player_track_first;/* 1 for release-edge PREV/NEXT track skip + hold scrub */
     int8_t         play_jump;        /* -1 / +1 for 1 s after a UI_JUMP_SEC jump back / forward, else 0 */
+    uint8_t        play_text_seq;    /* +1 on each UI_CALM_TEXT_MS turn of the time readout. CPU1 sees only the newest
+                                      * snapshot, so the turn's own frame (hold 0) may never reach it: a held frame
+                                      * with a new seq is a turn too. One byte: it fills a padding hole, and
+                                      * cpu1_ui_slot_t has no room for a 4-byte copy of the shown seconds */
     uint16_t       play_item_idx;    /* 1-based chapter/track index */
     uint16_t       play_item_total;  /* folder chapter/track count (or total shuffle tracks) */
     char           play_ctx_tag[16]; /* e.g. "3/10" or "🔀" */

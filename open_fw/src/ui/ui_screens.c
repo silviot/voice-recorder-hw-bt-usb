@@ -1828,13 +1828,17 @@ static void format_speed(char *dst, size_t cap, int speed)
 }
 
 /* Seconds shown by the time readout. While the model holds the text (play_text_hold: the dial at UI_SPEED_CALM and
- * faster) it keeps the value of the last render that did not; the progress bars always follow the live position. */
+ * faster) it keeps the value of the last turn; the progress bars always follow the live position. A turn is a frame
+ * with hold 0 or with a play_text_seq this code has not seen: the hand-off to CPU1 keeps only the newest snapshot,
+ * so the turn's own frame can be overwritten by a held one before CPU1 reads it. */
 static uint32_t s_play_text_sec;
+static uint8_t  s_play_text_seq;
 
 static uint32_t player_text_pos(const ui_model_t *m, uint32_t pos, uint32_t dur, bool entering)
 {
-    if (entering || !m->play_text_hold) {
+    if (entering || !m->play_text_hold || m->play_text_seq != s_play_text_seq) {
         s_play_text_sec = pos;
+        s_play_text_seq = m->play_text_seq;
     }
     return (s_play_text_sec <= dur) ? s_play_text_sec : dur;
 }

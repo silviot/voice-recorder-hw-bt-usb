@@ -50,7 +50,7 @@ enum { RLOG_MAX = 1024 };
 typedef struct {
     uint32_t ms, pos_ms, tr_sig;
     int8_t   speed, jump;
-    uint8_t  hold, vol_hi, state;
+    uint8_t  hold, vol_hi, state, seq;
 } rlog_t;
 static rlog_t rlog[RLOG_MAX];
 static unsigned rlog_n;
@@ -324,7 +324,7 @@ void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
         sig = (sig ^ (uint8_t)m->tr_active_slot) * 16777619u;
         sig = (sig ^ m->tr_spoken_len) * 16777619u;
         sig = (sig ^ m->tr_word_start) * 16777619u;
-        rlog[rlog_n++] = (rlog_t){ .ms = now_ms, .pos_ms = m->play_pos_ms, .tr_sig = sig,
+        rlog[rlog_n++] = (rlog_t){ .ms = now_ms, .pos_ms = m->play_pos_ms, .tr_sig = sig, .seq = m->play_text_seq,
                                    .speed = m->play_scrub_speed, .jump = m->play_jump,
                                    .hold = m->play_text_hold, .vol_hi = m->play_vol_hi, .state = m->play_state };
     }
@@ -1031,18 +1031,21 @@ static void test_volume_grid(void)
         assert(ui_vol_step(grid[s], 1) == grid[s < 10 ? s + 1 : 10]);     /* one press, one step; clamped at 100 % */
         assert(ui_vol_step(grid[s], -1) == grid[s > 0 ? s - 1 : 0]);     /* ... and at 0 % */
     }
-    /* Every level: a press moves the volume the way of the key (never the other way, never by more than one
-     * step), lands on the grid, and from an off-grid level that is the nearest step that way. */
+    /* Every level (speaker, wired and headset levels all use this): a press moves the volume the way of the
+     * key, lands on the grid, and changes the percent shown by exactly one step unless it already shows 0 %
+     * or 100 %. From an off-grid level that is the first grid level that way whose percent differs. */
     for (unsigned v = 0; v <= 31; v++) {
-        unsigned up = ui_vol_step(v, 1), down = ui_vol_step(v, -1);
+        unsigned up = ui_vol_step(v, 1), down = ui_vol_step(v, -1), pct = ui_vol_pct(v);
         assert(up >= v && down <= v && up <= 31u);
         assert(v == 31u ? up == 31u : up > v);
         assert(v == 0u ? down == 0u : down < v);
-        assert(up - v <= 4u && v - down <= 4u);
         assert(ui_vol_pct(up) % 10u == 0u && ui_vol_step_level(ui_vol_pct(up) / 10u) == up);
         assert(ui_vol_step_level(ui_vol_pct(down) / 10u) == down);
-        for (unsigned s = 0; s <= 10; s++) {
-            assert(!(grid[s] > v && grid[s] < up) && !(grid[s] < v && grid[s] > down));
+        assert(ui_vol_pct(up) == (pct < 100u ? pct + 10u : 100u));          /* the number always moves ... */
+        assert(ui_vol_pct(down) == (pct > 0u ? pct - 10u : 0u));            /* ... by one step */
+        for (unsigned s = 0; s <= 10; s++) {   /* no grid level that way shows a new percent before it */
+            assert(!(grid[s] > v && grid[s] < up && s * 10u != pct));
+            assert(!(grid[s] < v && grid[s] > down && s * 10u != pct));
         }
         /* the percent shown for a level is its nearest step */
         unsigned shown = ui_vol_step_level(ui_vol_pct(v) / 10u);
@@ -1050,10 +1053,20 @@ static void test_volume_grid(void)
             assert(abs((int)shown - (int)v) <= abs((int)grid[s] - (int)v));
         }
     }
-    /* the factory default 18 is off the grid: it reads 60 %, VOL+ makes it 19 (60 %), VOL- 16 (50 %) */
-    assert(ui_vol_pct(18) == 60u && ui_vol_step(18, 1) == 19u && ui_vol_step(18, -1) == 16u);
+    /* the factory default 18 is off the grid: it reads 60 %, VOL+ makes it 22 (70 %), VOL- 16 (50 %); 19, which
+     * also reads 60 %, is skipped. 20 (60 %) goes to 22 / 16, 14 (50 %) to 19 / 12, 30 (100 %) stays at 100 % */
+    assert(ui_vol_pct(18) == 60u && ui_vol_step(18, 1) == 22u && ui_vol_step(18, -1) == 16u);
+    assert(ui_vol_step(20, 1) == 22u && ui_vol_step(20, -1) == 16u);
+    assert(ui_vol_step(14, 1) == 19u && ui_vol_step(14, -1) == 12u);
+    assert(ui_vol_step(30, 1) == 31u && ui_vol_step(30, -1) == 28u && ui_vol_step(1, -1) == 0u);
+    assert(ui_vol_step(21, 1) == 25u);                                     /* a rounding headset's 21 (70 %) */
     assert(ui_vol_step(99, 1) == 31u && ui_vol_step(99, -1) == 28u && ui_vol_pct(99) == 100u);
-    puts("[OK] volume grid: 0,3,6,9,12,16,19,22,25,28,31 = 0..100 %, one step a press, off-grid levels snap the way of the key");
+    /* headset echo of a VOL key: same percent always; the percent next to it only as the first report soon after */
+    assert(player_bt_vol_echo(21u, 22u, 0) && player_bt_vol_echo(27u, 28u, 0));
+    assert(!player_bt_vol_echo(23u, 25u, 0) && player_bt_vol_echo(23u, 25u, 1));
+    assert(!player_bt_vol_echo(16u, 22u, 1) && !player_bt_vol_echo(21u, 0xFFu, 1));
+    puts("[OK] volume grid: 0,3,6,9,12,16,19,22,25,28,31 = 0..100 %, every press moves the percent one step, "
+         "off-grid levels (18 -> 22 / 16) go to the next percent the way of the key");
 }
 
 /* ---- speed dial on a long synthetic file, against an ideal model ---------- */
@@ -1595,7 +1608,7 @@ static void test_scripted_keys(void)
     m.cfg.spk_vol = 18;
     reset_run(brief_tap_during_render);
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(m.cfg.spk_vol == 19 && vol_calls == 1);
+    assert(m.cfg.spk_vol == 22 && vol_calls == 1);
     assert(now_ms < 400);
 
     /* The same volume tap now lands entirely inside file lookup. */
@@ -1603,7 +1616,7 @@ static void test_scripted_keys(void)
     m.cfg.spk_vol = 18;
     lookup_delay = 60;
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(m.cfg.spk_vol == 19 && vol_calls == 1);
+    assert(m.cfg.spk_vol == 22 && vol_calls == 1);
     lookup_delay = 0;
 
     /* A lost release must stop repeats, and a held Back must return promptly. */
@@ -1611,7 +1624,7 @@ static void test_scripted_keys(void)
     drop_volume_release = 1;
     m.cfg.spk_vol = 18;
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(m.cfg.spk_vol == 19 && vol_calls == 1);
+    assert(m.cfg.spk_vol == 22 && vol_calls == 1);
     assert(now_ms < 1200);
     drop_volume_release = 0;
 
@@ -1647,7 +1660,7 @@ static void test_scripted_keys(void)
     reset_run(live_keys_while_screen_off);
     screen_awake_script = screen_off_mid_playback;
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(m.cfg.spk_vol == 19 && vol_calls == 3);          /* 18 -> 19 (60 %) -> 22 (70 %) -> 19 (60 %) */
+    assert(m.cfg.spk_vol == 22 && vol_calls == 3);          /* 18 (60 %) -> 22 (70 %) -> 25 (80 %) -> 22 (70 %) */
     assert(m.play_state == 1u);                             /* paused by OK at 800 ms, still paused at BACK */
     assert(now_ms >= 1900);
 
@@ -2985,8 +2998,8 @@ static void test_volume_overlay(void)
     use_synth_file(30u);
     time_limit_ms = 8000u;
 
-    /* 1. Speaker, saved level 18 (off the grid, reads 60 %). VOL+ snaps to 19 (60 %), VOL+ 22 (70 %),
-     *    VOL- 19. The overlay is up from the first press until 1.5 s after the last one, and not before. */
+    /* 1. Speaker, saved level 18 (off the grid, reads 60 %). VOL+ goes to 22 (70 %), VOL+ 25 (80 %),
+     *    VOL- 22. The overlay is up from the first press until 1.5 s after the last one, and not before. */
     {
         static const press_t p[] = { { KEY_VOL_UP, 300u, 360u }, { KEY_VOL_UP, 600u, 660u },
                                      { KEY_VOL_DOWN, 900u, 960u }, { KEY_BACK, 3200u, 3300u } };
@@ -2995,7 +3008,7 @@ static void test_volume_overlay(void)
         m.cfg.hp_vol = 7u;
         run_presses(p, 4u);
         assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-        assert(m.cfg.spk_vol == 19u && m.cfg.hp_vol == 7u && vol_calls == 3u && last_vol_level == 19u);
+        assert(m.cfg.spk_vol == 22u && m.cfg.hp_vol == 7u && vol_calls == 3u && last_vol_level == 22u);
         unsigned on = 0, first_on = 0, last_on = 0;
         for (unsigned i = 0; i < rlog_n; i++) {
             const rlog_t *r = &rlog[i];
@@ -3053,7 +3066,7 @@ static void test_volume_overlay(void)
     key_script = NULL;
     stub_keys_reset();
     strict = 1;
-    puts("[OK] volume: 10 % steps on the saved 0..31 level (18 -> 19 / 16), clamped at 0 and 100 %, speaker and "
+    puts("[OK] volume: 10 % steps on the saved 0..31 level (18 -> 22 / 16), clamped at 0 and 100 %, speaker and "
          "wired levels kept apart, overlay from the first press to 1.5 s after the last");
 }
 
@@ -3121,6 +3134,7 @@ static void test_calm_text(void)
 
         unsigned calm_n = 0, fresh_n = 0, held_n = 0, sig_changes_fresh = 0;
         uint32_t calm_from = 0, calm_to = 0, last_fresh = 0, shown_sig = 0, max_gap = 0;
+        uint8_t shown_seq = 0;
         int key32 = 0, key64 = 0, keyvol = 0;
         for (unsigned i = 0; i < rlog_n; i++) {
             const rlog_t *r = &rlog[i];
@@ -3129,6 +3143,7 @@ static void test_calm_text(void)
                 assert(!r->hold);                       /* 1x .. 8x: the text follows every redraw, as before */
                 last_fresh = r->ms;
                 shown_sig = r->tr_sig;
+                shown_seq = r->seq;
                 continue;
             }
             if (!calm_n++) calm_from = r->ms;
@@ -3140,6 +3155,8 @@ static void test_calm_text(void)
                 held_n++;
                 assert(r->ms - last_fresh < UI_CALM_TEXT_MS);
                 assert(!tr || r->tr_sig == shown_sig);  /* the transcript lines did not move either */
+                /* every held frame carries the count of the last turn: CPU1 may never see the turn's frame */
+                assert(r->seq == shown_seq);
             } else {
                 /* a refresh: at least 500 ms after the one before, and no later than a redraw in the way */
                 if (fresh_n++) {
@@ -3147,8 +3164,10 @@ static void test_calm_text(void)
                     if (r->ms - last_fresh > max_gap) max_gap = r->ms - last_fresh;
                 }
                 if (r->tr_sig != shown_sig) sig_changes_fresh++;
+                assert(r->seq == (uint8_t)(shown_seq + 1u));   /* each turn counts once */
                 last_fresh = r->ms;
                 shown_sig = r->tr_sig;
+                shown_seq = r->seq;
             }
             /* a key redraws at once, whatever the text is doing: the new speed / the volume is on screen
              * within one redraw of the key (8 ms debounce, at most one 45 ms redraw in the way) */

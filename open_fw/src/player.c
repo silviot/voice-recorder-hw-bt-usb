@@ -1191,12 +1191,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     int bt_route = aout_is_bt();                    /* the session can stop under us (BT off, fault) */
     int lowbatt_stop = 0;                           /* this loop stopped headphones mode at low battery */
     int abs_on = 0;                                 /* absolute volume in effect when the gain was last set */
+    uint8_t bt_seen  = 0xFFu;                       /* the headset's bt_vol (bt_hp_vol31) the loop last acted on */
+    uint8_t sent_vol = 0xFFu;                       /* level the last VOL key sent to the headset; 0xFF: none */
+    uint32_t sent_ms = 0u;                          /* when it was sent, until the first report after it; else 0 */
     /* output Both with no headset stream: the speaker plays alone; say so (user report 2026-11-25) */
     int spk_only_toast = aout_get_mode() == AOUT_MODE_BOTH && aout_route() == AOUT_ROUTE_DAC;
     if (aout_is_bt()) {
         bt_hp_player_begin();                       /* keys / headset events from before this file do not apply */
-        volume = bt_hp_vol31();
-        abs_on = bt_hp_abs_vol();
+        volume  = bt_hp_vol31();
+        bt_seen = volume;
+        abs_on  = bt_hp_abs_vol();
         PLAYER_SET_VOL(volume);
     }
 #endif
@@ -1414,15 +1418,26 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             (void)bt_hp_stop();                  /* plan step 8: low battery stops headphones mode (bt_lowbatt.h) */
             lowbatt_stop = 1;
         }
-        if (aout_is_bt() && (bt_hp_vol31() != volume || bt_hp_abs_vol() != abs_on)) {
+        if (aout_is_bt() && (bt_hp_vol31() != bt_seen || bt_hp_abs_vol() != abs_on)) {
             /* the headset changed its volume (absolute volume CHANGED / SetAbsoluteVolume): follow it, so the next
              * VOL key steps from the headset's value instead of jumping back. Absolute volume itself is known only
              * once the AVRCP capabilities arrive, often after playback started (silicon 2026-11-25: ~1.3 s late):
-             * then the PCM gain goes back to unity, or the headset's own volume would attenuate a second time. */
-            if (bt_hp_vol31() != volume) {
-                last_vol_ms = now ? now : 1u;       /* show it like a VOL key */
+             * then the PCM gain goes back to unity, or the headset's own volume would attenuate a second time.
+             * A headset that rounds absolute volume answers a VOL key with a nearby level (22 goes out as 90, comes
+             * back as 88 = 21): that is the echo of the key, not a change. Keep stepping from the sent level, or a
+             * rounding headset pins the next press on the same step. */
+            uint8_t hs = bt_hp_vol31();
+            if (hs != bt_seen) {
+                bt_seen = hs;
+                if (player_bt_vol_echo(hs, sent_vol, sent_ms != 0u && (uint32_t)(now - sent_ms) < PLAYER_VOL_SHOW_MS)) {
+                    hs = sent_vol;                   /* the echo of the last VOL key */
+                } else {
+                    sent_vol    = 0xFFu;             /* the user set the volume on the headset: follow and show it */
+                    last_vol_ms = now ? now : 1u;    /* show it like a VOL key */
+                }
+                sent_ms = 0u;
+                volume  = hs;
             }
-            volume = bt_hp_vol31();
             abs_on = bt_hp_abs_vol();
             PLAYER_SET_VOL(volume);
             ui_dirty = 1;
@@ -1489,7 +1504,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             volume = hp_in ? m->cfg.hp_vol : m->cfg.spk_vol;
 #if PLAYER_BT
             if (aout_is_bt()) {
-                volume = bt_hp_vol31();              /* BOTH: one volume for both outputs (the headset's bt_vol) */
+                /* BOTH: one volume for both outputs (the headset's bt_vol, or the level its echo stands for) */
+                volume = (sent_vol <= 31u) ? sent_vol : bt_hp_vol31();
             }
 #endif
             PLAYER_SET_VOL(volume);
@@ -1628,11 +1644,14 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
             ui_dirty = 1;
         } else if (act == PLAYER_ACT_VOL_UP || act == PLAYER_ACT_VOL_DOWN) {
-            /* 10 steps (0 %..100 %) on the 32 levels; a level off the grid goes to the nearest step that way */
+            /* 10 steps (0 %..100 %) on the 32 levels; a press always moves the percent shown (ui_vol_step) */
             volume = ui_vol_step(volume, (act == PLAYER_ACT_VOL_UP) ? 1 : -1);
 #if PLAYER_BT
             if (aout_is_bt()) {
                 bt_hp_set_vol31(volume);             /* bt_vol (AVRCP absolute volume when the headset has it) */
+                sent_vol = volume;
+                sent_ms  = now ? now : 1u;
+                bt_seen  = bt_hp_vol31();
             } else
 #endif
             if (hp_in) {
@@ -2024,9 +2043,12 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 last_jump_ms = 0u;
             }
             m->play_jump        = last_jump_ms ? jump_dir : 0;
+            /* a turn is counted, not only flagged: CPU1 may never see the turn's own frame (latest-wins hand-off),
+             * so the held frames after it carry the new play_text_seq. play_pos_sec stays live (apmem). */
             m->play_text_hold   = text_due ? 0u : 1u;
             if (text_due) {
                 last_text_ms = now;
+                m->play_text_seq++;
             }
 #if PLAYER_BT
             m->play_bt_audio    = aout_is_bt() ? 1u : 0u;

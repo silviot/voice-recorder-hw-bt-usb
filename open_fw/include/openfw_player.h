@@ -27,7 +27,8 @@
  *                 way (SEEK_BACK/FWD) and steps it again every PLAYER_KEY_STEP_MS while held.
  *                 In the dial (dial != 0, see player_keys_set_dial()) a press steps the speed
  *                 at once (-64x .. -1x, 1x .. 64x, see ui_speed_step()) and repeats every
- *                 PLAYER_KEY_STEP_MS while held; the dial stays until OK.
+ *                 PLAYER_KEY_STEP_MS while held; the dial stays until OK, or until a press
+ *                 steps it back to 1x (the next tap then jumps again).
  *                 In track-first mode (track_first != 0, Music or Skip: Track):
  *                 release < PLAYER_TRACK_HOLD_MS skips tracks (TRACK_PREV/NEXT), while
  *                 holding >= PLAYER_TRACK_HOLD_MS enters the speed dial (repeating every
@@ -44,6 +45,22 @@
 #define PLAYER_KEY_REPEAT_MS       100u  /* VOL repeat period */
 #define PLAYER_VOL_SHOW_MS        1500u  /* the volume overlay stays this long after the last change */
 #define PLAYER_JUMP_SHOW_MS       1000u  /* "-10s" / "+10s" stays this long after a jump */
+
+/* Headset route: is a new volume report (hs, 0..31) only the headset's echo of the level the last VOL key sent
+ * (sent, 0xFF: none)? A headset that rounds absolute volume to its own steps reports a nearby level: 22 goes out
+ * as AVRCP 90 and comes back as 88 = 21. The echo is any report that shows the same percent as the level sent,
+ * and, when it is the first report within PLAYER_VOL_SHOW_MS of the key (first_soon), one that shows the percent
+ * next to it (a headset that rounds down: 25 = 102 comes back as 96 = 23, 70 % instead of 80 %). The player then
+ * keeps the sent level, so the next press steps on from it; any other report is the user's own change. */
+static inline int player_bt_vol_echo(uint8_t hs, uint8_t sent, int first_soon)
+{
+    if (sent > 31u) {
+        return 0;
+    }
+    unsigned a = ui_vol_pct(hs), b = ui_vol_pct(sent);
+    unsigned d = (a > b) ? a - b : b - a;
+    return d == 0u || (first_soon && d == 100u / UI_VOL_STEPS);
+}
 
 typedef enum {
     PLAYER_ACT_NONE = 0,

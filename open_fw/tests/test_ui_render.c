@@ -1648,7 +1648,8 @@ int main(int argc, char **argv)
         ui_render_screen(UI_SCR_PLAYER, &vm);
         assert(lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
 
-        /* Calm text: with play_text_hold the time readout keeps what it showed, the progress bar follows */
+        /* Calm text: with play_text_hold the time readout keeps what its last turn showed, the progress bar
+         * follows the live position */
         vm.play_file.duration_sec = 3600u;
         vm.play_pos_sec = 100u;
         vm.play_scrub_speed = 16;
@@ -1667,8 +1668,32 @@ int main(int argc, char **argv)
         ui_render_screen(UI_SCR_PLAYER, &vm);
         assert(strcmp(lv_label_get_text(objects.player_pos), "01:40") == 0);
         vm.play_text_hold = 0u;                                 /* its turn (every 500 ms) */
+        vm.play_text_seq++;
         ui_render_screen(UI_SCR_PLAYER, &vm);
         assert(strcmp(lv_label_get_text(objects.player_pos), "33:20") == 0);
+        vm.play_pos_sec   = 2300u;
+        vm.play_text_hold = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_pos), "33:20") == 0);
+        /* The hand-off to CPU1 keeps only the newest snapshot: the frame of the next turn (hold 0, 2600 s) can be
+         * overwritten by a held frame (a VOL key, 2610 s) before CPU1 reads it. The held frame carries the new
+         * play_text_seq, so the readout moves now and does not wait 500 ms for the turn after. */
+        {
+            ui_model_t due = vm;
+            due.play_pos_sec   = 2600u;
+            due.play_text_hold = 0u;
+            due.play_text_seq++;                                /* published, never rendered */
+            vm = due;
+            vm.play_pos_sec   = 2610u;
+            vm.play_text_hold = 1u;
+            vm.play_vol_hi    = 1u;
+            ui_render_screen(UI_SCR_PLAYER, &vm);
+            assert(strcmp(lv_label_get_text(objects.player_pos), "43:30") == 0);
+            vm.play_pos_sec   = 2620u;                          /* the held frames after it keep that */
+            ui_render_screen(UI_SCR_PLAYER, &vm);
+            assert(strcmp(lv_label_get_text(objects.player_pos), "43:30") == 0);
+            vm.play_vol_hi    = 0u;
+        }
         /* a held model on a screen that was not showing the player draws the real position */
         ui_render_screen(UI_SCR_HOME, &vm);
         vm.play_pos_sec   = 2500u;

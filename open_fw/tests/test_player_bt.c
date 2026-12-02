@@ -324,6 +324,90 @@ static void play(aout_mode_t mode, unsigned ch, int stall)
     aout_set_src_channels(2u);
 }
 
+/* A headset that keeps absolute volume in its own 16 steps (multiples of 8 of 0..127) and reports the level it
+ * set: round_down 0 rounds to the nearest step, 1 rounds down. Returns the bt_vol31 it reports for a level sent. */
+static uint8_t headset_round(uint8_t v31, int round_down)
+{
+    unsigned v = (v31 * 127u + 15u) / 31u;
+    unsigned q = round_down ? (v / 8u) * 8u : ((v + 4u) / 8u) * 8u;
+    if (q > 127u) q = 127u;
+    return (uint8_t)((q * 31u + 63u) / 127u);
+}
+
+/* VOL+ / VOL- against a rounding headset. Each key is answered by the headset's rounded report one redraw later;
+ * the player must keep stepping from the level it sent (22 -> 25 -> 28 -> 31), not from the echo (21 -> 22 -> 21
+ * forever), and must not show the echo as a change of its own. A report that really differs is still followed. */
+static int bt_round_stage = 0;
+static int bt_round_down = 0;
+static uint32_t bt_round_key_ms = 0;
+static void bt_round_hook(const ui_model_t *m)
+{
+    static const uint8_t up_path[] = { 22u, 25u, 28u, 31u };
+    static uint8_t want = 0u;
+    int st = bt_round_stage;
+    if (st == 0) {
+        if (m->play_state == 0u && m->play_pos_ms >= 300u) {
+            pending_bt_key = BT_HP_KEY_VOL_UP;      /* 19 (60 %) -> 22 */
+            want = up_path[0];
+            bt_round_key_ms = now_ms;
+            bt_round_stage = 1;
+        }
+        return;
+    }
+    if (st >= 1 && st <= 4) {                        /* the key went out: the headset answers with its rounding */
+        assert(bt_vol31 == want && m->play_bt_vol == want && m->play_vol_hi == 1u);
+        bt_vol31 = headset_round(want, bt_round_down);
+        bt_round_stage = st + 10;
+        return;
+    }
+    if (st >= 11 && st <= 14) {                      /* the echo: the player keeps the level it sent */
+        assert(m->play_bt_vol == want && m->play_vol_hi == 1u);
+        if (st < 14) {
+            pending_bt_key = BT_HP_KEY_VOL_UP;
+            want = up_path[st - 10];
+            bt_round_key_ms = now_ms;
+            bt_round_stage = st - 9;
+        } else {
+            pending_bt_key = BT_HP_KEY_VOL_DOWN;    /* 100 % -> 90 % */
+            want = 28u;
+            bt_round_key_ms = now_ms;
+            bt_round_stage = 20;
+        }
+        return;
+    }
+    if (st == 20) {
+        assert(bt_vol31 == 28u && m->play_bt_vol == 28u);
+        if (now_ms - bt_round_key_ms >= 1000u) {
+            bt_vol31 = headset_round(28u, bt_round_down);   /* a late echo: the same percent, 1 s after the key */
+            bt_round_stage = 21;
+        }
+        return;
+    }
+    if (st == 21) {
+        assert(m->play_bt_vol == 28u);
+        if (now_ms - bt_round_key_ms >= PLAYER_VOL_SHOW_MS + 100u) {
+            /* the overlay ran out 1.5 s after the key: the echo (less than 1 s ago) did not restart it */
+            assert(m->play_vol_hi == 0u);
+            bt_vol31 = 12u;                          /* the user turns the headset down to 40 %: followed, shown */
+            bt_round_key_ms = now_ms;
+            bt_round_stage = 22;
+        }
+        return;
+    }
+    if (st == 22) {
+        assert(m->play_bt_vol == 12u && m->play_vol_hi == 1u);
+        pending_bt_key = BT_HP_KEY_VOL_UP;          /* steps from the headset's own level: 12 -> 16 */
+        bt_round_stage = 23;
+        return;
+    }
+    if (st == 23) {
+        assert(bt_vol31 == 16u && m->play_bt_vol == 16u);
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        bt_round_stage = 24;
+    }
+}
+
 static int eof_guard_stage = 0;
 static void eof_restart_guard_hook(const ui_model_t *m)
 {
@@ -405,26 +489,26 @@ static void bt_jump_vol_hook(const ui_model_t *m)
         break;
     case 1:
         assert(m->play_jump == -1 && m->play_state == 0u && m->play_scrub_speed == 0 && m->play_pos_ms < 300u);
-        pending_bt_key = BT_HP_KEY_VOL_UP;          /* 18 (off the grid) -> 19 = 60 % */
+        pending_bt_key = BT_HP_KEY_VOL_UP;          /* 18 (off the grid, 60 %) -> 22 = 70 % */
         bt_jump_stage = 2;
         break;
     case 2:
-        assert(bt_vol31 == 19u && m->play_bt_vol == 19u && m->play_vol_hi == 1u);
-        pending_bt_key = BT_HP_KEY_VOL_UP;          /* -> 22 = 70 % */
+        assert(bt_vol31 == 22u && m->play_bt_vol == 22u && m->play_vol_hi == 1u);
+        pending_bt_key = BT_HP_KEY_VOL_UP;          /* -> 25 = 80 % */
         bt_jump_stage = 3;
         break;
     case 3:
-        assert(bt_vol31 == 22u && m->play_bt_vol == 22u && m->play_vol_hi == 1u);
+        assert(bt_vol31 == 25u && m->play_bt_vol == 25u && m->play_vol_hi == 1u);
         bt_vol31 = 10u;                             /* the headset sets its own volume (absolute volume) */
         bt_jump_stage = 4;
         break;
     case 4:
         assert(m->play_bt_vol == 10u && m->play_vol_hi == 1u);   /* followed, and shown like a key */
-        pending_bt_key = BT_HP_KEY_VOL_DOWN;        /* 10 is off the grid: the next step down is 9 = 30 % */
+        pending_bt_key = BT_HP_KEY_VOL_DOWN;        /* 10 is off the grid and shows 30 %: one step down is 6 = 20 % */
         bt_jump_stage = 5;
         break;
     case 5:
-        assert(bt_vol31 == 9u && m->play_bt_vol == 9u && m->play_vol_hi == 1u);
+        assert(bt_vol31 == 6u && m->play_bt_vol == 6u && m->play_vol_hi == 1u);
         pending_bt_key = BT_HP_KEY_NEXT;            /* 10 s forward in a 6 s file: End */
         bt_jump_stage = 6;
         break;
@@ -702,5 +786,43 @@ int main(void)
     }
     puts("[OK] Headphones, jump mode: headset previous / next jump 10 s (clamped at 0:00 and at the end), headset and "
          "player volume on the 10 % grid, a volume set by the headset is followed and shown");
+
+    /* A headset that rounds absolute volume (to the nearest of its 16 steps, then down) cannot pin VOL+ on a step */
+    for (int down = 0; down <= 1; down++) {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        make_file(1u);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.player_track_first = 0u;
+        now_ms = 0;
+        time_limit_ms = 60000;
+        ended = 0;
+        stall_on = 0;
+        exit_on_eof = 0;
+        bt_round_stage = 0;
+        bt_round_down = down;
+        bt_vol31 = 19u;
+        abs_vol = 1;
+        bt_tick_hook = bt_round_hook;
+        bt_reset_dev_keys();
+        pending_bt_key = BT_HP_KEY_NONE;
+        pending_bt_pev = 0u;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        bt_ready = 1;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(bt_round_stage == 24 && m.play_bt_vol == 16u);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        abs_vol = 0;
+        bt_vol31 = 18u;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Headphones, rounding headset: VOL+ steps 60 -> 70 -> 80 -> 90 -> 100 % from the level sent, the "
+         "headset's echo is not a change, a volume the user sets on the headset is still followed");
     return 0;
 }
