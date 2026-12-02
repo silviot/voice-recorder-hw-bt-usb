@@ -700,10 +700,10 @@ static int persist_cassini_dir(exfat_vol_t *vol, exfat_entry_t *cas_dir)
  * failed or interrupted write keeps the old file. *saved_widx is the ring position already in the file; it moves
  * only when the append succeeded. Returns 0 (also when there is nothing new), -1 on a card error.
  * ========================================================================= */
-int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, uint32_t *saved_widx,
+int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, openfw_bt_log_pos_t *pos,
                          const rtc_datetime_t *dt, uint32_t uptime_ms)
 {
-    if (!vol || !ring || !saved_widx || !dt) {
+    if (!vol || !ring || !pos || !dt) {
         return -1;
     }
     uint32_t ring_magic = *(const volatile uint32_t *)&ring->magic;
@@ -711,18 +711,31 @@ int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, uint32_t *s
     if (ring_magic != OPENFW_LOG_MAGIC || ring_size != OPENFW_LOG_SIZE) {
         return -1;
     }
+    /* gen before widx: a reset between the two reads shows as a write_idx below the saved one (handled below) */
+    uint32_t gen   = *(const volatile uint32_t *)&ring->reset_gen;
     uint32_t widx  = *(const volatile uint32_t *)&ring->write_idx;
-    uint32_t fresh = widx - *saved_widx;
-    if (fresh > 0x80000000u) {
-        fresh = widx;                        /* the ring was reset since (XREC log reset): all of it is new */
+    uint32_t fresh = widx - pos->widx;
+    uint32_t lost  = 0u;
+    int      reset = 0;
+    if (gen != pos->gen || fresh > 0x80000000u) {
+        /* The ring was reset since (XREC LOG,CLEAR, an invalid ring): all of it is new, also once write_idx has
+         * passed the saved position again. What the old ring held past the saved position is gone: counted when it
+         * is known (exactly one reset), and the header says RESET in any case. */
+        reset = 1;
+        fresh = widx;
+        uint32_t tail = *(const volatile uint32_t *)&ring->reset_widx - pos->widx;
+        if (gen == pos->gen + 1u && tail < 0x80000000u) {
+            lost = (tail > OPENFW_LOG_SIZE) ? OPENFW_LOG_SIZE : tail;   /* the old ring held at most its size */
+        }
     }
-    if (fresh == 0u) {
-        return 0;
-    }
-    uint32_t lost = 0u;
     if (fresh > OPENFW_LOG_SIZE) {
-        lost  = fresh - OPENFW_LOG_SIZE;     /* the ring wrapped before this call: these bytes are gone */
+        lost += fresh - OPENFW_LOG_SIZE;     /* the ring wrapped before this call: these bytes are gone */
         fresh = OPENFW_LOG_SIZE;
+    }
+    if (fresh == 0u && lost == 0u) {
+        pos->widx = widx;                    /* nothing new (also a reset that lost nothing): no block */
+        pos->gen  = gen;
+        return 0;
     }
 
     char     hdr[96];
@@ -747,10 +760,13 @@ int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, uint32_t *s
     crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), fresh);
     crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " LOST=");
     crash_put_u32(hdr, &hp, (uint32_t)sizeof(hdr), lost);
+    if (reset) {
+        crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " RESET");
+    }
     crash_put_str(hdr, &hp, (uint32_t)sizeof(hdr), " ---\n");
 
     uint32_t start   = (widx - fresh) & (OPENFW_LOG_SIZE - 1u);
-    int      need_nl = (ring->buf[(widx - 1u) & (OPENFW_LOG_SIZE - 1u)] != '\n') ? 1 : 0;
+    int      need_nl = (fresh > 0u && ring->buf[(widx - 1u) & (OPENFW_LOG_SIZE - 1u)] != '\n') ? 1 : 0;
     uint32_t new_bytes = hp + fresh + (uint32_t)need_nl;
 
     exfat_entry_t cas_dir;
@@ -796,7 +812,8 @@ int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, uint32_t *s
         (void)exfat_delete_file(vol, "/cassini", "bt.tmp");
         return -1;
     }
-    *saved_widx = widx;
+    pos->widx = widx;
+    pos->gen  = gen;
     return 0;
 
 fail_writer:

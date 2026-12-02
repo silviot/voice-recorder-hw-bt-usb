@@ -44,6 +44,8 @@ void openfw_log_set_frozen(int frozen)
 
 void openfw_log_reset(void)
 {
+    uint32_t prev_widx         = g_openfw_log.write_idx;   /* garbage on a cold boot: only used with a known gen */
+    uint32_t prev_gen          = g_openfw_log.reset_gen;
     g_openfw_log_frozen        = 0u;
     g_openfw_log_guard         = 0u;
     g_openfw_log_wrapped       = 0u;
@@ -54,6 +56,8 @@ void openfw_log_reset(void)
     for (uint32_t i = 0u; i < OPENFW_LOG_SIZE; i++) {
         g_openfw_log.buf[i] = '\0';
     }
+    g_openfw_log.reset_widx    = prev_widx;
+    g_openfw_log.reset_gen     = prev_gen + 1u;
     g_openfw_log_guard         = OPENFW_LOG_GUARD_MAGIC;
 }
 

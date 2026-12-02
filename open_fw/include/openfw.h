@@ -143,6 +143,11 @@ typedef struct {
     uint32_t write_idx;
     uint32_t dropped_bytes;
     char     buf[OPENFW_LOG_SIZE];
+    /* After buf (the offsets above are read from memory dumps): openfw_log_reset() counts itself here and keeps the
+     * write_idx the ring had, so a reader that saved a position (bt.log) sees a restart even once the new write_idx
+     * has passed its saved one. */
+    uint32_t reset_gen;
+    uint32_t reset_widx;
 } openfw_log_t;
 
 extern openfw_log_t g_openfw_log;

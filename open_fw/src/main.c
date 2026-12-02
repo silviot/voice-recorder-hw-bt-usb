@@ -266,7 +266,7 @@ static uint32_t g_hp_quiet_since_ms;   /* headset connected, nothing streaming, 
  * the top of the loop (not from inside bt_bg_stop: stack depth); never while a recording is open or the REC switch is
  * on, never while audio plays. */
 #define BT_LOG_MIDSESSION_BYTES 3072u
-static uint32_t g_btlog_saved_widx;
+static openfw_bt_log_pos_t g_btlog_pos;   /* the ring position already in bt.log */
 static uint8_t  g_btlog_dirty;       /* a Bluetooth session ran since the last append */
 
 static void bt_log_flush(void)
@@ -280,9 +280,10 @@ static void bt_log_flush(void)
     rtc_get(&dt);
     exfat_set_timestamp(&g_exfat_vol, rtc_to_dos_timestamp(&dt));
     wdt_feed();
-    if (openfw_bt_log_append(&g_exfat_vol, &g_openfw_log, &g_btlog_saved_widx, &dt, millis()) != 0) {
+    if (openfw_bt_log_append(&g_exfat_vol, &g_openfw_log, &g_btlog_pos, &dt, millis()) != 0) {
         /* one try per call site: a card that fails is not written on every pass of the loop */
-        g_btlog_saved_widx = g_openfw_log.write_idx;
+        g_btlog_pos.widx = g_openfw_log.write_idx;
+        g_btlog_pos.gen  = g_openfw_log.reset_gen;
         openfw_log_puts("BT log not saved (SD)\n");
     }
     wdt_feed();
@@ -292,7 +293,7 @@ static void bt_log_service(int rec_active)
 {
     if (g_bt_bg.active || bt_hp_active()) {
         g_btlog_dirty = 1u;
-        if ((uint32_t)(g_openfw_log.write_idx - g_btlog_saved_widx) >= BT_LOG_MIDSESSION_BYTES &&
+        if ((uint32_t)(g_openfw_log.write_idx - g_btlog_pos.widx) >= BT_LOG_MIDSESSION_BYTES &&
             !rec_active && !bt_hp_streaming() && !audio_dac_is_busy()) {
             /* the ring is about to wrap in a long session (a 10 min wait for transcripts, an idle headset). Not
              * while the phone's SPP link is open: an XREC upload may hold a file open on the card. */
@@ -6908,7 +6909,8 @@ int openfw_main(void)
     int has_prev_fault = ((prev_f0 & OPENFW_FAULT_MAGIC_MASK) == OPENFW_FAULT_MAGIC_BASE) ? 1 : 0;
     uint8_t pre_crash_wrapped = (uint8_t)openfw_log_has_wrapped();
 #if OPENFW_BT_HP
-    g_btlog_saved_widx = openfw_log_is_valid() ? g_openfw_log.write_idx : 0u;   /* bt.log: this boot's lines only */
+    g_btlog_pos.widx = openfw_log_is_valid() ? g_openfw_log.write_idx : 0u;   /* bt.log: this boot's lines only */
+    g_btlog_pos.gen  = openfw_log_is_valid() ? g_openfw_log.reset_gen : 0u;
 #endif
     if (has_prev_fault) {
         g_prev_fault_code = prev_f0;

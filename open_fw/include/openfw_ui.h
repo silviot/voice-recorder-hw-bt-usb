@@ -613,9 +613,14 @@ typedef struct {
 } openfw_crash_report_t;
 
 int openfw_crash_bc_is_valid(const openfw_crash_bc_t *bc);
-/* /cassini/bt.log: the log ring's new content since *saved_widx, appended under a size cap (persist.c). */
+/* /cassini/bt.log: the log ring's new content since *pos, appended under a size cap (persist.c). pos = the ring
+ * position already in the file and the ring's reset_gen at that time. */
 #define OPENFW_BT_LOG_MAX_BYTES 32768u
-int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, uint32_t *saved_widx,
+typedef struct {
+    uint32_t widx;
+    uint32_t gen;
+} openfw_bt_log_pos_t;
+int openfw_bt_log_append(exfat_vol_t *vol, const openfw_log_t *ring, openfw_bt_log_pos_t *pos,
                          const rtc_datetime_t *dt, uint32_t uptime_ms);
 int openfw_crash_log_append(exfat_vol_t *vol, const openfw_crash_report_t *rep,
                             const openfw_log_t *log_ring);
