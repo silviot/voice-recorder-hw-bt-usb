@@ -284,3 +284,10 @@ void *bth_a2dp_app_cb(void)
     return btc_profile_cb_get(BTC_PID_A2DP);
 }
 
+void *bth_a2dp_app_cb_swap(void *cb)
+{
+    void *old = btc_profile_cb_get(BTC_PID_A2DP);
+    (void)btc_profile_cb_set(BTC_PID_A2DP, cb);
+    return old;
+}
+

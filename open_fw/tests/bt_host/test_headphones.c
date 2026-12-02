@@ -32,6 +32,8 @@
  *       session lock (a critical section on target)
  *   S5b a local SUSPEND (REC switch, idle) is not counted or reported as a remote suspend
  *   S5c START rejected twice: the retry waits BT_HP_START_RETRY_MS, START_FAILED; a later play press starts again
+ *   S5f as S5e with the SUSPEND's acknowledgement lost: its SUSPENDED state, after the 5 s wait for the ack, is still
+ *       ours while the player waits (no REMOTE_SUSPEND) and the demand STARTs the stream once
  *   S6  single-button headsets: PLAY and PAUSE presses are toggles, STOP pauses; VOL passthrough is one player key
  *       (bt_vol changes only through the player); S6b keys and player events from before a file are dropped by
  *       bt_hp_player_begin()
@@ -1210,6 +1212,28 @@ static bool late_a2d(esp_a2d_cb_event_t ev, const esp_a2d_cb_param_t *p)
     return bth_btc_run(late_cb, NULL, 2000u) == 0;
 }
 
+/* S5f: an event filter in front of the session's A2DP callback (BTC_TASK). Armed, it drops the next SUSPEND
+ * acknowledgement (lost on the way to the app) and holds the next SUSPENDED audio state, which the test delivers
+ * later through late_a2d(). */
+static esp_a2d_cb_t s_flt_app;
+static volatile int s_flt_armed, s_flt_ack_dropped, s_flt_held;
+static esp_a2d_cb_param_t s_flt_state;
+static void flt_cb(esp_a2d_cb_event_t ev, esp_a2d_cb_param_t *p)
+{
+    if (s_flt_armed && ev == ESP_A2D_MEDIA_CTRL_ACK_EVT && p->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_SUSPEND &&
+        !s_flt_ack_dropped) {
+        s_flt_ack_dropped = 1;
+        return;
+    }
+    if (s_flt_armed && ev == ESP_A2D_AUDIO_STATE_EVT && p->audio_stat.state != ESP_A2D_AUDIO_STATE_STARTED &&
+        !s_flt_held) {
+        s_flt_state = *p;
+        s_flt_held = 1;
+        return;
+    }
+    s_flt_app(ev, p);
+}
+
 /* ============================================ scenario ========================================================= */
 #define CARD_SECTORS 4096u
 static uint8_t s_disk[CARD_SECTORS * 512u];
@@ -1548,6 +1572,50 @@ int bth_headphones_scenario(const char *img_path)
                b.remote_suspends);
         s_feed = 0;
         if (!back) {                                         /* leave the scenario as S5d did: STARTED */
+            s_feed = 1;
+            (void)wait_link(BT_HP_LINK_STARTED, 5000);
+            s_feed = 0;
+        }
+        (void)WAIT(0, 100);
+    }
+
+    /* S5f: as S5e, but the SUSPEND's acknowledgement is lost and its SUSPENDED state comes after the session's 5 s
+     * wait for it. The player still waits: that state is our SUSPEND, not the headset's (no REMOTE_SUSPEND, which
+     * pauses the player), and the demand STARTs the stream once. Before the fix the late state was taken as the
+     * headset's own SUSPEND: the player paused, no START. */
+    {
+        bt_hp_debug_t a, b;
+        s_feed = 2;
+        SCHECK(wait_link(BT_HP_LINK_STARTED, 5000), "S5f: not STARTED (link %u)", UI().link);
+        (void)WAIT(0, 300);
+        s_flt_app = (esp_a2d_cb_t)bth_a2dp_app_cb();
+        s_flt_ack_dropped = s_flt_held = 0;
+        s_flt_armed = 1;
+        (void)bth_a2dp_app_cb_swap((void *)flt_cb);
+        bt_hp_get_debug(&a);
+        s_pev = 0u;
+        uint32_t ns0 = H.n_start;
+        SCHECK(bthx_call_fn(fn_suspend_then_demand, 0u, 2000u) == 0, "S5f: SUSPEND, then demand in the same pass");
+        SCHECK(WAIT(s_flt_ack_dropped && s_flt_held, 3000), "S5f: SUSPEND ack / state not seen (ack %d state %d)",
+               s_flt_ack_dropped, s_flt_held);
+        s_flt_armed = 0;
+        (void)bth_a2dp_app_cb_swap((void *)s_flt_app);
+        (void)WAIT_CLOCK(0, 5600u);                          /* past the session's 5 s wait for the ack */
+        SCHECK(UI().link == BT_HP_LINK_STARTED, "S5f: link %u after the ack timeout (want STARTED)", UI().link);
+        SCHECK(s_flt_held && late_a2d(ESP_A2D_AUDIO_STATE_EVT, &s_flt_state), "S5f: late SUSPENDED not delivered");
+        bool back = WAIT(UI().link == BT_HP_LINK_STARTED && H.n_start == ns0 + 1u, 4000);
+        (void)WAIT(0, 500);
+        bt_hp_get_debug(&b);
+        SCHECK(back && H.n_start == ns0 + 1u && b.starts == a.starts + 1u,
+               "S5f: the waiting player's demand did not START once after the late SUSPEND state (STARTs at the "
+               "headset %u -> %u, sent %u -> %u, link %u)", ns0, H.n_start, a.starts, b.starts, UI().link);
+        SCHECK(b.remote_suspends == a.remote_suspends && (s_pev & BT_HP_PEV_REMOTE_SUSPEND) == 0u,
+               "S5f: the late state of our SUSPEND was taken as the headset's (remote suspends %u -> %u, events 0x%x)",
+               a.remote_suspends, b.remote_suspends, s_pev);
+        uint32_t pk1 = H.pkts;
+        SCHECK(WAIT(H.pkts > pk1 + 20u, 3000), "S5f: no media after the late SUSPEND (%u packets)", H.pkts - pk1);
+        s_feed = 0;
+        if (UI().link != BT_HP_LINK_STARTED) {
             s_feed = 1;
             (void)wait_link(BT_HP_LINK_STARTED, 5000);
             s_feed = 0;

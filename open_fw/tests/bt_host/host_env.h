@@ -45,6 +45,7 @@ void bth_heap_dump_since(uint32_t seq);     /* stderr: live blocks allocated aft
  * timeout_ms. 0 = it ran. */
 int bth_btc_run(void (*fn)(void *), void *arg, uint32_t timeout_ms);
 void *bth_a2dp_app_cb(void);                /* the callback given to esp_a2d_register_callback(), or NULL */
+void *bth_a2dp_app_cb_swap(void *cb);       /* replace it (an event filter in front of the app's); returns the old one */
 /* ---- targeted out-of-memory levers (host_oom.c; patch 0044, review STEP10 A9 / C7 / C11) ---- */
 enum {
     BTH_OOM_SPP_WRITE_CMPL = 0,   /* BTA -> BTC hand-off of BTA_JV_RFCOMM_WRITE_EVT */

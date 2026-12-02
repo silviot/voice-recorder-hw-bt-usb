@@ -143,6 +143,8 @@ typedef struct {
     uint32_t susp_refused_at;
     uint8_t  susp_inflight;            /* our SUSPEND is out: the stream is still STARTED until its audio state */
     uint8_t  start_after_susp;         /* the player asked for audio meanwhile: START once it is suspended */
+    uint8_t  late_susp;                /* that SUSPEND was not acknowledged in 5 s: its SUSPEND state may still come */
+    uint32_t late_susp_t;              /* (until late_susp_t + HP_LATE_SUSP_MS, then the stream counts as STARTED) */
     uint32_t last_real_pcm, last_real_t;
     uint8_t  ct_conn, abs_vol, ct_tl;
     uint16_t ct_hdl;                   /* the AVRCP CT connection's handle (AVCTP may open before A2DP CONNECTED) */
@@ -201,6 +203,7 @@ static uint8_t s_auto_restart_done HP_HI;
  * Not in the session block: with output Headphones every play press starts a session, tries once and stops it. */
 static uint8_t s_rc_auth_fails HP_HI;
 #define HP_RC_AUTH_FAILS_MAX 2u
+#define HP_LATE_SUSP_MS 5000u          /* an unacknowledged SUSPEND's state still counts as ours this long (ready_poll) */
 static char s_line[128] HP_HI;
 static uint32_t s_ll HP_HI;
 
@@ -1074,6 +1077,7 @@ static void mc_issue(uint8_t cmd)
     } else {
         g->d.suspends++;
         g->susp_inflight = 1u;
+        g->late_susp = 0u;            /* a new SUSPEND: an older unacknowledged one is no longer waited for */
     }
 }
 
@@ -1310,6 +1314,7 @@ static void on_link_down(const char *why, uint32_t pev)
     g->stall_wait_logged = 0u;
     g->susp_inflight = 0u;
     g->start_after_susp = 0u;
+    g->late_susp = 0u;
     if (was == BT_HP_LINK_OPEN || was == BT_HP_LINK_STARTED || was == BT_HP_LINK_STALLED) {
         g->d.disconnects++;
         set_msg(BT_HP_MSG_DISCONNECTED);
@@ -1454,6 +1459,7 @@ static void on_a2d_audio(const ev_t *e)
             g->susp_retry_due = 0u;
             g->susp_inflight = 0u;
             g->start_after_susp = 0u;
+            g->late_susp = 0u;
             g->last_real_t = bt_xrec_plat_now_ms();
             hp_tx_t *t = hp_tx_bd();
             lbegin("stream");
@@ -1486,6 +1492,7 @@ static void on_a2d_audio(const ev_t *e)
         bool again = g->start_after_susp != 0u;
         g->susp_inflight = 0u;
         g->start_after_susp = 0u;
+        g->late_susp = 0u;
         if (again && was_started && e->c && !g->sink.mute && hp_sink_queued(&g->sink) > 0u) {
             /* the player asked for audio while our SUSPEND was out and still waits (unmuted, audio in the ring): the
              * demand that link_request_start() could not act on. Not after the headset's own SUSPEND (the player
@@ -1521,6 +1528,7 @@ static void on_a2d_ack(const ev_t *e)
         g->susp_retry_due = g->susp_retries < BT_HP_SUSPEND_RETRIES ? 1u : 0u;
         g->susp_inflight = 0u;        /* the stream stays STARTED: a waiting player's audio flows again */
         g->start_after_susp = 0u;
+        g->late_susp = 0u;
         lbegin("SUSPEND refused");
         lku("retry", g->susp_retry_due);
         lku("n", g->susp_retries);
@@ -2596,15 +2604,32 @@ static void ready_poll(uint32_t now)
         log1("media command not acknowledged in 5 s");
         uint8_t out = g->mc_out;
         g->mc_out = MC_NONE;
+        /* Our SUSPEND with a player waiting for audio (start_after_susp): its acknowledgement was lost (Bluedroid
+         * fails an unanswered SUSPEND itself after 4 s and closes the stream), so its SUSPEND state may still come.
+         * One that comes within HP_LATE_SUSP_MS stays ours (suspend_pending kept): no REMOTE_SUSPEND to the player,
+         * and on_a2d_audio STARTs once for the waiting player. Without a waiting player nothing is kept: a later
+         * SUSPEND state is the headset's own and pauses the player. */
+        bool late = out == MC_SUSPEND && g->start_after_susp != 0u;
         bt_xrec_plat_lock();
         g->start_pending = 0u;
-        g->suspend_pending = 0u;
+        g->suspend_pending = late ? 1u : 0u;
         bt_xrec_plat_unlock();
         if (out == MC_START) {
             start_failure("no ack", false);
         } else {
-            g->susp_inflight = 0u;    /* a late SUSPEND state still restarts for a waiting player (on_a2d_audio) */
+            g->susp_inflight = 0u;    /* the stream counts as STARTED again: the waiting player's audio flows */
+            g->late_susp = late ? 1u : 0u;
+            g->late_susp_t = now;
         }
+    }
+    if (g->late_susp && g->mc_out == MC_NONE && time_reached(now, g->late_susp_t + HP_LATE_SUSP_MS)) {
+        /* no SUSPEND state came: the stream stayed STARTED and the demand is served by it. A later SUSPEND state is
+         * the headset's own (REMOTE_SUSPEND); nothing is left that would START for it. */
+        g->late_susp = 0u;
+        g->start_after_susp = 0u;
+        bt_xrec_plat_lock();
+        g->suspend_pending = 0u;
+        bt_xrec_plat_unlock();
     }
     mc_pump();
     /* stall escalation (design §4.6, Q7): no Disconnection Complete within BT_HP_STALL_DISC_MS (the ROM keeps a dead
