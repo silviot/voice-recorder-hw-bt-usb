@@ -6915,6 +6915,12 @@ int openfw_main(void)
     } else {
         g_prev_fault_code = 0u;
     }
+    /* BT hard paths in a row (0xB1): a second one keeps Bluetooth off for the boot, the first only holds it off */
+    g_prev_bt_fault_streak = openfw_bt_fault_streak_next(openfw_mmio_rd32(AON_BACKUP_ADDR(OPENFW_BT_FAULT_STREAK_AON)),
+                                                         g_prev_fault_code == OPENFW_FAULT_BT,
+                                                         OPENFW_BT_FAULT_STREAK_MAGIC);
+    openfw_mmio_wr32(AON_BACKUP_ADDR(OPENFW_BT_FAULT_STREAK_AON),
+                     OPENFW_BT_FAULT_STREAK_MAGIC | (g_prev_bt_fault_streak & 0xFFFFu));
 
     systick_init(96000000u); /* Boosted in .ram_boot: PLL0 192 MHz / 2 */
     rtc_ensure_running();

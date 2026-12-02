@@ -7068,6 +7068,21 @@ static void test_bt_phone_review_policy(void)
     assert(openfw_bt_bg_legacy_idle_slow_off(1u) == 0u);
     assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 1u, openfw_bt_bg_legacy_idle_slow_off(1u), 0u) == 1);
     assert(openfw_bt_bg_legacy_idle_slow_off(0u) == 1u);
+
+    /* After a BT hard path (0xB1): a 1 h hold-off, not the whole boot; a second 0xB1 in a row: off for the boot */
+    const uint32_t mg = OPENFW_BT_FAULT_STREAK_MAGIC;
+    assert(openfw_bt_fault_streak_next(0u, 0, mg) == 0u);                 /* no BT fault: the count restarts */
+    assert(openfw_bt_fault_streak_next(mg | 1u, 0, mg) == 0u);
+    assert(openfw_bt_fault_streak_next(0u, 1, mg) == 1u);                 /* first 0xB1 (AON cleared, cold boot) */
+    assert(openfw_bt_fault_streak_next(0x12345678u, 1, mg) == 1u);        /* no valid word: counts as none */
+    assert(openfw_bt_fault_streak_next(mg | 1u, 1, mg) == 2u);            /* the attempt after the hold-off faulted */
+    assert(openfw_bt_fault_streak_next(mg | 0xFFFFu, 1, mg) == 0xFFFFu);  /* saturates */
+    assert(openfw_bt_fault_start_allowed(0, 0u, 0u) == 1);
+    assert(openfw_bt_fault_start_allowed(1, 1u, 0u) == 0);
+    assert(openfw_bt_fault_start_allowed(1, 1u, OPENFW_BT_FAULT_HOLDOFF_MS - 1u) == 0);
+    assert(openfw_bt_fault_start_allowed(1, 1u, OPENFW_BT_FAULT_HOLDOFF_MS) == 1);   /* a charger boot of days */
+    assert(openfw_bt_fault_start_allowed(1, 2u, OPENFW_BT_FAULT_HOLDOFF_MS * 24u) == 0);
+    assert(OPENFW_BT_FAULT_HOLDOFF_MS == 3600000u);
     printf("  [PASS] phone-sync policies\n");
 }
 

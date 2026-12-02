@@ -25,6 +25,7 @@
 #include "openfw.h"
 #include "openfw_crypto.h"
 #include "openfw_exp.h"
+#include "openfw_power_policy.h"
 #include "openfw_rtos.h"
 #include "esp_err.h"
 #include "esp_bt_main.h"
@@ -61,11 +62,11 @@ osi_thread_t *btc_get_current_thread(void);
 #define BT_GUARD_PERIOD_MS      100u
 #define BT_HANG_LIMIT_US        3000000u  /* one bt_ctrl_run() longer than this = stuck in the ROM (probe value) */
 #define BT_FAULT_CHECK_MS       200u
-#define BT_FAULT_RECORD_CODE    (OPENFW_FAULT_BT & 0xFFu)   /* plan M1: AON fault record, BT off on the next boot */
+#define BT_FAULT_RECORD_CODE    (OPENFW_FAULT_BT & 0xFFu)   /* plan M1: AON fault record, BT held off next boot */
 /* The hard path deferred from a fault during a recording (F8, park_poll). That reboot is the recovery of a stack left
  * silenced for the rest of the recording, and it cannot loop by itself (every pass needs a new recording), so the
  * boot that follows may start Bluetooth: the recording made without it can sync. A fault in that boot takes the
- * normal hard path (0xB1) and Bluetooth then stays off. */
+ * normal hard path (0xB1) and Bluetooth then waits out the hold-off of bt_xrec_plat_start_allowed. */
 #define BT_FAULT_PARKED_CODE    (OPENFW_FAULT_BT_REC & 0xFFu)
 #define BOND_FILE               "bt_bonds.bin"
 #define BOND_TMP                ".bt_bonds.tmp"
@@ -232,10 +233,23 @@ int bt_xrec_plat_ctrl_name(uint8_t bda[6], char *name, uint16_t cap)
 
 static volatile uint32_t s_park_reason;   /* F8 (below): nonzero = parked; the deferred hard path's reason */
 
+static uint8_t s_fault_holdoff_over;      /* latched: millis() wraps after 49 days */
+
 int bt_xrec_plat_start_allowed(void)
 {
     /* parked (F8): a stopped controller and BT tasks in an unknown state until the deferred reboot */
-    return g_prev_fault_code != OPENFW_FAULT_BT && s_park_reason == 0u;
+    if (s_park_reason != 0u) {
+        return 0;
+    }
+    /* after a BT hard path (0xB1): a long hold-off, not the whole boot; off for the boot after a second one in a row
+     * (openfw_power_policy.h openfw_bt_fault_start_allowed) */
+    if (!s_fault_holdoff_over) {
+        if (!openfw_bt_fault_start_allowed(g_prev_fault_code == OPENFW_FAULT_BT, g_prev_bt_fault_streak, millis())) {
+            return 0;
+        }
+        s_fault_holdoff_over = 1u;
+    }
+    return 1;
 }
 
 /* Stable per-device identity (plan M1): eFuse BD_ADDR (02:CA:55:00:01:1D on the bench unit, BT_HW_RESULTS session 1)
@@ -1148,7 +1162,7 @@ static void hard_path_code(uint32_t code, uint32_t reason, uint32_t b)
 static void hard_path_rec(uint32_t reason, uint32_t b) __attribute__((noreturn));
 static void hard_path_rec(uint32_t reason, uint32_t b)
 {
-    hard_path_code(BT_FAULT_RECORD_CODE, reason, b);     /* BT off next boot */
+    hard_path_code(BT_FAULT_RECORD_CODE, reason, b);     /* BT held off next boot (1 h; the boot, if 2nd in a row) */
 }
 
 void bt_xrec_plat_hard_path(uint32_t reason)

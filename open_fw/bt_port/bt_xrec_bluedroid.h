@@ -271,7 +271,7 @@ void     bt_xrec_plat_bond_purge(const uint8_t bda[6]);
 /* App task. */
 void    *bt_xrec_plat_alloc(size_t n);       /* NULL on failure (fail soft) */
 void     bt_xrec_plat_free(void *p);
-int      bt_xrec_plat_start_allowed(void);   /* 0 while parked, and after a BT-fault reboot (record 0xB1) this boot */
+int      bt_xrec_plat_start_allowed(void);   /* 0 while parked, and after a BT-fault reboot (0xB1): 1 h hold-off */
 int      bt_xrec_plat_entropy_ready(void);   /* 1 once credited DRBG entropy is available for +XREC:CHAL */
 void     bt_xrec_plat_identity(uint8_t bd_addr[6]);
 int      bt_xrec_plat_entropy(void *out, size_t n);   /* 0 = OK; anything else fails closed (plan M2) */

@@ -287,4 +287,33 @@ static inline uint8_t openfw_bt_bg_legacy_idle_slow_off(uint8_t cfg_sync_pending
     return cfg_sync_pending ? 0u : 1u;
 }
 
+/* Bluetooth after a BT hard path (fault record 0xB1, bt_xrec_fw.c bt_xrec_plat_start_allowed). The boot that follows
+ * kept Bluetooth off for the whole boot, which on a charger or with auto power-off Never can last days with a
+ * recording waiting. Now: off for OPENFW_BT_FAULT_HOLDOFF_MS of uptime, then allowed again (the slow retry, 5 / 20
+ * min, makes the first attempt). A second 0xB1 in a row (the attempt after the hold-off faulted too) keeps it off for
+ * that whole boot. A fault loop therefore costs at most one Bluetooth attempt per hour, and stops after the second
+ * fault until a boot ends some other way (power-off, a normal reboot). streak = boots in a row that followed a 0xB1
+ * (AON_BACKUP(OPENFW_BT_FAULT_STREAK_AON), cleared by a cold reset). */
+#define OPENFW_BT_FAULT_HOLDOFF_MS 3600000u
+
+static inline uint32_t openfw_bt_fault_streak_next(uint32_t aon_word, int prev_fault_bt, uint32_t magic)
+{
+    if (!prev_fault_bt) {
+        return 0u;
+    }
+    uint32_t n = ((aon_word & 0xFFFF0000u) == magic) ? (aon_word & 0xFFFFu) : 0u;
+    return (n < 0xFFFFu) ? n + 1u : n;
+}
+
+static inline int openfw_bt_fault_start_allowed(int prev_fault_bt, uint32_t streak, uint32_t uptime_ms)
+{
+    if (!prev_fault_bt) {
+        return 1;
+    }
+    if (streak >= 2u) {
+        return 0;
+    }
+    return (uptime_ms >= OPENFW_BT_FAULT_HOLDOFF_MS) ? 1 : 0;
+}
+
 #endif /* OPENFW_POWER_POLICY_H */

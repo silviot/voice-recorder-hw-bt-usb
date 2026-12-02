@@ -77,11 +77,15 @@ void cpu1_ui_systick_tick(uint32_t now_ms);
 #define OPENFW_FAULT_WDT_TIMEOUT    0xFA017D00u
 #define OPENFW_FAULT_EXP_TIMEOUT    0xFA017E00u
 /* Bluetooth hard path (bt_port/bt_xrec_fw.c): not an exception. Words 1 and 2 of the record hold the BT fault reason
- * (BT_XREC_FAULT_*) and a detail (the line of a failed assert), not a PC and an LR. _BT: Bluetooth stays off for the
- * boot that follows. _BT_REC: the same reboot, deferred to the end of a recording that a fault left without Bluetooth;
- * the boot that follows may start Bluetooth again. */
+ * (BT_XREC_FAULT_*) and a detail (the line of a failed assert), not a PC and an LR. _BT: Bluetooth stays off in the
+ * boot that follows for a long hold-off, and for the whole boot after a second _BT in a row (openfw_power_policy.h
+ * openfw_bt_fault_start_allowed; the count of _BT boots in a row is kept in AON_BACKUP(8)). _BT_REC: the same reboot,
+ * deferred to the end of a recording that a fault left without Bluetooth; the boot that follows may start Bluetooth
+ * again. */
 #define OPENFW_FAULT_BT             (OPENFW_FAULT_MAGIC_BASE | 0xB1u)
 #define OPENFW_FAULT_BT_REC         (OPENFW_FAULT_MAGIC_BASE | 0xB3u)
+#define OPENFW_BT_FAULT_STREAK_AON  8u            /* AON_BACKUP slot: magic | boots in a row that followed a _BT */
+#define OPENFW_BT_FAULT_STREAK_MAGIC 0xB1F70000u
 #define OPENFW_BOOT_STRIKE_MAGIC    0xB0070000u
 #define OPENFW_BOOT_MAX_STRIKES     3u
 
@@ -91,6 +95,7 @@ extern volatile uint32_t g_exp_deadline_ms;
 extern volatile uint32_t g_wdt_soft_armed;
 extern volatile uint32_t g_wdt_last_fed_ms;
 extern uint32_t          g_prev_fault_code;
+extern uint32_t          g_prev_bt_fault_streak;  /* boots in a row that follow a BT hard path (0xB1); 0 = none */
 
 void     wdt_start_reset(uint32_t timeout_sec, uint8_t pmu_reg20_cur);
 void     wdt_stop(void);

@@ -15,6 +15,7 @@ volatile uint32_t g_exp_deadline_ms = 0u;
 volatile uint32_t g_wdt_soft_armed  = 0u;
 volatile uint32_t g_wdt_last_fed_ms = 0u;
 uint32_t          g_prev_fault_code = 0u;
+uint32_t          g_prev_bt_fault_streak = 0u;
 
 static uint32_t wdt_ilog2(uint32_t x)
 {
