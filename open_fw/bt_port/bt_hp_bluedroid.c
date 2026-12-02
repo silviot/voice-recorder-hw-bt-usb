@@ -193,6 +193,10 @@ static int s_start_sd HP_HI;
 static uint8_t s_auto_restart HP_HI;     /* restart once the session is FAULTED (stall escalation, design §4.6) */
 static uint32_t s_auto_restart_t HP_HI;
 static uint8_t s_auto_restart_done HP_HI;
+/* consecutive reconnects to the remembered headset whose authentication failed although its key is stored (on_auth).
+ * Not in the session block: with output Headphones every play press starts a session, tries once and stops it. */
+static uint8_t s_rc_auth_fails HP_HI;
+#define HP_RC_AUTH_FAILS_MAX 2u
 static char s_line[128] HP_HI;
 static uint32_t s_ll HP_HI;
 
@@ -1350,6 +1354,7 @@ static void on_a2d_conn(const ev_t *e)
         g->rc_active = 0u;
         g->rc_step = 0u;
         g->user_disc = 0u;
+        s_rc_auth_fails = 0u;
         g->start_failed = 0u;
         g->start_retries = 0u;
         g->start_fail_cycles = 0u;
@@ -1401,7 +1406,9 @@ static void on_a2d_conn(const ev_t *e)
         }
         if (g->link == BT_HP_LINK_CONNECTING) {
             g->d.connect_fail++;
-            set_msg(BT_HP_MSG_CONNECT_FAIL);
+            if (!g->pair_again) {
+                set_msg(BT_HP_MSG_CONNECT_FAIL);   /* else "Pair headset again" stays: it says what to do */
+            }
             g->link = BT_HP_LINK_NONE;
             log1("connect failed");
             rc_schedule(false);
@@ -1549,6 +1556,7 @@ static void on_auth(const ev_t *e)
     lend();
     if (e->a == ESP_BT_STATUS_SUCCESS) {
         g->d.auth_ok++;
+        s_rc_auth_fails = 0u;
         if (accepted) {
             set_msg(BT_HP_MSG_PAIRED);
             window_close("paired");
@@ -1572,8 +1580,18 @@ static void on_auth(const ev_t *e)
         bt_xrec_plat_lock();
         win = g->win_open && bda_eq(g->win_bda, e->bda);
         bt_xrec_plat_unlock();
-        if (!win && s_cfg.last_valid && bda_eq(s_cfg.last, e->bda) && !bonded(e->bda)) {
-            pair_again("authentication failed, no key");   /* a reconnect (no window) without a key cannot pair */
+        if (!win && s_cfg.last_valid && bda_eq(s_cfg.last, e->bda)) {
+            if (!bonded(e->bda)) {
+                pair_again("authentication failed, no key");   /* a reconnect (no window) without a key cannot pair */
+            } else if ((e->a == ESP_BT_STATUS_AUTH_FAILURE || e->a == ESP_BT_STATUS_AUTH_REJECTED) &&
+                       ++s_rc_auth_fails >= HP_RC_AUTH_FAILS_MAX) {
+                /* The headset no longer accepts our key (reset, un-paired on its side, or another device with its
+                 * address). Bluedroid keeps the stored key (patch 0042: a failed authentication must not unpair the
+                 * real headset), so the "no key" test above never fires and every reconnect failed the same way, for
+                 * ever, as "Connection failed". Twice in a row (also across the session a play press starts): stop
+                 * and say what helps. The key stays: a play press or the status row still tries it. */
+                pair_again("the headset refused the stored key");
+            }
         }
     }
 }
@@ -2755,6 +2773,9 @@ int bt_hp_connect_addr(const uint8_t bda[6], int pair)
     g->user_disc = 0u;
     g->rc_active = 0u;
     g->pair_again = 0u;               /* the user picked a headset: reconnects may run again after it connects */
+    if (pair) {
+        s_rc_auth_fails = 0u;         /* a new pairing: the count is about the key it replaces */
+    }
     if (g->forgot_valid && bda_eq(g->forgot, bda)) {
         g->forgot_valid = 0u;
     }
@@ -2844,6 +2865,7 @@ int bt_hp_forget(void)
     memcpy(g->forgot, bda, 6u);
     g->rn_want = 0u;
     g->pair_again = 0u;
+    s_rc_auth_fails = 0u;
     s_cfg.last_valid = 0u;
     memset(s_cfg.last, 0, sizeof(s_cfg.last));
     memset(s_cfg.last_name, 0, sizeof(s_cfg.last_name));

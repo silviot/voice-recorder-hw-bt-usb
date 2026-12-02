@@ -1651,6 +1651,12 @@ int bth_headphones_scenario(const char *img_path)
         SCHECK(WAIT((bt_hp_get_debug(&d2), d2.jw_refused > d1.jw_refused), 15000), "Just Works not refused");
         SCHECK(fake_peer.host_rejects >= 1u || d2.jw_refused >= 1u, "host did not reject the confirmation");
         SCHECK(!wait_link(BT_HP_LINK_OPEN, 2000), "opened without pairing");
+        /* what the user is told: "Pair headset again" (the failed pairing removed our key too: no reconnect can
+         * work), not the "Connection failed" of the A2DP close that follows it (before the fix that one was the last
+         * message: neither the headphones screen nor the play toast said that pairing is needed) */
+        SCHECK(WAIT(UI().link == BT_HP_LINK_NONE, 3000) && UI().msg == BT_HP_MSG_PAIR_AGAIN && !UI().reconnecting,
+               "S9: last message %u (want %u PAIR_AGAIN), link %u, reconnecting %u", UI().msg, BT_HP_MSG_PAIR_AGAIN,
+               UI().link, UI().reconnecting);
         bth_step_done();
         bth_rom_lock();
         fake_peer_set_key(fake_peer.key);                    /* the headset finds its key again */
@@ -1660,7 +1666,7 @@ int bth_headphones_scenario(const char *img_path)
     /* ---- S10 ---- */
     bth_log("[S10] teardown with a frozen headset while streaming, then a second cycle (heap seq %u)\n", (unsigned)bth_heap_seq());
     peer_link_reset();
-    SCHECK(bthx_call_fn(fn_pair_hp, 1u, 2000u) == 0, "connect for S10 (re-pair: S9's failed pairing removed the key)");
+    SCHECK(bthx_call_fn(fn_pair_hp, 1u, 2000u) == 0, "connect for S10 (picked again after S9's PAIR_AGAIN)");
     bth_step("S10 connect", 30000u);
     SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "S10 not OPEN (link %u)", UI().link);
     s_feed = 1;
