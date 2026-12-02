@@ -248,6 +248,23 @@ static void test_hold(void)
     nvs_close(h);
     bt_store_init(NULL);
     CHECK(!bt_store_held(), "init did not clear the hold");
+
+    /* a pairing made on purpose under a hold (headphones S12d): the release lifts it and asks for the flush that the
+     * hold refused; with no hold, or nothing to write, it asks for nothing */
+    bt_store_init(&k_plat);
+    g_flushes = 0;
+    CHECK(bt_store_hold_release() == 0 && g_flushes == 0, "release without a hold");
+    memcpy(img, good, n);
+    img[n - 1u] ^= 0x01u;
+    CHECK(bt_store_load(img, n) == ESP_ERR_INVALID_CRC && bt_store_held(), "rejected image not held");
+    CHECK(nvs_open("bt_config.conf", NVS_READWRITE, &h) == ESP_OK, "open");
+    CHECK(nvs_set_blob(h, "bt_cfg_key0", cfg, sizeof(cfg) - 1u) == ESP_OK && bt_store_dirty(), "new bond set");
+    g_flushes = 0;
+    CHECK(bt_store_hold_release() == 1 && !bt_store_held() && g_flushes == 1,
+          "release did not lift the hold and ask for the flush");
+    CHECK(bt_store_hold_release() == 0 && g_flushes == 1, "second release asked again");
+    nvs_close(h);
+    bt_store_init(NULL);
 }
 
 static void test_phone_cfg(void)

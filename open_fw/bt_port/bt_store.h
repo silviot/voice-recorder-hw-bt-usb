@@ -58,5 +58,10 @@ void bt_store_reset(void);
 int  bt_store_held(void);
 void bt_store_hold(int on);
 void bt_store_hold_nonempty(void);
+/* The user paired a device on purpose while the card's image was held: the store now holds that bond, which is worth
+ * more than a file no start could load (it was rejected at every start, so no pairing was ever saved again). Lifts the
+ * hold and asks for the flush the hold refused. Returns 1 when a hold was lifted. Never called for the empty store of
+ * a start (the case the hold exists for). */
+int  bt_store_hold_release(void);
 
 #endif /* BT_STORE_H */

@@ -21,6 +21,7 @@
 #include "bt_ctrl.h"
 #include "bt_ctrl_cmds.h"
 #include "bt_hp.h"
+#include "bt_store.h"
 #include "bt_xrec_bluedroid.h"
 #include "hp_sink.h"
 #include "hp_tx.h"
@@ -1586,6 +1587,12 @@ static void on_auth(const ev_t *e)
         if (accepted) {
             set_msg(BT_HP_MSG_PAIRED);
             window_close("paired");
+            /* The card's bond file could not be loaded at this start (rejected, unreadable: held, never written). A
+             * file that every start rejects made each pairing last one session only, for ever. This pairing was made
+             * on purpose (picked headset, open window): it replaces that file. */
+            if (bt_store_hold_release()) {
+                log1("bond file on the card was not loaded: replaced by this pairing");
+            }
         }
         /* a key from a device that was not picked (only reachable through a stored key or a path that bypassed the
          * Just Works hook) is removed: second line of design §6.3 */

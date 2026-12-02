@@ -2031,6 +2031,39 @@ int bth_headphones_scenario(const char *img_path)
             nn = bthx_read_root_file("bt_hp_bonds.bin", now_img, sizeof(now_img));
             SCHECK(nn > 0 && bts1_value_len(now_img, (uint32_t)nn, "bt_cfg_key0") == cfg_len,
                    "S12c: bond file changed by a clean session (%d B)", nn);
+            /* S12d: a bond file that every start rejects (bit rot on the card, a foreign file) is never loaded and,
+             * since S12a's hold, never written: before the fix a new pairing lived in RAM until the session stopped,
+             * and the next start asked for pairing again, for ever, with no way out on the device. A pairing the user
+             * makes on purpose (picked headset, open window) replaces the unusable file. */
+            SCHECK(put_bond_file(bad, (uint32_t)gn), "S12d: could not plant the corrupted image");
+            peer_link_reset();
+            if (start_ready("S12d start")) {
+                SCHECK(WAIT(UI().msg == BT_HP_MSG_PAIR_AGAIN, 5000) && UI().link == BT_HP_LINK_NONE,
+                       "S12d: no PAIR_AGAIN with the remembered headset's key not loaded (msg %u link %u)", UI().msg,
+                       UI().link);
+                uint32_t pr0 = fake_peer.pairings;
+                SCHECK(bthx_call_fn(fn_pair_hp2, 1u, 2000u) == 0, "S12d: pick the headset (pair)");
+                bth_step("S12d pairing", 90000u);
+                bool open = wait_link(BT_HP_LINK_OPEN, 20000);
+                bth_step_done();
+                SCHECK(open && fake_peer.pairings == pr0 + 1u, "S12d: pairing (open %d pairings %u -> %u)", open, pr0,
+                       fake_peer.pairings);
+                stop_session("S12d stop");
+            }
+            nn = bthx_read_root_file("bt_hp_bonds.bin", now_img, sizeof(now_img));
+            SCHECK(nn > 0 && !(nn == gn && memcmp(now_img, bad, (size_t)gn) == 0),
+                   "S12d: the new pairing was not saved (the rejected bond file is still on the card, %d B)", nn);
+            peer_link_reset();
+            if (start_ready("S12d restart")) {
+                uint32_t pr1 = fake_peer.pairings;
+                bth_step("S12d reconnect", 90000u);
+                bool open = wait_link(BT_HP_LINK_OPEN, 20000);
+                bth_step_done();
+                SCHECK(open && fake_peer.pairings == pr1,
+                       "S12d: no reconnect with the saved bond after a restart (open %d msg %u pairings %u -> %u)", open,
+                       UI().msg, pr1, fake_peer.pairings);
+                stop_session("S12d restart stop");
+            }
         }
     }
 

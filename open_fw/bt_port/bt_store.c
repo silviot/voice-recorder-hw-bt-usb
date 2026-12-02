@@ -472,6 +472,19 @@ void bt_store_hold(int on)
     unlock();
 }
 
+int bt_store_hold_release(void)
+{
+    lock();
+    int was = g.hold;
+    g.hold = 0;
+    int flush = was && g.dirty;
+    unlock();
+    if (flush && g.have_p && g.p.request_flush != NULL) {
+        g.p.request_flush(g.p.ctx);       /* as nvs_commit(): the commit of the new bond was refused under the hold */
+    }
+    return was;
+}
+
 void bt_store_hold_nonempty(void)
 {
     lock();
