@@ -74,7 +74,7 @@ static const char *sound_mode_name(uint8_t lang, uint8_t mode)
 
 static const char *skip_mode_name(uint8_t lang, uint8_t mode)
 {
-    return ui_tr_lang(lang, mode == UI_SKIP_TRACK ? UI_STR_SKIP_TRACK : UI_STR_SKIP_SPEED);
+    return ui_tr_lang(lang, mode == UI_SKIP_TRACK ? UI_STR_SKIP_TRACK : UI_STR_SKIP_JUMP);
 }
 
 static const char *screen_off_name(uint8_t lang, uint8_t idx)
@@ -387,7 +387,7 @@ void ui_settings_defaults(ui_settings_t *cfg)
     cfg->vor_enabled    = 0u;
     cfg->brightness_idx = 3u;
     cfg->screen_off_idx = UI_SCR_OFF_30S;
-    cfg->skip_mode      = UI_SKIP_SPEED;
+    cfg->skip_mode      = UI_SKIP_JUMP;
     cfg->hp_vol         = 18u;
     cfg->spk_vol        = 18u;
 }
@@ -1794,23 +1794,13 @@ static lv_color_t tr_speaker_lv_color(uint8_t idx, uint16_t rgb565)
     return lv_color_hex(fallback[idx & 3u]);
 }
 
-static void format_vol_label(char *dst, size_t cap, const char *src_tag, uint8_t vol)
-{
-    uint32_t tenths = ((uint32_t)vol * 100u + 15u) / 31u;
-    if (tenths % 10u != 0u) {
-        lv_snprintf(dst, cap, "%s %u.%u", src_tag,
-                    (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
-    } else {
-        lv_snprintf(dst, cap, "%s %u", src_tag, (unsigned)(tenths / 10u));
-    }
-}
-
+/* The volume overlay: the output (BT, wired headphones, speaker) and the volume as 0%..100% in steps of 10. */
 static void format_model_vol(char *dst, size_t cap, const ui_model_t *m)
 {
     const char *tag = m->play_bt_audio ? "BT"
                     : (m->hp_plugged ? ui_icon_glyph(UI_ICON_HP) : ui_icon_glyph(UI_ICON_SPK));
     uint8_t     vol = m->play_bt_audio ? m->play_bt_vol : (m->hp_plugged ? m->cfg.hp_vol : m->cfg.spk_vol);
-    format_vol_label(dst, cap, tag, vol);
+    lv_snprintf(dst, cap, "%s %u%%", tag, ui_vol_pct(vol));
 }
 
 static void player_format_tag(const ui_model_t *m, char *tag, size_t cap)
@@ -1837,7 +1827,19 @@ static void format_speed(char *dst, size_t cap, int speed)
     lv_snprintf(dst, cap, "%s%d\xC3\x97", speed < 0 ? "\xE2\x88\x92" : "", speed < 0 ? -speed : speed);
 }
 
-static void bind_player_tr(const ui_model_t *m, bool entering)
+/* Seconds shown by the time readout. While the model holds the text (play_text_hold: the dial at UI_SPEED_CALM and
+ * faster) it keeps the value of the last render that did not; the progress bars always follow the live position. */
+static uint32_t s_play_text_sec;
+
+static uint32_t player_text_pos(const ui_model_t *m, uint32_t pos, uint32_t dur, bool entering)
+{
+    if (entering || !m->play_text_hold) {
+        s_play_text_sec = pos;
+    }
+    return (s_play_text_sec <= dur) ? s_play_text_sec : dur;
+}
+
+static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos)
 {
     uint32_t dur = m->play_file.duration_sec ? m->play_file.duration_sec : 1u;
     uint32_t pos = (m->play_pos_sec <= dur) ? m->play_pos_sec : dur;
@@ -1865,7 +1867,7 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
     set_changed_text_color(objects.ptr_bar_ic, lv_color_hex(ic_hex));
 
     char pos_s[12];
-    ui_format_duration(pos_s, (int)sizeof(pos_s), pos);
+    ui_format_duration(pos_s, (int)sizeof(pos_s), text_pos);
     int32_t pos_x = 2 + ic_w + 2;
     int32_t pos_w = lv_text_get_width(pos_s, (uint32_t)lv_strlen(pos_s), &ui_font_sm, 0);
     set_changed_x(objects.ptr_bar_l, pos_x);
@@ -1878,9 +1880,13 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
     if (m->play_vol_hi) {
         char vbuf[16];
         format_model_vol(vbuf, sizeof(vbuf), m);
+        int32_t vw = text_w(vbuf, &ui_font_sm) + 10;
         set_hidden(objects.ptr_spk_dot, true);
         set_hidden(objects.ptr_bar_sub, true);
         set_hidden(objects.ptr_vol_pill, false);
+        set_changed_x(objects.ptr_vol_pill, 138 - vw);
+        set_changed_width(objects.ptr_vol_pill, vw);
+        set_changed_width(objects.ptr_vol_lbl, vw);
         set_changed_text(objects.ptr_vol_lbl, vbuf);
     } else if (m->play_scrub_speed != 0) {
         char sbuf[24], spd[12];
@@ -1896,6 +1902,20 @@ static void bind_player_tr(const ui_model_t *m, bool entering)
         set_changed_width(objects.ptr_bar_sub, sub_w);
         set_changed_text(objects.ptr_bar_sub, sbuf);
         set_changed_text_color(objects.ptr_bar_sub, lv_color_hex(UI_HEX_AMBER));
+    } else if (m->play_jump != 0) {
+        /* a jump: "◀◀ 10s" / "▶▶ 10s" for a second, where the dial shows its speed */
+        char jbuf[24];
+        lv_snprintf(jbuf, sizeof(jbuf), "%s %ds",
+                    (m->play_jump > 0) ? "\xE2\x96\xB6\xE2\x96\xB6" : "\xE2\x97\x80\xE2\x97\x80", UI_JUMP_SEC);
+        int32_t sub_w = 139 - dot_x;
+        if (sub_w < 16) sub_w = 16;
+        set_hidden(objects.ptr_vol_pill, true);
+        set_hidden(objects.ptr_spk_dot, true);
+        set_hidden(objects.ptr_bar_sub, false);
+        set_changed_x(objects.ptr_bar_sub, dot_x);
+        set_changed_width(objects.ptr_bar_sub, sub_w);
+        set_changed_text(objects.ptr_bar_sub, jbuf);
+        set_changed_text_color(objects.ptr_bar_sub, lv_color_hex(UI_HEX_CYAN));
     } else {
         set_hidden(objects.ptr_vol_pill, true);
         if (m->tr_speaker_name[0] != '\0') {
@@ -2172,9 +2192,10 @@ static void bind_player(const ui_model_t *m, bool entering)
     uint32_t dur = m->play_file.duration_sec ? m->play_file.duration_sec : 1u;
     uint32_t pos = (m->play_pos_sec <= dur) ? m->play_pos_sec : dur;
     int32_t  pct = (int32_t)((pos * 100u) / dur);
+    uint32_t text_pos = player_text_pos(m, pos, dur, entering);
 
     if (m->play_has_transcript && !m->player_hide_cwx) {
-        bind_player_tr(m, entering);
+        bind_player_tr(m, entering, text_pos);
         return;
     }
 
@@ -2197,7 +2218,7 @@ static void bind_player(const ui_model_t *m, bool entering)
     ui_icon_t st_ic;
     uint16_t  st_c;
     char      left_txt[64];
-    int32_t   max_x = status_max_x(m, 0, 1);
+    int32_t   max_x = status_max_x(m, 0, 0);
 
     if (speed != 0) {
         st_ic = (speed > 0) ? UI_ICON_FFW : UI_ICON_REW;
@@ -2248,35 +2269,43 @@ static void bind_player(const ui_model_t *m, bool entering)
     bind_status_bar_ex(objects.play_bar, objects.play_bar_ic, objects.play_bar_l, objects.play_bar_sub,
                        objects.play_bar_r, objects.play_bar_hp, objects.play_batt,
                        objects.play_batt_fill, objects.play_batt_nub,
-                       m, UI_COL_BAR, st_c, st_ic, st_c, left_txt, NULL, NULL, 0, 1);
+                       m, UI_COL_BAR, st_c, st_ic, st_c, left_txt, NULL, NULL, 0, 0);
 
-    char dt_s[64], vbuf[16], pos_s[14], tmp[12], tot_s[16], ftxt[64];
-    format_model_vol(vbuf, sizeof(vbuf), m);
-    const char *pill_txt = vbuf;
-    if (speed != 0 && !m->play_vol_hi) {
-        /* Speed dial: the pill shows the speed; amber when seeking silently. */
+    /* The pill at the right of the title line is an overlay: the volume while it changes and for 1.5 s after
+     * (cyan), the speed in the dial (amber when seeking silently), "−10s" / "+10s" for a second after a jump.
+     * With no pill the title has the whole line. */
+    char dt_s[64], vbuf[20], pos_s[14], tmp[12], tot_s[16], ftxt[64];
+    int32_t title_w = 152;
+    vbuf[0] = '\0';
+    if (m->play_vol_hi) {
+        format_model_vol(vbuf, sizeof(vbuf), m);
+        set_changed_bg_color(objects.player_vol_pill, lv_color_hex(UI_HEX_CYAN));
+        set_changed_text_color(objects.player_vol_lbl, lv_color_hex(UI_HEX_BLACK));
+    } else if (speed != 0) {
         format_speed(vbuf, sizeof(vbuf), speed);
-        pill_txt = vbuf;
-        set_changed_text(objects.player_vol_lbl, pill_txt);
         set_changed_bg_color(objects.player_vol_pill, lv_color_hex(silent ? UI_HEX_AMBER : UI_HEX_TILE));
         set_changed_text_color(objects.player_vol_lbl, lv_color_hex(silent ? UI_HEX_BLACK : UI_HEX_AMBER));
-    } else {
-        set_changed_text(objects.player_vol_lbl, pill_txt);
-        set_changed_bg_color(objects.player_vol_pill, lv_color_hex(m->play_vol_hi ? UI_HEX_CYAN : UI_HEX_TILE));
-        set_changed_text_color(objects.player_vol_lbl, lv_color_hex(m->play_vol_hi ? UI_HEX_BLACK : UI_HEX_DIM));
+    } else if (m->play_jump != 0) {
+        lv_snprintf(vbuf, sizeof(vbuf), "%s%ds", (m->play_jump < 0) ? "\xE2\x88\x92" : "+", UI_JUMP_SEC);
+        set_changed_bg_color(objects.player_vol_pill, lv_color_hex(UI_HEX_TILE));
+        set_changed_text_color(objects.player_vol_lbl, lv_color_hex(UI_HEX_CYAN));
     }
-    int32_t vw = lv_text_get_width(pill_txt, (uint32_t)lv_strlen(pill_txt), &ui_font_sm, 0) + 12;
-    if (vw < 34) vw = 34;
-    if (vw > 52) vw = 52;
-    set_changed_x(objects.player_vol_pill, 156 - vw);
-    set_changed_width(objects.player_vol_pill, vw);
-    set_changed_width(objects.player_vol_lbl, vw);
+    if (vbuf[0] != '\0') {
+        int32_t vw = text_w(vbuf, &ui_font_sm) + 12;
+        if (vw < 34) vw = 34;
+        set_changed_x(objects.player_vol_pill, 156 - vw);
+        set_changed_width(objects.player_vol_pill, vw);
+        set_changed_width(objects.player_vol_lbl, vw);
+        set_changed_text(objects.player_vol_lbl, vbuf);
+        title_w = 156 - vw - 8;
+    }
+    set_hidden(objects.player_vol_pill, vbuf[0] == '\0');
 
     format_file_title(dt_s, (int)sizeof(dt_s), lang, &m->now, &m->play_file);
-    set_changed_width(objects.player_date, 156 - vw - 8);
+    set_changed_width(objects.player_date, title_w);
     set_changed_text(objects.player_date, dt_s);
 
-    ui_format_duration(pos_s, (int)sizeof(pos_s), pos);
+    ui_format_duration(pos_s, (int)sizeof(pos_s), text_pos);
     ui_format_duration(tmp, (int)sizeof(tmp), dur);
     lv_snprintf(tot_s, sizeof(tot_s), "/ %s", tmp);
     /* "02:00 / 03:12" keeps the eez layout. An h:mm:ss position is wider: the total follows it and the level
@@ -2317,18 +2346,24 @@ static void bind_player(const ui_model_t *m, bool entering)
                         ui_tr_lang(lang, UI_STR_PREV), ui_tr_lang(lang, (m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY),
                         ui_tr_lang(lang, UI_STR_NEXT));
         } else {
-            /* "◀ −1× · OK Pause · 2× ▶"; away from 1x OK reads "1×". A side
-             * at the end of the dial is left out. */
+            /* At 1x a tap jumps: "◀ 10s · OK Pause · 10s ▶" (holding the key enters the dial). In the dial
+             * the sides are the next speeds, "◀ 2× · OK 1× · 8× ▶", and a side at the end of the dial is
+             * left out. */
             int cur = speed ? speed : 1;
             int lo = ui_speed_step(cur, -1), hi = ui_speed_step(cur, 1);
             char ls[28] = "", rs[28] = "", ok[32];
-            if (lo != cur) {
-                format_speed(tmp, sizeof(tmp), lo);
-                lv_snprintf(ls, sizeof(ls), "\xE2\x97\x80 %s \xC2\xB7 ", tmp);
-            }
-            if (hi != cur) {
-                format_speed(tmp, sizeof(tmp), hi);
-                lv_snprintf(rs, sizeof(rs), " \xC2\xB7 %s \xE2\x96\xB6", tmp);
+            if (speed == 0) {
+                lv_snprintf(ls, sizeof(ls), "\xE2\x97\x80 %ds \xC2\xB7 ", UI_JUMP_SEC);
+                lv_snprintf(rs, sizeof(rs), " \xC2\xB7 %ds \xE2\x96\xB6", UI_JUMP_SEC);
+            } else {
+                if (lo != cur) {
+                    format_speed(tmp, sizeof(tmp), lo);
+                    lv_snprintf(ls, sizeof(ls), "\xE2\x97\x80 %s \xC2\xB7 ", tmp);
+                }
+                if (hi != cur) {
+                    format_speed(tmp, sizeof(tmp), hi);
+                    lv_snprintf(rs, sizeof(rs), " \xC2\xB7 %s \xE2\x96\xB6", tmp);
+                }
             }
             if (speed != 0) lv_snprintf(ok, sizeof(ok), "OK 1\xC3\x97");
             else lv_snprintf(ok, sizeof(ok), "OK %s", ui_tr_lang(lang, (m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY));

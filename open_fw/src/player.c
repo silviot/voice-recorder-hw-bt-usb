@@ -30,13 +30,14 @@ int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = b
 #endif
 
 /* A headset/unplug or BT disconnect/suspend event that pauses the player in this loop pass also drops a
- * play/pause, speed-dial, or track-change key of the same pass AND disarms any held release-edge key
- * (LEFT/RIGHT or CWX OK) so releasing that pre-unplug press cannot skip tracks or unpause onto the speaker. */
+ * play/pause, speed-dial, jump, or track-change key of the same pass AND disarms any held release-edge key
+ * (LEFT/RIGHT or CWX OK) so releasing that pre-unplug press cannot skip tracks, jump, or unpause onto the speaker. */
 static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
 {
     if (*act == PLAYER_ACT_PLAY_PAUSE || *act == PLAYER_ACT_SEEK_FWD ||
         *act == PLAYER_ACT_SEEK_BACK || *act == PLAYER_ACT_TRACK_PREV ||
-        *act == PLAYER_ACT_TRACK_NEXT) {
+        *act == PLAYER_ACT_TRACK_NEXT || *act == PLAYER_ACT_JUMP_BACK ||
+        *act == PLAYER_ACT_JUMP_FWD) {
         *act = PLAYER_ACT_NONE;
     }
     if (keys->held == KEY_LEFT || keys->held == KEY_RIGHT ||
@@ -396,6 +397,7 @@ void player_keys_init(player_keys_t *s, key_id_t initial, uint32_t now_ms)
     s->track_first = 0u;
     s->has_cwx     = 0u;
     s->hold_fired  = 0u;
+    s->dial        = 0u;
 }
 
 void player_keys_set_mode(player_keys_t *s, uint8_t track_first, uint8_t has_cwx)
@@ -407,9 +409,18 @@ void player_keys_set_mode(player_keys_t *s, uint8_t track_first, uint8_t has_cwx
     uint8_t cw = has_cwx ? 1u : 0u;
     if (s->track_first != tf || s->has_cwx != cw) {
         key_id_t held = s->held;
+        uint8_t  dial = s->dial;
         player_keys_init(s, held, s->held_since);
         s->track_first = tf;
         s->has_cwx     = cw;
+        s->dial        = dial;
+    }
+}
+
+void player_keys_set_dial(player_keys_t *s, uint8_t dial)
+{
+    if (s) {
+        s->dial = dial ? 1u : 0u;
     }
 }
 
@@ -417,9 +428,11 @@ static void player_keys_resync(player_keys_t *s, key_id_t initial, uint32_t now_
 {
     uint8_t tf = s->track_first;
     uint8_t cw = s->has_cwx;
+    uint8_t dl = s->dial;
     player_keys_init(s, initial, now_ms);
     s->track_first = tf;
     s->has_cwx     = cw;
+    s->dial        = dl;
 }
 
 /* Pocket lock (display off): the keys that still act; any other key reads as an unknown one and is ignored. */
@@ -459,9 +472,12 @@ player_action_t player_keys_tick(player_keys_t *s, uint32_t now_ms)
             if (time_reached(now_ms, s->next_repeat)) s->next_repeat = now_ms + PLAYER_TRACK_REPEAT_MS;
             return seek_action(s->held);
         }
+        /* Jump mode. A press at 1x that is still down after PLAYER_TRACK_HOLD_MS enters the dial (hold_fired);
+         * a press in the dial stepped it already. Both then step again every PLAYER_KEY_STEP_MS. */
+        s->repeat     = s->hold_fired;
+        s->hold_fired = 1u;
         s->next_repeat += PLAYER_KEY_STEP_MS;
         if (time_reached(now_ms, s->next_repeat)) s->next_repeat = now_ms + PLAYER_KEY_STEP_MS;
-        s->repeat = 1u;
         return seek_action(s->held);
     }
     if (s->held == KEY_ENTER && s->has_cwx && !s->hold_fired) {
@@ -487,6 +503,11 @@ player_action_t player_keys_edge(player_keys_t *s, key_id_t key, uint32_t now_ms
             rel_act = prev_hold_fired
                     ? PLAYER_ACT_SEEK_STOP
                     : ((prev_held == KEY_RIGHT) ? PLAYER_ACT_TRACK_NEXT : PLAYER_ACT_TRACK_PREV);
+        } else if (prev_held == KEY_LEFT || prev_held == KEY_RIGHT) {
+            /* jump mode: a tap at 1x jumps on release; after a hold or a dial step the release is silent */
+            if (!prev_hold_fired) {
+                rel_act = (prev_held == KEY_RIGHT) ? PLAYER_ACT_JUMP_FWD : PLAYER_ACT_JUMP_BACK;
+            }
         } else if (s->has_cwx && prev_held == KEY_ENTER && !prev_hold_fired) {
             rel_act = PLAYER_ACT_PLAY_PAUSE;
         }
@@ -520,8 +541,15 @@ player_action_t player_keys_edge(player_keys_t *s, key_id_t key, uint32_t now_ms
             s->next_repeat = now_ms + PLAYER_TRACK_HOLD_MS;
             return rel_act;
         }
-        s->next_repeat = now_ms + PLAYER_KEY_STEP_MS;
-        return (rel_act != PLAYER_ACT_NONE) ? rel_act : seek_action(key);
+        if (s->dial) {
+            /* in the dial: step on press, as the dial always did */
+            s->hold_fired  = 1u;
+            s->next_repeat = now_ms + PLAYER_KEY_STEP_MS;
+            return (rel_act != PLAYER_ACT_NONE) ? rel_act : seek_action(key);
+        }
+        /* at 1x: wait for the release (jump) or PLAYER_TRACK_HOLD_MS (into the dial) */
+        s->next_repeat = now_ms + PLAYER_TRACK_HOLD_MS;
+        return rel_act;
     default:
         s->ignore = 1u;
         return rel_act;
@@ -580,6 +608,18 @@ static void player_seek_to_frame(const wav_stream_info_t *winfo, uint64_t target
         off64 = (uint64_t)winfo->data_bytes;
     }
     *data_off = (uint32_t)off64;
+}
+
+uint32_t player_jump_target(uint32_t pos, uint32_t total, uint32_t sample_rate, int dir, uint32_t jump_sec)
+{
+    uint64_t step = (uint64_t)jump_sec * sample_rate;
+    if (pos > total) {
+        pos = total;
+    }
+    if (dir < 0) {
+        return (step >= pos) ? 0u : (uint32_t)(pos - step);
+    }
+    return (step >= (uint64_t)(total - pos)) ? total : (uint32_t)(pos + step);
 }
 
 int64_t player_scrub_advance(int64_t pos, uint32_t total, int speed, uint32_t sample_rate,
@@ -1177,6 +1217,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     player_keys_set_mode(&keys, (m->player_track_first || m->cfg.skip_mode == UI_SKIP_TRACK) ? 1u : 0u,
                          has_cwx != 0);
     m->play_vol_hi              = 0u;
+    m->play_text_hold           = 0u;
+    m->play_jump                = 0;
 #if PLAYER_BT
     m->play_bt_audio            = aout_is_bt() ? 1u : 0u;
     m->play_bt_vol              = volume;
@@ -1217,6 +1259,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     uint32_t last_anim_ms    = 0u;
     uint32_t last_tr_sig     = 0u;
     uint32_t last_vol_ms     = 0u;
+    uint32_t last_jump_ms    = 0u;   /* 0: no jump to show */
+    int8_t   jump_dir        = 0;
+    uint32_t last_text_ms    = 0u;   /* when the text that follows the position was last redrawn */
     uint32_t toast_until     = 0u;
 #if PLAYER_BT
     if (spk_only_toast) {
@@ -1249,7 +1294,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         uint32_t now = millis();
         int show_player = ui_poll_power_button(UI_SCR_PLAYER, m, now);
         if (show_player && !prev_show_player) {
-            ui_dirty = 1;
+            ui_dirty     = 1;
+            last_text_ms = now - UI_CALM_TEXT_MS;   /* the display is back: its text is due, also at 16x and faster */
         }
         prev_show_player = show_player;
         if (toast_until != 0u && (int32_t)(now - toast_until) >= 0) {
@@ -1259,6 +1305,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
         player_action_t act = PLAYER_ACT_NONE;
         uint32_t act_t_ms = now;
+        /* one action a pass, so the gestures see the dial as the last action left it */
+        player_keys_set_dial(&keys, (scrub.speed && scrub.target != 1) ? 1u : 0u);
         if (seek_stop_pending && (uint32_t)(now - seek_stop_at) > 120u) {
             seek_stop_pending = 0u;
         }
@@ -1371,6 +1419,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
              * VOL key steps from the headset's value instead of jumping back. Absolute volume itself is known only
              * once the AVRCP capabilities arrive, often after playback started (silicon 2026-11-25: ~1.3 s late):
              * then the PCM gain goes back to unity, or the headset's own volume would attenuate a second time. */
+            if (bt_hp_vol31() != volume) {
+                last_vol_ms = now ? now : 1u;       /* show it like a VOL key */
+            }
             volume = bt_hp_vol31();
             abs_on = bt_hp_abs_vol();
             PLAYER_SET_VOL(volume);
@@ -1476,9 +1527,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     act = (!paused && !eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE;
                     break;
                 case BT_HP_KEY_TOGGLE:   act = PLAYER_ACT_PLAY_PAUSE; break;   /* = OK: at another speed, back to 1x */
-                /* FORWARD / BACKWARD = track skip when track_first, otherwise a speed dial step */
-                case BT_HP_KEY_NEXT:     act = keys.track_first ? PLAYER_ACT_TRACK_NEXT : PLAYER_ACT_SEEK_FWD; keys.repeat = 0u; break;
-                case BT_HP_KEY_PREV:     act = keys.track_first ? PLAYER_ACT_TRACK_PREV : PLAYER_ACT_SEEK_BACK; keys.repeat = 0u; break;
+                /* FORWARD / BACKWARD = track skip when track_first, otherwise what a tap on RIGHT / LEFT does:
+                 * a jump at 1x, a step in the speed dial */
+                case BT_HP_KEY_NEXT:
+                    act = keys.track_first ? PLAYER_ACT_TRACK_NEXT : keys.dial ? PLAYER_ACT_SEEK_FWD : PLAYER_ACT_JUMP_FWD;
+                    keys.repeat = 0u;
+                    break;
+                case BT_HP_KEY_PREV:
+                    act = keys.track_first ? PLAYER_ACT_TRACK_PREV : keys.dial ? PLAYER_ACT_SEEK_BACK : PLAYER_ACT_JUMP_BACK;
+                    keys.repeat = 0u;
+                    break;
                 case BT_HP_KEY_VOL_UP:   act = PLAYER_ACT_VOL_UP; break;
                 case BT_HP_KEY_VOL_DOWN: act = PLAYER_ACT_VOL_DOWN; break;
                 default: break;
@@ -1501,7 +1559,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                  /* the speed dial unpauses too (audible speeds write to the ring) */
                  ((act == PLAYER_ACT_SEEK_FWD || act == PLAYER_ACT_SEEK_BACK) && !scrub.speed && (paused || eof_reached) &&
                   !(!keys.track_first && !has_cwx && m->cfg.skip_mode == UI_SKIP_TRACK) &&
-                  !(eof_reached && act == PLAYER_ACT_SEEK_FWD))) &&
+                  !(eof_reached && act == PLAYER_ACT_SEEK_FWD)) ||
+                 /* a jump back from the end plays again */
+                 (act == PLAYER_ACT_JUMP_BACK && eof_reached)) &&
                 ((aout_is_bt() && !bt_hp_stream_ready()) || aout_route() == AOUT_ROUTE_NONE)) {
                 /* nothing would drain the ring: stay paused (NONE: the session detached under a headphones-only file,
                  * STEP10 C15; reopening the file picks a route again) */
@@ -1515,6 +1575,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
 #endif
 
         int file_dir = 0; /* -1: previous file, +1: next file */
+        int jump_end = 0; /* a jump forward ran into the end of the file in this pass */
+        if ((act == PLAYER_ACT_JUMP_BACK || act == PLAYER_ACT_JUMP_FWD) && scrub.speed && scrub.target != 1) {
+            /* the dial started under a tap (a headset key): the release steps it */
+            act = (act == PLAYER_ACT_JUMP_FWD) ? PLAYER_ACT_SEEK_FWD : PLAYER_ACT_SEEK_BACK;
+        }
         if (act == PLAYER_ACT_BACK) {
             ret_code = 0;
             s_player_last_user_exit = 1u;
@@ -1563,11 +1628,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
             ui_dirty = 1;
         } else if (act == PLAYER_ACT_VOL_UP || act == PLAYER_ACT_VOL_DOWN) {
-            if (act == PLAYER_ACT_VOL_UP && volume < 31u) {
-                volume++;
-            } else if (act == PLAYER_ACT_VOL_DOWN && volume > 0u) {
-                volume--;
-            }
+            /* 10 steps (0 %..100 %) on the 32 levels; a level off the grid goes to the nearest step that way */
+            volume = ui_vol_step(volume, (act == PLAYER_ACT_VOL_UP) ? 1 : -1);
 #if PLAYER_BT
             if (aout_is_bt()) {
                 bt_hp_set_vol31(volume);             /* bt_vol (AVRCP absolute volume when the headset has it) */
@@ -1589,6 +1651,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 if (!m->player_hide_cwx) {
                     last_tr_sig = 0u;
                 }
+                last_text_ms = now - UI_CALM_TEXT_MS;   /* the other view: draw its text now, also at 16x and faster */
                 ui_dirty = 1;
             }
         } else if (act == PLAYER_ACT_SEEK_STOP) {
@@ -1627,11 +1690,52 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             }
         } else if (act == PLAYER_ACT_TRACK_NEXT) {
             file_dir = 1;
+        } else if (act == PLAYER_ACT_JUMP_BACK || act == PLAYER_ACT_JUMP_FWD) {
+            /* A tap at 1x, playing or paused: UI_JUMP_SEC back or forward, clamped to the file. Paused stays
+             * paused. Past the end is the End state (and the next track in an autoplay folder); from the end,
+             * back plays the last seconds again and forward is the next file, as RIGHT at the end always was. */
+            int fwd = act == PLAYER_ACT_JUMP_FWD;
+            if (eof_reached && fwd) {
+                file_dir = 1;
+            } else {
+                if (scrub.speed) {
+                    /* Still handing over to 1x: finish now, then jump from the heard position. */
+                    scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
+                }
+                uint32_t heard  = eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames);
+                uint32_t target = player_jump_target(heard, winfo.total_samples, winfo.sample_rate,
+                                                     fwd ? 1 : -1, UI_JUMP_SEC);
+                aout_flush();
+                buf_pos = buf_frames = 0u;
+                if (target >= winfo.total_samples) {
+                    PA_SET(0);
+                    aout_set_mute(1);
+                    paused        = 0;
+                    eof_reached   = 1;
+                    played_frames = winfo.total_samples;
+                    data_off      = winfo.data_bytes;
+                    skip_frames   = 0u;
+                    peak_l_pct    = 0u;
+                    peak_r_pct    = 0u;
+                    jump_end      = 1;
+                } else {
+                    player_seek_to_frame(&winfo, (uint64_t)target, &data_off, &played_frames);
+                    skip_frames = target - played_frames;
+                    eof_reached = 0;
+                    aout_set_mute(paused);
+                    PA_SET((!hp_in && !paused) ? 1 : 0);
+                }
+                last_tr_sig  = 0u;
+                jump_dir     = fwd ? 1 : -1;
+                last_jump_ms = now ? now : 1u;
+                ui_dirty     = 1;
+            }
         } else if (act == PLAYER_ACT_SEEK_BACK || act == PLAYER_ACT_SEEK_FWD) {
             int fwd = act == PLAYER_ACT_SEEK_FWD;
             int cur = scrub.speed ? scrub.target : 1;
-            /* In !track_first mode, a fresh RIGHT press at the end skips to the next file.
-             * In track_first mode, SEEK_BACK/SEEK_FWD only arrive on hold >= 350 ms and always scrub. */
+            /* In !track_first mode, RIGHT at the end skips to the next file (a tap arrives as JUMP_FWD above,
+             * this is the hold). In track_first mode, SEEK_BACK/SEEK_FWD only arrive on hold >= 350 ms and
+             * always scrub. */
             if (!keys.track_first && eof_reached && fwd && cur == 1) {
                 if (!keys.repeat) file_dir = 1;
             } else if (!unplug && !(eof_reached && fwd && cur == 1) && !(keys.repeat && cur == 1 && (paused || eof_reached))) {
@@ -1840,7 +1944,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         /* Folder marked with .autoplay: the end of the track (fully drained; also
          * when the speed dial ran into it, since the dial hands the end over to
          * the normal path above) moves straight on to the next track. */
-        if (!eof_before_refill && eof_reached && m->play_autoplay && m->play_has_next) {
+        if (((!eof_before_refill && eof_reached) || jump_end) && m->play_autoplay && m->play_has_next) {
             ret_code = PLAYER_RC_AUTO_NEXT;
             break;
         }
@@ -1851,10 +1955,20 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             ui_dispatch_tick();
         }
 
+        /* Calmer text at high speed: from UI_SPEED_CALM up, the text that follows the position (the time readout,
+         * the transcript lines) is redrawn only every UI_CALM_TEXT_MS. A key still redraws at once (ui_dirty):
+         * the speed pill and the footer answer it, the held text waits for its turn. The turn itself is a
+         * redraw of its own, so the text moves every UI_CALM_TEXT_MS and not on the next 120 ms redraw. */
+        int calm     = scrub.speed && (scrub.target >= UI_SPEED_CALM || scrub.target <= -UI_SPEED_CALM);
+        int text_due = !calm || (uint32_t)(now - last_text_ms) >= UI_CALM_TEXT_MS;
+        if (calm && text_due) {
+            ui_dirty = 1;
+        }
+
         /* Fast zero-I/O transcript word tracking (~33 Hz from RAM pager cache) */
         int tr_populated = 0;
         uint32_t tr_pos_ms = 0u;
-        if (show_player && has_cwx == 1 && !m->player_hide_cwx && !ui_dirty &&
+        if (show_player && has_cwx == 1 && !m->player_hide_cwx && !ui_dirty && text_due &&
             (uint32_t)(now - last_tr_poll_ms) >= 30u) {
             last_tr_poll_ms = now;
             uint32_t heard = eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames);
@@ -1905,7 +2019,15 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             m->play_dur_ms      = dur_ms;
             m->play_state       = scrub.speed ? 0u : eof_reached ? 2u : (paused ? 1u : 0u);
             m->play_scrub_speed = (int8_t)(scrub.speed && scrub.target != 1 ? scrub.target : 0);
-            m->play_vol_hi      = (last_vol_ms != 0u && (uint32_t)(now - last_vol_ms) < 1500u) ? 1u : 0u;
+            m->play_vol_hi      = (last_vol_ms != 0u && (uint32_t)(now - last_vol_ms) < PLAYER_VOL_SHOW_MS) ? 1u : 0u;
+            if (last_jump_ms != 0u && (uint32_t)(now - last_jump_ms) >= PLAYER_JUMP_SHOW_MS) {
+                last_jump_ms = 0u;
+            }
+            m->play_jump        = last_jump_ms ? jump_dir : 0;
+            m->play_text_hold   = text_due ? 0u : 1u;
+            if (text_due) {
+                last_text_ms = now;
+            }
 #if PLAYER_BT
             m->play_bt_audio    = aout_is_bt() ? 1u : 0u;
             m->play_bt_vol      = volume;
@@ -1916,7 +2038,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             m->play_vu_l        = (paused || eof_reached || scrub.speed) ? 0u : peak_l_pct;
             m->play_vu_r        = (paused || eof_reached || scrub.speed) ? 0u : peak_r_pct;
 
-            if (show_player && has_cwx == 1 && !m->player_hide_cwx && !tr_populated) {
+            if (show_player && has_cwx == 1 && !m->player_hide_cwx && !tr_populated && text_due) {
                 uint32_t cwx_ms = pos_ms;
                 if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                     cwx_ms = g_player_cwx.duration_ms;
@@ -1952,6 +2074,8 @@ playback_done:
         m->play_pos_sec = frames_to_ms(heard, winfo.sample_rate) / 1000u;
     }
     aout_stop();
+    m->play_text_hold = 0u;
+    m->play_jump      = 0;
     if (!any_audio_decoded || !any_audio_submitted) {
         m->play_file.filename[0] = '\0';
         m->play_state            = 0u;

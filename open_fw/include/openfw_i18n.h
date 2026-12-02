@@ -126,7 +126,7 @@ typedef enum {
     UI_STR_SND_CLARITY,
     UI_STR_SND_BYPASS,
     UI_STR_SKIP_TRACK,
-    UI_STR_SKIP_SPEED,
+    UI_STR_SKIP_JUMP,       /* "Jump" in English; "10s" (UI_JUMP_SEC) where the row label already means jump */
     UI_STR_NEVER,
     UI_STR_ON,
     UI_STR_OFF,

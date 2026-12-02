@@ -5052,7 +5052,7 @@ static void adjust_setting(int idx, int delta, uint32_t now_ms)
         g_cfg_dirty |= CFG_DIRTY_SETTINGS;
         break;
     case 6: /* Skip */
-        g_ui.cfg.skip_mode = (g_ui.cfg.skip_mode == UI_SKIP_TRACK) ? UI_SKIP_SPEED : UI_SKIP_TRACK;
+        g_ui.cfg.skip_mode = (g_ui.cfg.skip_mode == UI_SKIP_TRACK) ? UI_SKIP_JUMP : UI_SKIP_TRACK;
         g_cfg_dirty |= CFG_DIRTY_SETTINGS;
         break;
     case 7: /* Language */

@@ -177,7 +177,7 @@ int main(int argc, char **argv)
 
     if (strcmp(cmd, "save_settings_and_loc") == 0) {
         uint8_t lang = (argc > 3) ? (uint8_t)atoi(argv[3]) : UI_LANG_EN;
-        uint8_t skip_mode = (argc > 4) ? (uint8_t)atoi(argv[4]) : UI_SKIP_SPEED;
+        uint8_t skip_mode = (argc > 4) ? (uint8_t)atoi(argv[4]) : UI_SKIP_JUMP;
         ui_settings_t cfg = {
             .lang = lang, .mic_gain = 20u, .sound_mode = 1u, .channels = 2u,
             .vor_enabled = 0u, .brightness_idx = 3u, .screen_off_idx = 1u,

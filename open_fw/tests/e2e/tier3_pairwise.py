@@ -443,10 +443,14 @@ def t3_16(w: Path) -> Tuple[bool, str]:
 
 
 def t3_17(w: Path) -> Tuple[bool, str]:
-    """#17 + #9 + #16: /record-ns/Meeting.wav with UI_SKIP_TRACK vs UI_SKIP_SPEED."""
+    """#17 + #9 + #16: /record-ns/Meeting.wav with UI_SKIP_TRACK vs UI_SKIP_JUMP."""
     r_spd = ec.run_json_cmd([str(ec.PROBES.get_player_probe()), "speed_mode_keys"])
     r_trk = ec.run_json_cmd([str(ec.PROBES.get_player_m4_probe())])
-    ok = r_spd["act_130"] == r_spd["want_seek_fwd"] and r_trk["tap150"]["rel"] == r_trk["ACT_TRACK_NEXT"]
+    ok = (
+        r_spd["act_130"] == 0 and r_spd["rel_230"] == r_spd["want_jump_fwd"]
+        and r_spd["dial_130"] == r_spd["want_seek_fwd"]
+        and r_trk["tap150"]["rel"] == r_trk["ACT_TRACK_NEXT"]
+    )
     return ok, f"spd={r_spd}, trk={r_trk['tap150']}"
 
 
@@ -556,7 +560,7 @@ def _build_settings_bin(skip_mode: int = 0) -> bytes:
         0,           # vor_enabled
         3,           # brightness_idx
         1,           # screen_off_idx
-        skip_mode,   # skip_mode (0=UI_SKIP_SPEED, 2=UI_SKIP_TRACK)
+        skip_mode,   # skip_mode (0=UI_SKIP_JUMP, 2=UI_SKIP_TRACK)
         18,          # hp_vol
         18,          # spk_vol
         b"\x00\x00",

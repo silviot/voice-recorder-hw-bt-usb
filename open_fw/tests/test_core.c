@@ -3077,7 +3077,7 @@ static void run_exfat_img_test(const char *path)
     ui_settings_t cfg_def = {
         .lang = UI_LANG_EN, .mic_gain = 20u, .sound_mode = 0u, .channels = 2u,
         .vor_enabled = 0u, .brightness_idx = 3u, .screen_off_idx = UI_SCR_OFF_30S,
-        .skip_mode = UI_SKIP_SPEED, .hp_vol = 18u, .spk_vol = 18u
+        .skip_mode = UI_SKIP_JUMP, .hp_vol = 18u, .spk_vol = 18u
     };
     ui_settings_t cfg_load = cfg_def;
     char     last_name[32] = "UNCHANGED";
@@ -3113,7 +3113,7 @@ static void run_exfat_img_test(const char *path)
     assert(ui_persist_load(&vol3, &cfg_load, last_name, &last_resume, &has_last) == 0);
     assert(cfg_load.lang == UI_LANG_EN && cfg_load.mic_gain == 31u && cfg_load.sound_mode == AUDIO_DSP_VOICE_CLARITY);
     assert(cfg_load.channels == 2u && cfg_load.vor_enabled == 1u && cfg_load.brightness_idx == 3u);
-    assert(cfg_load.screen_off_idx == UI_SCR_OFF_30S && cfg_load.skip_mode == UI_SKIP_SPEED);
+    assert(cfg_load.screen_off_idx == UI_SCR_OFF_30S && cfg_load.skip_mode == UI_SKIP_JUMP);
     assert(cfg_load.hp_vol == 31u && cfg_load.spk_vol == 31u);
     assert(has_last == 0 && last_resume == 0u && last_name[0] == '\0');
 

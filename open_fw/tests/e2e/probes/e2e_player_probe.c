@@ -138,7 +138,9 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(cmd, "speed_mode_keys") == 0) {
-        /* Test baseline press-edge speed mode (t=100ms + 30ms debounce) */
+        /* Jump mode (track_first == 0), RIGHT down at t=100 ms, up at t=200 ms (30 ms debounce each way).
+         * At 1x the press is silent and the debounced release (230 ms) is a 10 s jump; in the speed dial the
+         * debounced press (130 ms) steps the dial and the release is silent. */
         player_keys_t k;
         player_keys_init(&k, KEY_NONE, 0u);
         player_keys_step(&k, KEY_NONE, 99u);
@@ -146,8 +148,23 @@ int main(int argc, char **argv)
         int act_at_129 = (int)player_keys_step(&k, KEY_RIGHT, 129u);
         int act_at_130 = (int)player_keys_step(&k, KEY_RIGHT, 130u);
         int act_rel    = (int)player_keys_step(&k, KEY_NONE, 200u);
-        printf("{\"act_100\":%d,\"act_129\":%d,\"act_130\":%d,\"act_rel\":%d,\"want_seek_fwd\":%d}\n",
-               act_at_100, act_at_129, act_at_130, act_rel, (int)PLAYER_ACT_SEEK_FWD);
+        int rel_229    = (int)player_keys_step(&k, KEY_NONE, 229u);
+        int rel_230    = (int)player_keys_step(&k, KEY_NONE, 230u);
+
+        player_keys_init(&k, KEY_NONE, 0u);
+        player_keys_set_dial(&k, 1u);
+        player_keys_step(&k, KEY_NONE, 99u);
+        int dial_100 = (int)player_keys_step(&k, KEY_RIGHT, 100u);
+        int dial_129 = (int)player_keys_step(&k, KEY_RIGHT, 129u);
+        int dial_130 = (int)player_keys_step(&k, KEY_RIGHT, 130u);
+        (void)player_keys_step(&k, KEY_NONE, 200u);
+        int dial_rel = (int)player_keys_step(&k, KEY_NONE, 230u);
+        printf("{\"act_100\":%d,\"act_129\":%d,\"act_130\":%d,\"act_rel\":%d,\"rel_229\":%d,\"rel_230\":%d,"
+               "\"dial_100\":%d,\"dial_129\":%d,\"dial_130\":%d,\"dial_rel\":%d,"
+               "\"want_seek_fwd\":%d,\"want_jump_fwd\":%d}\n",
+               act_at_100, act_at_129, act_at_130, act_rel, rel_229, rel_230,
+               dial_100, dial_129, dial_130, dial_rel,
+               (int)PLAYER_ACT_SEEK_FWD, (int)PLAYER_ACT_JUMP_FWD);
         return 0;
     }
 

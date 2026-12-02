@@ -145,18 +145,24 @@ typedef enum {
 #define UI_LIST_ROWS      12        /* UI_SCR_LIST rows (title + 3 visible, scrolled) */
 
 typedef enum {
-    UI_SKIP_SPEED = 0,       /* LEFT/RIGHT step the player speed dial */
-    UI_SKIP_LEGACY_10_30,    /* old 10/30 s skip setting, loaded as UI_SKIP_SPEED */
-    UI_SKIP_TRACK,           /* LEFT/RIGHT change file */
+    UI_SKIP_JUMP = 0,        /* LEFT/RIGHT tap: jump UI_JUMP_SEC; hold: the player speed dial (settings.bin value 0) */
+    UI_SKIP_LEGACY_10_30,    /* old 10/30 s skip setting, loaded as UI_SKIP_JUMP */
+    UI_SKIP_TRACK,           /* LEFT/RIGHT tap: change file; hold: scrub */
 } ui_skip_mode_t;
+
+#define UI_JUMP_SEC 10       /* one LEFT/RIGHT tap at 1x; the "10s" texts in ui_i18n.c say the same number */
 
 /* Player speed dial: signed playback speed, no 0. |speed| <= 4 is audible,
  * 8x and above seek silently. Returns the next speed toward dir (+1/-1),
- * clamped at the ends. */
+ * clamped at the ends. From UI_SPEED_CALM up the position moves too fast to
+ * read, so the text that follows it is redrawn only every UI_CALM_TEXT_MS. */
 #define UI_SPEED_SILENT 8
+#define UI_SPEED_CALM   16
+#define UI_SPEED_MAX    64
+#define UI_CALM_TEXT_MS 500u
 static inline int ui_speed_step(int speed, int dir)
 {
-    static const int8_t ladder[] = { -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32 };
+    static const int8_t ladder[] = { -64, -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32, 64 };
     const int n = (int)(sizeof(ladder) / sizeof(ladder[0]));
     int i = 0;
     while (i < n - 1 && ladder[i] < speed) i++;
@@ -165,6 +171,37 @@ static inline int ui_speed_step(int speed, int dir)
     if (i < 0) i = 0;
     if (i > n - 1) i = n - 1;
     return ladder[i];
+}
+
+/* Player volume: 10 steps shown as 0 %..100 % on the 32 hardware levels (settings.bin keeps the level 0..31).
+ * Step s sits at level round(s * 31 / 10): 0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31. */
+#define UI_VOL_STEPS 10u
+static inline uint8_t ui_vol_step_level(unsigned step)
+{
+    if (step > UI_VOL_STEPS) step = UI_VOL_STEPS;
+    return (uint8_t)((step * 31u + UI_VOL_STEPS / 2u) / UI_VOL_STEPS);
+}
+/* The percent shown for a level: the nearest step (a level off the grid reads as the step next to it). */
+static inline unsigned ui_vol_pct(unsigned level)
+{
+    if (level > 31u) level = 31u;
+    return ((level * UI_VOL_STEPS + 15u) / 31u) * (100u / UI_VOL_STEPS);
+}
+/* One VOL+ (dir > 0) or VOL- press: the next step that way, clamped at 0 and 31. From a level off the grid
+ * (an old settings.bin, a headset's own volume) that is the nearest step in the direction of the key. */
+static inline uint8_t ui_vol_step(unsigned level, int dir)
+{
+    if (level > 31u) level = 31u;
+    if (dir > 0) {
+        for (unsigned s = 0u; s <= UI_VOL_STEPS; s++) {
+            if (ui_vol_step_level(s) > level) return ui_vol_step_level(s);
+        }
+        return 31u;
+    }
+    for (unsigned s = UI_VOL_STEPS + 1u; s-- > 0u;) {
+        if (ui_vol_step_level(s) < level) return ui_vol_step_level(s);
+    }
+    return 0u;
 }
 
 typedef enum {
@@ -183,9 +220,9 @@ typedef struct {
     uint8_t vor_enabled;    /* 0=Off (default), 1=On */
     uint8_t brightness_idx; /* 0..4 => 20,40,60,80(def),100% */
     uint8_t screen_off_idx; /* ui_screen_off_t (default 30s) */
-    uint8_t skip_mode;      /* ui_skip_mode_t (default 5/10s) */
-    uint8_t hp_vol;         /* 0..31 (default 18) */
-    uint8_t spk_vol;        /* 0..31 (default 18) */
+    uint8_t skip_mode;      /* ui_skip_mode_t (default UI_SKIP_JUMP) */
+    uint8_t hp_vol;         /* 0..31 (default 18); the player moves it on the ui_vol_step() grid */
+    uint8_t spk_vol;        /* 0..31 (default 18); the player moves it on the ui_vol_step() grid */
 } ui_settings_t;
 
 #define UI_MARK_NONE    0u
@@ -313,12 +350,14 @@ typedef struct {
     uint32_t       play_pos_ms;      /* millisecond playback position for smooth progress */
     uint32_t       play_dur_ms;      /* millisecond duration for smooth progress */
     uint8_t        play_state;       /* 0=Playing, 1=Paused, 2=End */
-    int8_t         play_scrub_speed; /* speed dial: 0=1x normal, else -32..-1, 2..32 */
-    uint8_t        play_vol_hi;      /* 1 for 1.5s after VOL+/- */
+    int8_t         play_scrub_speed; /* speed dial: 0=1x normal, else -64..-1, 2..64 */
+    uint8_t        play_vol_hi;      /* 1 while the volume changes and for 1.5 s after: the volume overlay shows */
     uint8_t        play_bt_audio;    /* 1 when routed over BT headphones */
     uint8_t        play_bt_vol;      /* 0..31 BT headphone volume */
     uint8_t        play_vu_l;
     uint8_t        play_vu_r;
+    uint8_t        play_text_hold;   /* 1: the time readout keeps what it showed (dial at UI_SPEED_CALM and faster:
+                                      * the player clears it every UI_CALM_TEXT_MS; play_pos_sec itself stays live) */
     int            play_has_transcript;
     uint8_t        play_has_prev;    /* set by caller: a previous file exists */
     uint8_t        play_has_next;    /* set by caller: a next file exists */
@@ -326,6 +365,7 @@ typedef struct {
     uint8_t        play_is_shuffle;  /* 1 when playing via Music Shuffle all */
     uint8_t        player_hide_cwx;  /* 1 to hide .cwx text view and show standard player */
     uint8_t        player_track_first;/* 1 for release-edge PREV/NEXT track skip + hold scrub */
+    int8_t         play_jump;        /* -1 / +1 for 1 s after a UI_JUMP_SEC jump back / forward, else 0 */
     uint16_t       play_item_idx;    /* 1-based chapter/track index */
     uint16_t       play_item_total;  /* folder chapter/track count (or total shuffle tracks) */
     char           play_ctx_tag[16]; /* e.g. "3/10" or "🔀" */

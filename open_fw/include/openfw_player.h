@@ -20,9 +20,15 @@
  *                 and holding >= PLAYER_OK_HOLD_MS toggles the .cwx view once.
  *   BACK          leave the player
  *   VOL+/VOL-     one step on press, then auto-repeat while held
- *   LEFT/RIGHT    in speed mode (track_first == 0): press steps the speed dial
- *                 (-32x .. -1x, 1x .. 32x, see ui_speed_step()), repeating every
- *                 PLAYER_KEY_STEP_MS while held. In track-first mode (track_first != 0):
+ *   LEFT/RIGHT    in jump mode (track_first == 0, Books and Recordings with Skip: Jump):
+ *                 at 1x (dial == 0, playing or paused) a tap, released before
+ *                 PLAYER_TRACK_HOLD_MS, jumps UI_JUMP_SEC back / forward on release
+ *                 (JUMP_BACK/FWD); holding PLAYER_TRACK_HOLD_MS enters the speed dial that
+ *                 way (SEEK_BACK/FWD) and steps it again every PLAYER_KEY_STEP_MS while held.
+ *                 In the dial (dial != 0, see player_keys_set_dial()) a press steps the speed
+ *                 at once (-64x .. -1x, 1x .. 64x, see ui_speed_step()) and repeats every
+ *                 PLAYER_KEY_STEP_MS while held; the dial stays until OK.
+ *                 In track-first mode (track_first != 0, Music or Skip: Track):
  *                 release < PLAYER_TRACK_HOLD_MS skips tracks (TRACK_PREV/NEXT), while
  *                 holding >= PLAYER_TRACK_HOLD_MS enters the speed dial (repeating every
  *                 PLAYER_TRACK_REPEAT_MS) and release emits SEEK_STOP.
@@ -30,12 +36,14 @@
  * so the OK press that opened the player does not trigger anything.
  */
 #define PLAYER_KEY_DEBOUNCE_MS      30u
-#define PLAYER_KEY_STEP_MS         600u  /* LEFT/RIGHT held: repeat period (speed mode) */
-#define PLAYER_TRACK_HOLD_MS       350u  /* LEFT/RIGHT held: enter speed dial (track_first) */
+#define PLAYER_KEY_STEP_MS         600u  /* LEFT/RIGHT held: repeat period (jump mode) */
+#define PLAYER_TRACK_HOLD_MS       350u  /* LEFT/RIGHT: a shorter press is a tap, a longer one enters the speed dial */
 #define PLAYER_TRACK_REPEAT_MS     500u  /* LEFT/RIGHT held: repeat period (track_first) */
 #define PLAYER_OK_HOLD_MS          500u  /* OK held: toggle .cwx view when has_cwx != 0 */
 #define PLAYER_KEY_REPEAT_DELAY_MS 400u  /* VOL press -> first repeat */
 #define PLAYER_KEY_REPEAT_MS       100u  /* VOL repeat period */
+#define PLAYER_VOL_SHOW_MS        1500u  /* the volume overlay stays this long after the last change */
+#define PLAYER_JUMP_SHOW_MS       1000u  /* "-10s" / "+10s" stays this long after a jump */
 
 typedef enum {
     PLAYER_ACT_NONE = 0,
@@ -43,12 +51,14 @@ typedef enum {
     PLAYER_ACT_BACK,
     PLAYER_ACT_VOL_UP,
     PLAYER_ACT_VOL_DOWN,
-    PLAYER_ACT_SEEK_BACK,   /* LEFT press or hold repeat */
-    PLAYER_ACT_SEEK_FWD,    /* RIGHT press or hold repeat */
+    PLAYER_ACT_SEEK_BACK,   /* LEFT: speed dial step (hold from 1x, press in the dial, hold repeat) */
+    PLAYER_ACT_SEEK_FWD,    /* RIGHT: speed dial step (hold from 1x, press in the dial, hold repeat) */
     PLAYER_ACT_TRACK_PREV,  /* LEFT release <350ms (track_first) or AVRCP PREV */
     PLAYER_ACT_TRACK_NEXT,  /* RIGHT release <350ms (track_first) or AVRCP NEXT */
     PLAYER_ACT_SEEK_STOP,   /* LEFT/RIGHT release after hold_fired (track_first) */
     PLAYER_ACT_TOGGLE_CWX,  /* OK hold >=500ms when has_cwx != 0 */
+    PLAYER_ACT_JUMP_BACK,   /* LEFT release <350ms at 1x (jump mode): UI_JUMP_SEC back */
+    PLAYER_ACT_JUMP_FWD,    /* RIGHT release <350ms at 1x (jump mode): UI_JUMP_SEC forward */
 } player_action_t;
 
 typedef struct {
@@ -61,11 +71,14 @@ typedef struct {
     uint8_t  repeat;       /* the last LEFT/RIGHT action was a hold repeat */
     uint8_t  track_first;  /* 1: LEFT/RIGHT release <350ms skips track, hold scrubs */
     uint8_t  has_cwx;      /* 1: OK hold >=500ms emits PLAYER_ACT_TOGGLE_CWX */
-    uint8_t  hold_fired;   /* current held key already fired its hold action */
+    uint8_t  hold_fired;   /* current held key already fired its hold action (jump mode: or acted on press) */
+    uint8_t  dial;         /* 1: the speed dial is away from 1x, LEFT/RIGHT act on press (jump mode) */
 } player_keys_t;
 
 void            player_keys_init(player_keys_t *s, key_id_t initial, uint32_t now_ms);
 void            player_keys_set_mode(player_keys_t *s, uint8_t track_first, uint8_t has_cwx);
+/* Tell the gestures whether the speed dial is away from 1x; a key already held keeps the meaning it was pressed with. */
+void            player_keys_set_dial(player_keys_t *s, uint8_t dial);
 player_action_t player_keys_tick(player_keys_t *s, uint32_t now_ms);
 player_action_t player_keys_edge(player_keys_t *s, key_id_t key, uint32_t now_ms);
 player_action_t player_keys_step(player_keys_t *s, key_id_t raw, uint32_t now_ms);
@@ -91,6 +104,12 @@ int player_dir_has_autoplay(exfat_vol_t *vol, const char *dir_path);
  */
 int player_autoplay_next_index(const ui_file_entry_t *files, const char *dirs,
                                unsigned dir_stride, int count, int idx);
+
+/*
+ * A UI_JUMP_SEC jump: the frame jump_sec seconds before (dir < 0) or after (dir > 0) pos, clamped to
+ * [0, total] (total = the end of the file).
+ */
+uint32_t player_jump_target(uint32_t pos, uint32_t total, uint32_t sample_rate, int dir, uint32_t jump_sec);
 
 /*
  * Silent seek clock (|speed| >= UI_SPEED_SILENT): move pos (a frame boundary in

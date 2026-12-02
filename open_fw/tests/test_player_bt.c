@@ -389,6 +389,56 @@ static void bt_held_release_hook(const ui_model_t *m)
     }
 }
 
+/* Jump mode (Books / Recordings, Skip: Jump) on the headset route: the headset's previous / next keys are taps
+ * (10 s jumps), its volume keys step the 10 % grid on bt_vol, and a volume the headset sets itself is followed
+ * and shown. Each stage checks the redraw that follows the one before. */
+static int bt_jump_stage = 0;
+static void bt_jump_vol_hook(const ui_model_t *m)
+{
+    switch (bt_jump_stage) {
+    case 0:
+        assert(m->play_jump == 0 && m->play_vol_hi == 0u && m->play_scrub_speed == 0);
+        if (m->play_state == 0u && m->play_pos_ms >= 3000u) {
+            pending_bt_key = BT_HP_KEY_PREV;        /* 10 s back from 0:03: clamped to 0:00, still playing */
+            bt_jump_stage = 1;
+        }
+        break;
+    case 1:
+        assert(m->play_jump == -1 && m->play_state == 0u && m->play_scrub_speed == 0 && m->play_pos_ms < 300u);
+        pending_bt_key = BT_HP_KEY_VOL_UP;          /* 18 (off the grid) -> 19 = 60 % */
+        bt_jump_stage = 2;
+        break;
+    case 2:
+        assert(bt_vol31 == 19u && m->play_bt_vol == 19u && m->play_vol_hi == 1u);
+        pending_bt_key = BT_HP_KEY_VOL_UP;          /* -> 22 = 70 % */
+        bt_jump_stage = 3;
+        break;
+    case 3:
+        assert(bt_vol31 == 22u && m->play_bt_vol == 22u && m->play_vol_hi == 1u);
+        bt_vol31 = 10u;                             /* the headset sets its own volume (absolute volume) */
+        bt_jump_stage = 4;
+        break;
+    case 4:
+        assert(m->play_bt_vol == 10u && m->play_vol_hi == 1u);   /* followed, and shown like a key */
+        pending_bt_key = BT_HP_KEY_VOL_DOWN;        /* 10 is off the grid: the next step down is 9 = 30 % */
+        bt_jump_stage = 5;
+        break;
+    case 5:
+        assert(bt_vol31 == 9u && m->play_bt_vol == 9u && m->play_vol_hi == 1u);
+        pending_bt_key = BT_HP_KEY_NEXT;            /* 10 s forward in a 6 s file: End */
+        bt_jump_stage = 6;
+        break;
+    case 6:
+        assert(m->play_state == 2u && m->play_jump == 1 && m->play_scrub_speed == 0);
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        bt_jump_stage = 7;
+        break;
+    default:
+        break;
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -601,5 +651,56 @@ int main(void)
         aout_set_src_channels(2u);
     }
     puts("[OK] Headphones BT disconnect / remote suspend disarms held release-edge KEY_RIGHT (track_first=1)");
+
+    /* Jump mode over the headset: AVRCP previous / next jump 10 s, the volume moves on the 10 % grid */
+    {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        uint32_t frames6 = 6u * RATE;
+        uint32_t bytes6 = frames6 * 2u;
+        channels = 1;
+        file_size = 44u + bytes6;
+        assert(file_size <= sizeof(recording));
+        assert(!wav_build_header(recording, RATE, 1, 16, bytes6));
+        for (unsigned i = 0; i < frames6; i++) {
+            uint16_t s = (uint16_t)sample(i, 0);
+            recording[44u + i * 2u] = (uint8_t)s;
+            recording[44u + i * 2u + 1u] = (uint8_t)(s >> 8);
+        }
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        m.player_track_first = 0u;                  /* Books / Recordings with Skip: Jump */
+        m.play_has_prev = 1u;
+        m.play_has_next = 1u;
+        now_ms = 0;
+        time_limit_ms = 60000;
+        ended = 0;
+        stall_on = 0;
+        exit_on_eof = 0;
+        bt_jump_stage = 0;
+        bt_vol31 = 18u;
+        bt_tick_hook = bt_jump_vol_hook;
+        bt_reset_dev_keys();
+        pending_bt_key = BT_HP_KEY_NONE;
+        pending_bt_pev = 0u;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        bt_ready = 1;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);   /* BACK: neither key changed file */
+        assert(bt_jump_stage == 7);
+        assert(m.play_state == 2u && m.play_file.resume_sec == 0u);
+        assert(m.cfg.spk_vol == 10u && m.cfg.hp_vol == 12u);                 /* the headset's volume is its own */
+        assert(m.play_jump == 0 && m.play_text_hold == 0u);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        bt_vol31 = 18u;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Headphones, jump mode: headset previous / next jump 10 s (clamped at 0:00 and at the end), headset and "
+         "player volume on the 10 % grid, a volume set by the headset is followed and shown");
     return 0;
 }

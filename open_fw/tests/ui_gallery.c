@@ -1,7 +1,7 @@
 /*
  * UI gallery and text-fit audit for the Cassini OpenFW 160x80 UI (host program).
  *
- * Renders about 250 UI states per language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
+ * Renders about 280 UI states per language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
  * screens, lcd_st7735s.c behind the LCD mock) and, for every state:
  *   - optionally writes the panel as a 160x80 PPM (tools/ui_gallery_sheets.py turns them into contact sheets);
  *   - walks the LVGL object tree and reports every visible label whose text does not fit (see audit_label()).
@@ -830,7 +830,7 @@ static void sweep_player(uint8_t lang)
     show(UI_SCR_PLAYER, &m, "player_end");
     m.play_has_next = 0;
     show(UI_SCR_PLAYER, &m, "player_end_last");
-    static const int8_t speeds[] = { 2, 4, 8, 16, 32, -1, -2, -4, -8, -16, -32 };
+    static const int8_t speeds[] = { 2, 4, 8, 16, 32, 64, -1, -2, -4, -8, -16, -32, -64 };
     for (unsigned k = 0; k < sizeof(speeds); k++) {
         char tag[40];
         m = fresh(lang);
@@ -838,15 +838,48 @@ static void sweep_player(uint8_t lang)
         snprintf(tag, sizeof(tag), "player_speed_%s%d", speeds[k] < 0 ? "rev" : "", abs(speeds[k]));
         show(UI_SCR_PLAYER, &m, tag);
     }
+    /* The volume overlay: only while the volume changes (play_vol_hi), in percent, with the output. The title
+     * makes room for it and has the whole line again when it goes. */
     m = fresh(lang);
-    m.play_vol_hi = 1;
     m.hp_plugged = 1;
+    show(UI_SCR_PLAYER, &m, "player_hp");            /* no overlay: the headphone icon is in the status bar */
+    m.play_vol_hi = 1;
     show(UI_SCR_PLAYER, &m, "player_vol_hp");
+    m.cfg.hp_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_vol_hp_100");
     m.hp_plugged = 0;
     show(UI_SCR_PLAYER, &m, "player_vol_spk");
+    m.cfg.spk_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_vol_spk_100");   /* the widest text */
+    m.cfg.spk_vol = 0;
+    show(UI_SCR_PLAYER, &m, "player_vol_spk_0");
     m.play_bt_audio = 1;
     m.play_bt_vol = 31;
     show(UI_SCR_PLAYER, &m, "player_vol_bt");
+    m.play_bt_vol = 16;
+    m.hp_plugged = 1;                                /* output Both with the jack in */
+    show(UI_SCR_PLAYER, &m, "player_vol_bt_hp");
+    m = fresh(lang);
+    m.play_vol_hi = 1;
+    m.play_scrub_speed = -64;
+    show(UI_SCR_PLAYER, &m, "player_vol_at_rev64");  /* the volume wins over the speed pill */
+    m = fresh(lang);
+    m.play_file = k_recs_long[0];
+    m.play_vol_hi = 1;
+    m.cfg.spk_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_vol_title_long");
+    /* A jump: "-10s" / "+10s" for a second, playing or paused */
+    m = fresh(lang);
+    m.play_jump = -1;
+    show(UI_SCR_PLAYER, &m, "player_jump_back");
+    m.play_jump = 1;
+    show(UI_SCR_PLAYER, &m, "player_jump_fwd");
+    m.play_state = 1;
+    m.play_jump = -1;
+    show(UI_SCR_PLAYER, &m, "player_jump_back_paused");
+    m.play_state = 0;
+    m.play_vol_hi = 1;
+    show(UI_SCR_PLAYER, &m, "player_jump_vol");      /* the volume wins over the jump */
     m = fresh(lang);
     m.cfg.skip_mode = UI_SKIP_TRACK;
     show(UI_SCR_PLAYER, &m, "player_trackmode");
@@ -890,6 +923,15 @@ static void sweep_player(uint8_t lang)
     show(UI_SCR_PLAYER, &m, "player_1h");
     m.play_scrub_speed = -8;
     show(UI_SCR_PLAYER, &m, "player_1h_rev8");
+    m.play_scrub_speed = -64;
+    show(UI_SCR_PLAYER, &m, "player_1h_rev64");
+    m.play_scrub_speed = 64;
+    m.play_text_hold = 1;                            /* held text (16x and faster) draws like any other */
+    show(UI_SCR_PLAYER, &m, "player_1h_64_held");
+    m.play_text_hold = 0;
+    m.play_scrub_speed = 0;
+    m.play_jump = 1;
+    show(UI_SCR_PLAYER, &m, "player_1h_jump_fwd");
     m = fresh(lang);
     m.play_file = k_recs[4];
     m.play_pos_sec = 36000 + 125;
@@ -904,10 +946,30 @@ static void sweep_player(uint8_t lang)
     show(UI_SCR_PLAYER, &m, "player_tr");
     m.play_vol_hi = 1;
     show(UI_SCR_PLAYER, &m, "player_tr_vol");
+    m.cfg.spk_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_tr_vol_100");
+    m.hp_plugged = 1;
+    m.cfg.hp_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_tr_vol_hp_100");
+    m.hp_plugged = 0;
+    m.play_bt_audio = 1;
+    m.play_bt_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_tr_vol_bt");
+    m.play_bt_audio = 0;
+    m.cfg.spk_vol = 18;
     m.play_vol_hi = 0;
     m.play_scrub_speed = -4;
     show(UI_SCR_PLAYER, &m, "player_tr_rev4");
+    m.play_scrub_speed = 64;
+    show(UI_SCR_PLAYER, &m, "player_tr_64");
+    m.play_scrub_speed = -64;
+    show(UI_SCR_PLAYER, &m, "player_tr_rev64");
     m.play_scrub_speed = 0;
+    m.play_jump = -1;
+    show(UI_SCR_PLAYER, &m, "player_tr_jump_back");
+    m.play_jump = 1;
+    show(UI_SCR_PLAYER, &m, "player_tr_jump_fwd");
+    m.play_jump = 0;
     m.play_state = 1;
     show(UI_SCR_PLAYER, &m, "player_tr_paused");
     m = fresh(lang);
@@ -921,6 +983,15 @@ static void sweep_player(uint8_t lang)
     m.play_item_idx = 3;
     m.play_item_total = 10;
     show(UI_SCR_PLAYER, &m, "player_tr_1h_tag");
+    m.play_scrub_speed = -64;
+    show(UI_SCR_PLAYER, &m, "player_tr_1h_rev64");
+    m.play_scrub_speed = 0;
+    m.play_jump = -1;
+    show(UI_SCR_PLAYER, &m, "player_tr_1h_jump_back");
+    m.play_jump = 0;
+    m.play_vol_hi = 1;
+    m.cfg.spk_vol = 31;
+    show(UI_SCR_PLAYER, &m, "player_tr_1h_vol_100");
     m = fresh(lang);
     tr_model(&m);
     m.play_has_transcript = 2;

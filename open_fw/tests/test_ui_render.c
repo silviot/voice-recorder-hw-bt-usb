@@ -826,16 +826,41 @@ static void check_m3_ui(const ui_model_t *base)
         pm.play_item_idx = 3u;
         pm.play_item_total = 10u;
         strcpy(pm.play_ctx_title, "Jekyll Hyde");
+        pm.hp_plugged = 0;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.play_bar_l), "3/10 \xC2\xB7 Jekyll Hyde") == 0);
+
+        /* wired headphones: the icon is back in the player's status bar (the volume pill no longer says it).
+         * It takes 11 px from the book title next to it, which is shortened to end before the icon. */
         pm.hp_plugged = 1u;
         ui_render_screen(UI_SCR_PLAYER, &pm);
-
-        assert(lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
-        assert(strstr(lv_label_get_text(objects.play_bar_l), "3/10 \xC2\xB7 Jekyll Hyde") != NULL);
-        assert(strncmp(lv_label_get_text(objects.player_date), "Dr Jekyll Was Quite", 19) == 0);
-        assert(strstr(lv_label_get_text(objects.player_date), "...") != NULL);
-        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "\xEE\x80\x86 5.8") == 0);
+        assert(!lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.play_bar_hp), "\xEE\x80\x86") == 0);
+        assert(strncmp(lv_label_get_text(objects.play_bar_l), "3/10 \xC2\xB7 Jekyll", 14) == 0);
+        lv_obj_update_layout(objects.play_bar);
+        assert(lv_obj_get_x(objects.play_bar_l) + lv_text_get_width(lv_label_get_text(objects.play_bar_l),
+                   (uint32_t)strlen(lv_label_get_text(objects.play_bar_l)), &ui_font_sm, 0)
+               <= lv_obj_get_x(objects.play_bar_hp));
+        /* no volume pill at 1x: the title has the whole line and this one now fits without "..." */
+        assert(lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_get_style_width(objects.player_date, LV_PART_MAIN) == 152);
+        assert(strcmp(lv_label_get_text(objects.player_date), "Dr Jekyll Was Quite at Ease") == 0);
+        assert(lv_text_get_width("Dr Jekyll Was Quite at Ease", 27u, &ui_font_sm, 0) <= 152);
         assert(strcmp(lv_label_get_text(objects.player_footer),
-                      "\xE2\x97\x80 \xE2\x88\x92" "1\xC3\x97 \xC2\xB7 OK Pause \xC2\xB7 2\xC3\x97 \xE2\x96\xB6") == 0);
+                      "\xE2\x97\x80 10s \xC2\xB7 OK Pause \xC2\xB7 10s \xE2\x96\xB6") == 0);
+        /* while the volume changes the pill is up and the title makes room for it */
+        pm.play_vol_hi = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(!lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "\xEE\x80\x86 60%") == 0);
+        assert(lv_obj_get_style_width(objects.player_date, LV_PART_MAIN) ==
+               lv_obj_get_style_x(objects.player_vol_pill, LV_PART_MAIN) - 8);
+        pm.play_vol_hi = 0u;
+        pm.hp_plugged  = 0u;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
 
         /* Shorter chapter title with title_off fits completely without ellipsis */
         strcpy(pm.play_file.filename, "03_The_Carew_Case.wav");
@@ -1526,10 +1551,134 @@ int main(int argc, char **argv)
     m.play_bt_vol   = 31u;
     m.play_vol_hi   = 1u;
     ui_render_screen(UI_SCR_PLAYER, &m);
-    assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "BT 10") == 0);
+    assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "BT 100%") == 0);
     m.play_bt_audio = 0u;
     m.play_bt_vol   = 0u;
     m.play_vol_hi   = 0u;
+
+    /* 5a: the pill on the title line is an overlay: volume in percent (with the output), a jump, the speed */
+    {
+        ui_model_t vm = m;
+        const lv_font_t *pf = lv_obj_get_style_text_font(objects.player_vol_lbl, LV_PART_MAIN);
+        /* nothing to show: hidden, and the title has the whole line */
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_get_style_width(objects.player_date, LV_PART_MAIN) == 152);
+        uint32_t no_pill_px = g_written_pixels;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(g_written_pixels == no_pill_px);                 /* and an unchanged model redraws nothing */
+
+        /* every level 0..31 on each output: the percent of its 10 % step, text inside the pill, pill on screen,
+         * and the title ends 8 px before the pill */
+        static const uint8_t grid[11] = { 0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31 };
+        vm.play_vol_hi = 1u;
+        for (int out = 0; out < 3; out++) {
+            static const char *const tag[3] = { "SPK", "\xEE\x80\x86", "BT" };
+            vm.hp_plugged    = (out == 1);
+            vm.play_bt_audio = (out == 2) ? 1u : 0u;
+            for (unsigned v = 0; v <= 31u; v++) {
+                char want[24];
+                unsigned step = 0;
+                for (unsigned k = 1; k <= 10u; k++) {
+                    if (abs((int)grid[k] - (int)v) < abs((int)grid[step] - (int)v) ||
+                        (abs((int)grid[k] - (int)v) == abs((int)grid[step] - (int)v) && grid[k] > grid[step])) step = k;
+                }
+                vm.cfg.spk_vol = (uint8_t)((out == 0) ? v : 1u);
+                vm.cfg.hp_vol  = (uint8_t)((out == 1) ? v : 2u);
+                vm.play_bt_vol = (uint8_t)((out == 2) ? v : 4u);
+                ui_render_screen(UI_SCR_PLAYER, &vm);
+                snprintf(want, sizeof(want), "%s %u%%", tag[out], step * 10u);
+                if (strcmp(lv_label_get_text(objects.player_vol_lbl), want) != 0) {
+                    fprintf(stderr, "volume pill out=%d level=%u: \"%s\" != \"%s\"\n", out, v,
+                            lv_label_get_text(objects.player_vol_lbl), want);
+                    assert(0);
+                }
+                int32_t px = lv_obj_get_style_x(objects.player_vol_pill, LV_PART_MAIN);
+                int32_t pw = lv_obj_get_style_width(objects.player_vol_pill, LV_PART_MAIN);
+                assert(!lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+                assert(px + pw == 156 && px >= 80);
+                assert(lv_text_get_width(want, (uint32_t)strlen(want), pf, 0) + 8 <= pw);
+                assert(lv_obj_get_style_width(objects.player_vol_lbl, LV_PART_MAIN) == pw);
+                assert(lv_obj_get_style_width(objects.player_date, LV_PART_MAIN) == px - 8);
+                assert(lv_color_eq(lv_obj_get_style_bg_color(objects.player_vol_pill, LV_PART_MAIN),
+                                   lv_color_hex(UI_HEX_CYAN)));
+            }
+        }
+        /* the saved default (18, off the grid) reads 60 %; 1 reads 0 %, 30 reads 100 % */
+        vm.hp_plugged = 0; vm.play_bt_audio = 0u; vm.cfg.spk_vol = 18u;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "SPK 60%") == 0);
+
+        /* a jump: "−10s" / "+10s" in cyan on the quiet pill; the volume wins while both are up, and so does
+         * the dial's speed */
+        vm.play_vol_hi = 0u;
+        vm.play_jump   = -1;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(!lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "\xE2\x88\x92" "10s") == 0);
+        assert(lv_color_eq(lv_obj_get_style_bg_color(objects.player_vol_pill, LV_PART_MAIN), lv_color_hex(UI_HEX_TILE)));
+        assert(lv_color_eq(lv_obj_get_style_text_color(objects.player_vol_lbl, LV_PART_MAIN), lv_color_hex(UI_HEX_CYAN)));
+        assert(strcmp(lv_label_get_text(objects.play_bar_l), "Playing") == 0);     /* still 1x: no dial header */
+        vm.play_jump = 1;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "+10s") == 0);
+        vm.play_state = 1u;                                                          /* paused: the same */
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "+10s") == 0);
+        assert(strcmp(lv_label_get_text(objects.play_bar_l), "Paused") == 0);
+        vm.play_state  = 0u;
+        vm.play_vol_hi = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "SPK 60%") == 0);
+        vm.play_vol_hi = 0u;
+        vm.play_scrub_speed = 2;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "2\xC3\x97") == 0);
+        vm.play_scrub_speed = 0;
+        vm.play_jump = 0;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_get_style_width(objects.player_date, LV_PART_MAIN) == 152);
+
+        /* wired headphones show in the status bar again, also while the headset plays (BT + jack) */
+        vm.hp_plugged = 1;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(!lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
+        vm.hp_plugged = 0;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(lv_obj_has_flag(objects.play_bar_hp, LV_OBJ_FLAG_HIDDEN));
+
+        /* Calm text: with play_text_hold the time readout keeps what it showed, the progress bar follows */
+        vm.play_file.duration_sec = 3600u;
+        vm.play_pos_sec = 100u;
+        vm.play_scrub_speed = 16;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_pos), "01:40") == 0);
+        int32_t bar0 = lv_bar_get_value(objects.player_prog);
+        vm.play_pos_sec   = 1900u;
+        vm.play_text_hold = 1u;
+        vm.play_scrub_speed = 32;                               /* a key in between: pill and footer answer */
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_pos), "01:40") == 0);
+        assert(lv_bar_get_value(objects.player_prog) > bar0);
+        assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "32\xC3\x97") == 0);
+        assert(strstr(lv_label_get_text(objects.player_footer), "64\xC3\x97") != NULL);
+        vm.play_pos_sec   = 2000u;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_pos), "01:40") == 0);
+        vm.play_text_hold = 0u;                                 /* its turn (every 500 ms) */
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_pos), "33:20") == 0);
+        /* a held model on a screen that was not showing the player draws the real position */
+        ui_render_screen(UI_SCR_HOME, &vm);
+        vm.play_pos_sec   = 2500u;
+        vm.play_text_hold = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &vm);
+        assert(strcmp(lv_label_get_text(objects.player_pos), "41:40") == 0);
+        vm.play_text_hold = 0u;
+        vm.play_scrub_speed = 0;
+        ui_render_screen(UI_SCR_PLAYER, &m);
+    }
 
     /* Windowed CPU1 IPC file slice (files_offset / files_cap) preserves full file_count/index */
     {
@@ -1560,14 +1709,18 @@ int main(int argc, char **argv)
     /* 5b: Player speed dial: speed pill, header state, and dial footer */
     {
         static const struct { int8_t speed; uint8_t state; const char *pill, *head, *foot; } dial[] = {
-            {   0, 0u, NULL,   "Playing", "\xE2\x97\x80 \xE2\x88\x92" "1\xC3\x97 \xC2\xB7 OK Pause \xC2\xB7 2\xC3\x97 \xE2\x96\xB6" },
-            {   0, 1u, NULL,   "Paused",  "\xE2\x97\x80 \xE2\x88\x92" "1\xC3\x97 \xC2\xB7 OK Play \xC2\xB7 2\xC3\x97 \xE2\x96\xB6" },
+            {   0, 0u, NULL,   "Playing", "\xE2\x97\x80 10s \xC2\xB7 OK Pause \xC2\xB7 10s \xE2\x96\xB6" },
+            {   0, 1u, NULL,   "Paused",  "\xE2\x97\x80 10s \xC2\xB7 OK Play \xC2\xB7 10s \xE2\x96\xB6" },
             {   2, 0u, "2\xC3\x97", "Fast", "\xE2\x97\x80 1\xC3\x97 \xC2\xB7 OK 1\xC3\x97 \xC2\xB7 4\xC3\x97 \xE2\x96\xB6" },
             {  -4, 0u, "\xE2\x88\x92" "4\xC3\x97", "Reverse",
                "\xE2\x97\x80 \xE2\x88\x92" "8\xC3\x97 \xC2\xB7 OK 1\xC3\x97 \xC2\xB7 \xE2\x88\x92" "2\xC3\x97 \xE2\x96\xB6" },
             {  16, 0u, "16\xC3\x97", "Seeking", "\xE2\x97\x80 8\xC3\x97 \xC2\xB7 OK 1\xC3\x97 \xC2\xB7 32\xC3\x97 \xE2\x96\xB6" },
-            {  32, 0u, "32\xC3\x97", "Seeking", "\xE2\x97\x80 16\xC3\x97 \xC2\xB7 OK 1\xC3\x97" },
-            { -32, 0u, "\xE2\x88\x92" "32\xC3\x97", "Seeking", "OK 1\xC3\x97 \xC2\xB7 \xE2\x88\x92" "16\xC3\x97 \xE2\x96\xB6" },
+            {  32, 0u, "32\xC3\x97", "Seeking", "\xE2\x97\x80 16\xC3\x97 \xC2\xB7 OK 1\xC3\x97 \xC2\xB7 64\xC3\x97 \xE2\x96\xB6" },
+            { -32, 0u, "\xE2\x88\x92" "32\xC3\x97", "Seeking",
+               "\xE2\x97\x80 \xE2\x88\x92" "64\xC3\x97 \xC2\xB7 OK 1\xC3\x97 \xC2\xB7 \xE2\x88\x92" "16\xC3\x97 \xE2\x96\xB6" },
+            /* 64x is the end of the dial both ways: that side of the footer is left out */
+            {  64, 0u, "64\xC3\x97", "Seeking", "\xE2\x97\x80 32\xC3\x97 \xC2\xB7 OK 1\xC3\x97" },
+            { -64, 0u, "\xE2\x88\x92" "64\xC3\x97", "Seeking", "OK 1\xC3\x97 \xC2\xB7 \xE2\x88\x92" "32\xC3\x97 \xE2\x96\xB6" },
         };
         for (size_t i = 0; i < sizeof(dial) / sizeof(dial[0]); i++) {
             m.play_scrub_speed = dial[i].speed;
@@ -1579,8 +1732,19 @@ int main(int argc, char **argv)
                         lv_label_get_text(objects.player_footer), dial[i].foot);
                 assert(0);
             }
-            if (dial[i].pill) assert(strcmp(lv_label_get_text(objects.player_vol_lbl), dial[i].pill) == 0);
-            else assert(strstr(lv_label_get_text(objects.player_vol_lbl), "\xC3\x97") == NULL); /* volume */
+            if (dial[i].pill) {
+                /* the speed pill: shown, its text inside it (the widest is "−64×"), amber when seeking silently */
+                int32_t pw = lv_obj_get_style_width(objects.player_vol_pill, LV_PART_MAIN);
+                int silent = dial[i].speed >= UI_SPEED_SILENT || dial[i].speed <= -UI_SPEED_SILENT;
+                assert(!lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
+                assert(strcmp(lv_label_get_text(objects.player_vol_lbl), dial[i].pill) == 0);
+                assert(lv_text_get_width(dial[i].pill, (uint32_t)strlen(dial[i].pill), &ui_font_sm, 0) + 8 <= pw);
+                assert(lv_obj_get_style_x(objects.player_vol_pill, LV_PART_MAIN) + pw == 156);
+                assert(lv_color_eq(lv_obj_get_style_bg_color(objects.player_vol_pill, LV_PART_MAIN),
+                                   lv_color_hex(silent ? UI_HEX_AMBER : UI_HEX_TILE)));
+            } else {
+                assert(lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));   /* 1x: no pill */
+            }
             int32_t fw = lv_text_get_width(dial[i].foot, (uint32_t)strlen(dial[i].foot),
                                            lv_obj_get_style_text_font(objects.player_footer, LV_PART_MAIN), 0);
             assert(fw <= 156);
@@ -1590,7 +1754,7 @@ int main(int argc, char **argv)
         ui_render_screen(UI_SCR_PLAYER, &m);
         assert(strcmp(lv_label_get_text(objects.player_footer),
                       "\xE2\x97\x80 Prev \xC2\xB7 OK Pause \xC2\xB7 \xE2\x96\xB6 Next") == 0);
-        m.cfg.skip_mode = UI_SKIP_SPEED;
+        m.cfg.skip_mode = UI_SKIP_JUMP;
         /* Every language's dial header word fits where the longest play state does. */
         const lv_font_t *hf = lv_obj_get_style_text_font(objects.play_bar_l, LV_PART_MAIN);
         for (uint8_t lang = 0u; lang < (uint8_t)UI_LANG_COUNT; lang++) {
@@ -1718,10 +1882,73 @@ int main(int argc, char **argv)
     m.play_bt_audio = 1u;
     m.play_bt_vol   = 31u;
     ui_render_screen(UI_SCR_PLAYER, &m);
-    assert(strcmp(lv_label_get_text(objects.ptr_vol_lbl), "BT 10") == 0);
+    assert(strcmp(lv_label_get_text(objects.ptr_vol_lbl), "BT 100%") == 0);
+    /* the widest volume text fits the status bar pill on each output */
+    {
+        static const char *const widest[3] = { "SPK 100%", "\xEE\x80\x86 100%", "BT 100%" };
+        const int hp0 = m.hp_plugged;
+        const uint8_t spk0 = m.cfg.spk_vol, hpv0 = m.cfg.hp_vol;
+        for (int out = 0; out < 3; out++) {
+            m.play_bt_audio = (out == 2) ? 1u : 0u;
+            m.hp_plugged    = (out == 1);
+            m.cfg.spk_vol   = 31u;
+            m.cfg.hp_vol    = 31u;
+            ui_render_screen(UI_SCR_PLAYER, &m);
+            assert(strcmp(lv_label_get_text(objects.ptr_vol_lbl), widest[out]) == 0);
+            assert(lv_text_get_width(widest[out], (uint32_t)strlen(widest[out]), &ui_font_sm, 0) + 4
+                   <= lv_obj_get_style_width(objects.ptr_vol_pill, LV_PART_MAIN));
+        }
+        m.hp_plugged  = hp0;
+        m.cfg.spk_vol = spk0;
+        m.cfg.hp_vol  = hpv0;
+    }
     m.play_bt_audio    = 0u;
     m.play_bt_vol      = 0u;
     m.play_vol_hi      = 0u;
+    /* a jump shows where the dial shows its speed, in cyan; the volume pill wins over it */
+    m.play_jump = -1;
+    ui_render_screen(UI_SCR_PLAYER, &m);
+    assert(lv_obj_has_flag(objects.ptr_vol_pill, LV_OBJ_FLAG_HIDDEN));
+    assert(!lv_obj_has_flag(objects.ptr_bar_sub, LV_OBJ_FLAG_HIDDEN));
+    assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "\xE2\x97\x80\xE2\x97\x80 10s") == 0);
+    assert(lv_color_eq(lv_obj_get_style_text_color(objects.ptr_bar_sub, LV_PART_MAIN), lv_color_hex(UI_HEX_CYAN)));
+    m.play_jump = 1;
+    ui_render_screen(UI_SCR_PLAYER, &m);
+    assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "\xE2\x96\xB6\xE2\x96\xB6 10s") == 0);
+    m.play_vol_hi = 1u;
+    ui_render_screen(UI_SCR_PLAYER, &m);
+    assert(!lv_obj_has_flag(objects.ptr_vol_pill, LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(objects.ptr_bar_sub, LV_OBJ_FLAG_HIDDEN));
+    m.play_vol_hi = 0u;
+    m.play_jump   = 0;
+    /* Calm text in the transcript view: the held time readout keeps its text, the 2 px bar follows */
+    {
+        uint32_t keep_sec = m.play_pos_sec, keep_ms = m.play_pos_ms;
+        ui_render_screen(UI_SCR_PLAYER, &m);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_l), "00:28") == 0);
+        int32_t bar0 = lv_bar_get_value(objects.ptr_prog);
+        m.play_pos_sec     = 50u;
+        m.play_pos_ms      = 50000u;
+        m.play_scrub_speed = 16;
+        m.play_text_hold   = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &m);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_l), "00:28") == 0);
+        assert(lv_bar_get_value(objects.ptr_prog) > bar0);
+        assert(strstr(lv_label_get_text(objects.ptr_bar_sub), "16\xC3\x97") != NULL);
+        m.play_text_hold   = 0u;
+        ui_render_screen(UI_SCR_PLAYER, &m);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_l), "00:50") == 0);
+        m.play_scrub_speed = 64;                                /* the widest speed text in the status bar */
+        ui_render_screen(UI_SCR_PLAYER, &m);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "\xE2\x96\xB6\xE2\x96\xB6 64\xC3\x97") == 0);
+        m.play_scrub_speed = -64;
+        ui_render_screen(UI_SCR_PLAYER, &m);
+        assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "\xE2\x97\x80\xE2\x97\x80 64\xC3\x97") == 0);
+        m.play_scrub_speed = 0;
+        m.play_pos_sec     = keep_sec;
+        m.play_pos_ms      = keep_ms;
+        ui_render_screen(UI_SCR_PLAYER, &m);
+    }
     m.play_scrub_speed = 3;
     m.tr_word_len      = 0u; /* silence hides pill */
     ui_render_screen(UI_SCR_PLAYER, &m);

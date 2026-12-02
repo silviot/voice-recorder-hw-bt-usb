@@ -1452,12 +1452,15 @@ def t1_f15_05(w: Path) -> Tuple[bool, str]:
 
 def t1_f16_01(w: Path) -> Tuple[bool, str]:
     m3 = ec.run_json_cmd([str(ec.PROBES.get_ui_m3_probe(1))])
+    # The probe's model has wired headphones in: their icon is in the player's status bar (the volume overlay
+    # is temporary and no longer says it), and the book title next to it is shortened to end before the icon.
+    # No pill at 1x, so the chapter title has the whole line; the footer at 1x offers the 10 s jumps.
     ok = (
         "3/10" in m3.get("pb_l", "")
-        and "Jekyll Hyde" in m3.get("pb_l", "")
-        and m3.get("pb_hp_hid") == 1
-        and "Dr Jekyll" in m3.get("pb_l2", "")
-        and "2\u00d7" in m3.get("pb_foot", "")
+        and "Jekyll" in m3.get("pb_l", "")
+        and m3.get("pb_hp_hid") == 0
+        and m3.get("pb_l2") == "Dr Jekyll Was Quite at Ease"
+        and "10s" in m3.get("pb_foot", "") and "\u00d7" not in m3.get("pb_foot", "")
     )
     return ok, f"m3={m3}"
 
@@ -1484,7 +1487,8 @@ def t1_f16_02(w: Path) -> Tuple[bool, str]:
 
 def t1_f16_03(w: Path) -> Tuple[bool, str]:
     m3 = ec.run_json_cmd([str(ec.PROBES.get_ui_m3_probe(1))])
-    ok = "\ue005" in m3.get("shuf_l", "") and "Nina Simone" in m3.get("shuf_l", "") and m3.get("shuf_l2") == "Sinnerman" and "Prev" in m3.get("shuf_foot", "")
+    # (headphones in: the artist ends before their icon in the status bar, "Nina Sim...")
+    ok = "\ue005" in m3.get("shuf_l", "") and "Nina Sim" in m3.get("shuf_l", "") and m3.get("shuf_l2") == "Sinnerman" and "Prev" in m3.get("shuf_foot", "")
     return ok, f"m3={m3}"
 
 
@@ -1495,7 +1499,7 @@ def t1_f16_04(w: Path) -> Tuple[bool, str]:
 
 
 def t1_f16_05(w: Path) -> Tuple[bool, str]:
-    # Check Book speed=4 and End state in fw_sim
+    # Check Book speed=4 (hold RIGHT into the dial at 2x, then one tap) and End state in fw_sim
     img = w / "f16_05.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     b.write_bytes("/audiobooks/Author/Book", "01.wav", ec.build_pcm_wav(2.0))
@@ -1503,10 +1507,10 @@ def t1_f16_05(w: Path) -> Tuple[bool, str]:
     evs = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
         + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
-        + _press_seq("RIGHT", 3050) + _press_seq("RIGHT", 3200)
-        + ["snap:fast@3300", "snap:end@4200"]
+        + _press_seq("RIGHT", 3050, 420) + _press_seq("RIGHT", 3520)
+        + ["snap:fast@3640", "snap:end@4500"]
     )
-    sim = ec.run_fw_sim(img, events=evs, end_ms=4300)
+    sim = ec.run_fw_sim(img, events=evs, end_ms=4600)
     s_fast, s_end = sim["snaps"][0], sim["snaps"][1]
     ok = "Fast" in s_fast["play_bar_l"] and ("End" in s_end["play_bar_l"] or "Replay" in s_end["player_footer"])
     return ok, f"fast={s_fast['play_bar_l']!r}, end={s_end['play_bar_l']!r}/{s_end['player_footer']!r}"
@@ -1584,7 +1588,15 @@ def t1_f17_03(w: Path) -> Tuple[bool, str]:
 
 def t1_f17_04(w: Path) -> Tuple[bool, str]:
     res = ec.run_json_cmd([str(ec.PROBES.get_player_probe()), "speed_mode_keys"])
-    ok = res["act_100"] == 0 and res["act_129"] == 0 and res["act_130"] == res["want_seek_fwd"] and res["act_rel"] == 0
+    # Jump mode: at 1x a tap is silent until its debounced release, which jumps 10 s; in the speed dial the
+    # debounced press steps the dial and the release is silent.
+    ok = (
+        res["act_100"] == 0 and res["act_129"] == 0 and res["act_130"] == 0 and res["act_rel"] == 0
+        and res["rel_229"] == 0 and res["rel_230"] == res["want_jump_fwd"]
+        and res["dial_100"] == 0 and res["dial_129"] == 0 and res["dial_130"] == res["want_seek_fwd"]
+        and res["dial_rel"] == 0
+        and res["want_jump_fwd"] != res["want_seek_fwd"]
+    )
     return ok, f"res={res}"
 
 

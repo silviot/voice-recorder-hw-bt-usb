@@ -8059,7 +8059,7 @@
           "type": "LVGLLabelWidget",
           "left": 4,
           "top": 14,
-          "width": 100,
+          "width": 152,
           "height": 16,
           "leftUnit": "px",
           "topUnit": "px",
@@ -8104,9 +8104,9 @@
         {
           "objID": "a6159c91-ad2d-5e91-a033-7572e82a52fe",
           "type": "LVGLPanelWidget",
-          "left": 112,
+          "left": 100,
           "top": 15,
-          "width": 44,
+          "width": 56,
           "height": 14,
           "leftUnit": "px",
           "topUnit": "px",
@@ -8128,7 +8128,7 @@
               "type": "LVGLLabelWidget",
               "left": 0,
               "top": 0,
-              "width": 44,
+              "width": 56,
               "height": 14,
               "leftUnit": "px",
               "topUnit": "px",
@@ -8158,7 +8158,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#000000",
                       "text_align": "CENTER",
                       "pad_top": -1
                     }
@@ -8166,13 +8166,13 @@
                 }
               },
               "identifier": "player_vol_lbl",
-              "text": "\ue006 5.8",
+              "text": "\ue006 60%",
               "textType": "literal",
               "longMode": "CLIP",
               "recolor": false
             }
           ],
-          "flags": "",
+          "flags": "HIDDEN",
           "hiddenFlagType": "literal",
           "clickableFlagType": "literal",
           "scrollbarMode": "off",
@@ -8190,7 +8190,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#131b2b",
+                  "bg_color": "#42c8ff",
                   "bg_opa": 255,
                   "radius": 6
                 }
@@ -8464,7 +8464,7 @@
             }
           },
           "identifier": "player_footer",
-          "text": "\u25c0 \u22121\u00d7 \u00b7 OK Pause \u00b7 2\u00d7 \u25b6",
+          "text": "\u25c0 10s \u00b7 OK Pause \u00b7 10s \u25b6",
           "textType": "literal",
           "longMode": "CLIP",
           "recolor": false
@@ -8707,10 +8707,10 @@
             {
               "objID": "40ace82b-dd94-58ca-a6c2-9a5f925c9926",
               "type": "LVGLPanelWidget",
-              "left": 88,
-              "top": 1,
-              "width": 50,
-              "height": 11,
+              "left": 84,
+              "top": 0,
+              "width": 54,
+              "height": 12,
               "leftUnit": "px",
               "topUnit": "px",
               "widthUnit": "px",
@@ -8730,8 +8730,8 @@
                   "objID": "3b21fe99-06e9-59fc-9bf1-befdf77b70a9",
                   "type": "LVGLLabelWidget",
                   "left": 0,
-                  "top": -2,
-                  "width": 50,
+                  "top": -1,
+                  "width": 54,
                   "height": 13,
                   "leftUnit": "px",
                   "topUnit": "px",
@@ -8768,7 +8768,7 @@
                     }
                   },
                   "identifier": "ptr_vol_lbl",
-                  "text": "\ue006 5.8",
+                  "text": "\ue006 60%",
                   "textType": "literal",
                   "longMode": "CLIP",
                   "recolor": false
@@ -8794,7 +8794,7 @@
                       "pad_right": 0,
                       "bg_color": "#42c8ff",
                       "bg_opa": 255,
-                      "radius": 5
+                      "radius": 6
                     }
                   }
                 }

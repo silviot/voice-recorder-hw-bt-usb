@@ -400,9 +400,12 @@ def build_pages() -> list[dict]:
     # 7. Player (Time-First)
     pages.append(make_page("player", COL["bg"], [
         make_status_bar("play", "Playing", "14:32", COL["bar"], COL["cyan"]),
-        w_label("pl_dt", "player_date", 4, 14, 100, 16, "Today 14:32", "ui_font_sm", COL["text"], "LEFT", "DOT"),
-        w_panel("pl_vp", "player_vol_pill", 112, 15, 44, 14, "st_pill", bg=COL["tile"], bg_opa=255, radius=6,
-                children=[w_label("pl_vl", "player_vol_lbl", 0, 0, 44, 14, "\uE006 5.8", "ui_font_sm", COL["dim"], "CENTER",
+        # the title has the whole line; the pill is an overlay the presenter shows for the volume (while it changes),
+        # a jump ("\u221210s") and the speed dial, and it shortens the title for as long as the pill is up
+        w_label("pl_dt", "player_date", 4, 14, 152, 16, "Today 14:32", "ui_font_sm", COL["text"], "LEFT", "DOT"),
+        w_panel("pl_vp", "player_vol_pill", 100, 15, 56, 14, "st_pill", bg=COL["cyan"], bg_opa=255, radius=6,
+                flags="HIDDEN",
+                children=[w_label("pl_vl", "player_vol_lbl", 0, 0, 56, 14, "\uE006 60%", "ui_font_sm", COL["black"], "CENTER",
                                   pad_top=-1)]),
         # the presenter sizes player_pos to its text (h:mm:ss needs more) and moves player_tot and the meters
         w_label("pl_pos", "player_pos", 3, 29, 64, 26, "02:00", "ui_font_lg", COL["text"]),
@@ -410,7 +413,7 @@ def build_pages() -> list[dict]:
         w_bar("pl_vlb", "player_vu_l", 122, 37, 34, 3, "st_prog_green", 0, 100, 55),
         w_bar("pl_vrb", "player_vu_r", 122, 43, 34, 3, "st_prog_green", 0, 100, 48),
         w_bar("pl_pb", "player_prog", 6, 56, 148, 5, "st_prog_cyan", 0, 100, 62),
-        w_label("pl_ft", "player_footer", 0, FOOT_Y, 160, FOOT_H, "\u25c0 \u22121\u00d7 \u00b7 OK Pause \u00b7 2\u00d7 \u25b6", "ui_font_sm", COL["dim"], "CENTER"),
+        w_label("pl_ft", "player_footer", 0, FOOT_Y, 160, FOOT_H, "\u25c0 10s \u00b7 OK Pause \u00b7 10s \u25b6", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 8. Player (Full-Height Smooth-Scrolling Transcript — zero wasted footer!)
@@ -441,10 +444,12 @@ def build_pages() -> list[dict]:
                 w_panel("ptr_spk_dot", "ptr_spk_dot", 43, 4, 5, 5, "default",
                         bg=COL["cyan"], bg_opa=255, radius=9999),
                 w_label("ptr_bar_sub", "ptr_bar_sub", 50, -2, 89, 15, "", "ui_font_sm", COL["cyan"], "LEFT", "DOT"),
-                w_panel("ptr_vp", "ptr_vol_pill", 88, 1, 50, 11, "st_pill",
-                        bg=COL["cyan"], bg_opa=255, radius=5,
+                # the volume overlay; the presenter sizes it to its text and keeps its right edge at x = 138.
+                # 12 rows from the top of the bar: the headphones glyph is 11 rows tall (label rows 1..11)
+                w_panel("ptr_vp", "ptr_vol_pill", 84, 0, 54, 12, "st_pill",
+                        bg=COL["cyan"], bg_opa=255, radius=6,
                         children=[
-                            w_label("ptr_vl", "ptr_vol_lbl", 0, -2, 50, 13, "\uE006 5.8",
+                            w_label("ptr_vl", "ptr_vol_lbl", 0, -1, 54, 13, "\uE006 60%",
                                     "ui_font_sm", COL["black"], "CENTER"),
                         ]),
                 w_panel(

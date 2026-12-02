@@ -1222,8 +1222,9 @@ def t2_f15_05(w: Path) -> Tuple[bool, str]:
 
 def t2_f16_01(w: Path) -> Tuple[bool, str]:
     m3 = ec.run_json_cmd([str(ec.PROBES.get_ui_m3_probe(1))])
-    ok = "3/10" in m3.get("pb_l", "") and m3.get("pb_hp_hid") == 1
-    return ok, f"pb_l={m3.get('pb_l')!r}"
+    # headphones in: the icon shows in the player's status bar and the text left of it ends before it
+    ok = "3/10" in m3.get("pb_l", "") and m3.get("pb_hp_hid") == 0
+    return ok, f"pb_l={m3.get('pb_l')!r}, pb_hp_hid={m3.get('pb_hp_hid')!r}"
 
 
 def t2_f16_02(w: Path) -> Tuple[bool, str]:
@@ -1245,10 +1246,11 @@ def t2_f16_02(w: Path) -> Tuple[bool, str]:
     ec.PROBES.get_m2_struct_probe()
     evs = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
-        + _press_seq("RIGHT", 3050) + _press_seq("RIGHT", 3200)
-        + _press_seq("VOL_UP", 3350) + ["snap:vol@3500"] + ["snap:after@5200"]
+        # hold RIGHT into the dial (2x), one tap (4x), then VOL+: the volume overlay for 1.5 s, then the speed pill
+        + _hold_seq("RIGHT", 3050, 420) + _press_seq("RIGHT", 3520)
+        + _press_seq("VOL_UP", 3650) + ["snap:vol@3800"] + ["snap:after@5500"]
     )
-    sim = ec.run_fw_sim(img, events=evs, end_ms=5300)
+    sim = ec.run_fw_sim(img, events=evs, end_ms=5600)
     if len(sim["snaps"]) != 2:
         return False, f"expected 2 snaps, got {len(sim['snaps'])}"
     s_vol, s_aft = sim["snaps"]

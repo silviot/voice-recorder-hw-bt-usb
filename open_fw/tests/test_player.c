@@ -44,6 +44,16 @@ static unsigned unaligned_reads_after_first;
 static unsigned pcm_read_idx;
 static key_id_t (*key_script)(unsigned ms);
 static unsigned vol_calls;
+static uint8_t last_vol_level;   /* level of the last audio_dac_set_volume() */
+/* What every redraw showed (reset_run() clears it). */
+enum { RLOG_MAX = 1024 };
+typedef struct {
+    uint32_t ms, pos_ms, tr_sig;
+    int8_t   speed, jump;
+    uint8_t  hold, vol_hi, state;
+} rlog_t;
+static rlog_t rlog[RLOG_MAX];
+static unsigned rlog_n;
 static int drop_volume_release;
 static unsigned lookup_delay;
 static unsigned time_limit_ms = 6000;
@@ -146,9 +156,10 @@ static void advance(unsigned ms)
     if (submitted && consumed < FRAMES) gaps += frames;
 }
 
+static uint8_t start_level = 18u;   /* the saved level the player must start the DAC with */
 int audio_dac_start(uint32_t rate, uint8_t level)
 {
-    assert(rate == 16000 && level == 18);
+    assert(rate == 16000 && level == start_level);
     return 0;
 }
 int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
@@ -200,7 +211,7 @@ uint32_t audio_dac_queued_frames(void)
 }
 void audio_pa_set(int on) { if (!on && strict) assert(consumed == FRAMES); }
 void audio_dac_stop(void) { if (strict) assert(!count); count = 0; }
-void audio_dac_set_volume(uint8_t level, uint16_t digital) { (void)level; (void)digital; vol_calls++; }
+void audio_dac_set_volume(uint8_t level, uint16_t digital) { (void)digital; last_vol_level = level; vol_calls++; }
 void audio_dac_set_mute(int mute) { (void)mute; }
 
 static const char *marker_path;   /* existing .autoplay file (exFAT: case-insensitive) */
@@ -307,6 +318,16 @@ void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
     last_scrub_speed = m->play_scrub_speed;
     last_play_state = m->play_state;
     last_pos_ms = m->play_pos_ms;
+    if (rlog_n < RLOG_MAX) {
+        /* the transcript as drawn: top line, active row, spoken prefix, active word */
+        uint32_t sig = (uint32_t)m->tr_top_line_id * 16777619u;
+        sig = (sig ^ (uint8_t)m->tr_active_slot) * 16777619u;
+        sig = (sig ^ m->tr_spoken_len) * 16777619u;
+        sig = (sig ^ m->tr_word_start) * 16777619u;
+        rlog[rlog_n++] = (rlog_t){ .ms = now_ms, .pos_ms = m->play_pos_ms, .tr_sig = sig,
+                                   .speed = m->play_scrub_speed, .jump = m->play_jump,
+                                   .hold = m->play_text_hold, .vol_hi = m->play_vol_hi, .state = m->play_state };
+    }
     advance(strict ? 150u : 45u);
 }
 void ui_dispatch_tick(void) { }
@@ -380,16 +401,71 @@ static void test_key_gestures(void)
     player_action_t acts[64];
     unsigned n;
 
-    /* Single RIGHT tap: one step as soon as the press is debounced */
+    /* ---- at 1x (jump mode, dial off): a tap jumps on release, a hold enters the dial ---- */
+
+    /* Single RIGHT tap: nothing on the press, one jump when the release is debounced */
     player_keys_init(&k, KEY_NONE, 0); n = 0;
+    feed(&k, KEY_RIGHT, 0, 150, acts, &n);
+    assert(n == 0);
+    feed(&k, KEY_NONE, 150, 150 + PLAYER_KEY_DEBOUNCE_MS, acts, &n);
+    assert(n == 0);
+    feed(&k, KEY_NONE, 150 + PLAYER_KEY_DEBOUNCE_MS, 1000, acts, &n);
+    assert(n == 1 && acts[0] == PLAYER_ACT_JUMP_FWD);
+
+    /* Two quick taps: two jumps, never a dial step or a file change */
+    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    feed(&k, KEY_RIGHT, 0, 100, acts, &n);
+    feed(&k, KEY_NONE, 100, 250, acts, &n);
+    feed(&k, KEY_RIGHT, 250, 350, acts, &n);
+    feed(&k, KEY_NONE, 350, 2000, acts, &n);
+    assert(n == 2 && count_of(acts, n, PLAYER_ACT_JUMP_FWD) == 2);
+
+    /* RIGHT tap then quick LEFT tap: forward jump, then back jump, in order */
+    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    feed(&k, KEY_RIGHT, 0, 100, acts, &n);
+    feed(&k, KEY_NONE, 100, 200, acts, &n);
+    feed(&k, KEY_LEFT, 200, 300, acts, &n);
+    feed(&k, KEY_NONE, 300, 1000, acts, &n);
+    assert(n == 2 && acts[0] == PLAYER_ACT_JUMP_FWD && acts[1] == PLAYER_ACT_JUMP_BACK);
+
+    /* The tap/hold split is PLAYER_TRACK_HOLD_MS from the debounced press, to the millisecond */
+    player_keys_init(&k, KEY_NONE, 0);
+    assert(player_keys_edge(&k, KEY_LEFT, 100u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS - 1u) == PLAYER_ACT_NONE);
+    assert(player_keys_edge(&k, KEY_NONE, 100u + PLAYER_TRACK_HOLD_MS - 1u) == PLAYER_ACT_JUMP_BACK);
+    assert(player_keys_edge(&k, KEY_LEFT, 1000u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 1000u + PLAYER_TRACK_HOLD_MS) == PLAYER_ACT_SEEK_BACK);
+    assert(k.repeat == 0u && k.hold_fired == 1u);
+    assert(player_keys_edge(&k, KEY_NONE, 1000u + PLAYER_TRACK_HOLD_MS + 1u) == PLAYER_ACT_NONE);   /* no jump after a hold */
+
+    /* LEFT hold: into the dial after PLAYER_TRACK_HOLD_MS, then a step every PLAYER_KEY_STEP_MS; release is silent */
+    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    feed(&k, KEY_LEFT, 0, 30 + PLAYER_TRACK_HOLD_MS, acts, &n);
+    assert(n == 0);
+    feed(&k, KEY_LEFT, 30 + PLAYER_TRACK_HOLD_MS, 30 + PLAYER_TRACK_HOLD_MS + 3 * PLAYER_KEY_STEP_MS + 1, acts, &n);
+    assert(n == 4 && count_of(acts, n, PLAYER_ACT_SEEK_BACK) == 4);
+    feed(&k, KEY_NONE, 30 + PLAYER_TRACK_HOLD_MS + 3 * PLAYER_KEY_STEP_MS + 1, 5000, acts, &n);
+    assert(n == 4);
+
+    /* A tap straight into another key: the jump first, then the other key */
+    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    feed(&k, KEY_RIGHT, 0, 100, acts, &n);
+    assert(n == 0);
+    feed(&k, KEY_BACK, 100, 200, acts, &n);
+    assert(n == 2 && acts[0] == PLAYER_ACT_JUMP_FWD && acts[1] == PLAYER_ACT_BACK);
+
+    /* ---- in the dial (dial on): a press steps at once and repeats, exactly as the dial always did ---- */
+
+    /* Single RIGHT tap: one step as soon as the press is debounced */
+    player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, 1u); n = 0;
     feed(&k, KEY_RIGHT, 0, 31, acts, &n);
     assert(n == 1 && acts[0] == PLAYER_ACT_SEEK_FWD);
     feed(&k, KEY_RIGHT, 31, 150, acts, &n);
     feed(&k, KEY_NONE, 150, 1000, acts, &n);
     assert(n == 1);
 
-    /* Two quick taps: two steps, never a file change */
-    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    /* Two quick taps: two steps, never a jump or a file change */
+    player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, 1u); n = 0;
     feed(&k, KEY_RIGHT, 0, 100, acts, &n);
     feed(&k, KEY_NONE, 100, 250, acts, &n);
     feed(&k, KEY_RIGHT, 250, 350, acts, &n);
@@ -397,7 +473,7 @@ static void test_key_gestures(void)
     assert(n == 2 && count_of(acts, n, PLAYER_ACT_SEEK_FWD) == 2);
 
     /* RIGHT tap then quick LEFT tap: forward step, then back step, in order */
-    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, 1u); n = 0;
     feed(&k, KEY_RIGHT, 0, 100, acts, &n);
     feed(&k, KEY_NONE, 100, 200, acts, &n);
     feed(&k, KEY_LEFT, 200, 300, acts, &n);
@@ -405,11 +481,24 @@ static void test_key_gestures(void)
     assert(n == 2 && acts[0] == PLAYER_ACT_SEEK_FWD && acts[1] == PLAYER_ACT_SEEK_BACK);
 
     /* LEFT hold: step on press (30 ms), then every PLAYER_KEY_STEP_MS; release is silent */
-    player_keys_init(&k, KEY_NONE, 0); n = 0;
+    player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, 1u); n = 0;
     feed(&k, KEY_LEFT, 0, 30 + 3 * PLAYER_KEY_STEP_MS + 1, acts, &n);
     assert(n == 4 && count_of(acts, n, PLAYER_ACT_SEEK_BACK) == 4);
     feed(&k, KEY_NONE, 30 + 3 * PLAYER_KEY_STEP_MS + 1, 4000, acts, &n);
     assert(n == 4);
+
+    /* A key keeps the meaning it was pressed with. Pressed at 1x, the dial starts under it (a headset key):
+     * the release still reports the tap, and the player turns it into a dial step. Pressed in the dial, the
+     * dial returns to 1x under it: the release stays silent. */
+    player_keys_init(&k, KEY_NONE, 0);
+    assert(player_keys_edge(&k, KEY_RIGHT, 100u) == PLAYER_ACT_NONE);
+    player_keys_set_dial(&k, 1u);
+    assert(player_keys_edge(&k, KEY_NONE, 200u) == PLAYER_ACT_JUMP_FWD);
+    assert(player_keys_edge(&k, KEY_RIGHT, 300u) == PLAYER_ACT_SEEK_FWD);
+    player_keys_set_dial(&k, 0u);
+    assert(player_keys_edge(&k, KEY_NONE, 400u) == PLAYER_ACT_NONE);
+
+    /* ---- common ---- */
 
     /* VOL+ hold: one step on press, repeats after the delay, stops on release */
     player_keys_init(&k, KEY_NONE, 0); n = 0;
@@ -428,36 +517,54 @@ static void test_key_gestures(void)
     assert(n == 3);
 
     /* Debounce: a short glitch through another key's band does nothing */
-    player_keys_init(&k, KEY_NONE, 0); n = 0;
-    feed(&k, KEY_BACK, 0, 10, acts, &n);
-    feed(&k, KEY_RIGHT, 10, 20, acts, &n);
-    feed(&k, KEY_NONE, 20, 100, acts, &n);
-    assert(n == 0);
+    for (unsigned dial = 0; dial < 2; dial++) {
+        player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, (uint8_t)dial); n = 0;
+        feed(&k, KEY_BACK, 0, 10, acts, &n);
+        feed(&k, KEY_RIGHT, 10, 20, acts, &n);
+        feed(&k, KEY_NONE, 20, 100, acts, &n);
+        assert(n == 0);
+    }
 
-    /* A key held when the player starts is ignored until released */
-    player_keys_init(&k, KEY_RIGHT, 0); n = 0;
-    feed(&k, KEY_RIGHT, 0, 2000, acts, &n);
-    feed(&k, KEY_NONE, 2000, 3000, acts, &n);
-    assert(n == 0);
+    /* A key held when the player starts is ignored until released: no step, no hold, no jump on its release */
+    for (unsigned dial = 0; dial < 2; dial++) {
+        player_keys_init(&k, KEY_RIGHT, 0); player_keys_set_dial(&k, (uint8_t)dial); n = 0;
+        feed(&k, KEY_RIGHT, 0, 2000, acts, &n);
+        feed(&k, KEY_NONE, 2000, 3000, acts, &n);
+        assert(n == 0);
+    }
     player_keys_init(&k, KEY_ENTER, 0); n = 0;
     feed(&k, KEY_ENTER, 0, 500, acts, &n);
     feed(&k, KEY_NONE, 500, 600, acts, &n);
     feed(&k, KEY_ENTER, 600, 700, acts, &n);
     assert(n == 1 && acts[0] == PLAYER_ACT_PLAY_PAUSE);
 
-    /* Timer wrap-around: hold repeats across the 32-bit rollover */
-    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u); n = 0;
+    /* Timer wrap-around: hold repeats across the 32-bit rollover (in the dial: 30, 630, 1230 ms) */
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u); player_keys_set_dial(&k, 1u); n = 0;
     for (unsigned t = 0; t < 1300; t++) {
         player_action_t a = player_keys_step(&k, KEY_RIGHT, 0xFFFFFF00u + t);
         if (a != PLAYER_ACT_NONE) acts[n++] = a;
     }
     assert(n == 3 && count_of(acts, n, PLAYER_ACT_SEEK_FWD) == 3);
+    /* ... the hold from 1x (380, 980 ms), and a tap whose release falls after the rollover */
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u); n = 0;
+    for (unsigned t = 0; t < 1300; t++) {
+        player_action_t a = player_keys_step(&k, KEY_RIGHT, 0xFFFFFF00u + t);
+        if (a != PLAYER_ACT_NONE) acts[n++] = a;
+    }
+    assert(n == 2 && count_of(acts, n, PLAYER_ACT_SEEK_FWD) == 2);
+    player_keys_init(&k, KEY_NONE, 0xFFFFFF00u); n = 0;
+    for (unsigned t = 0; t < 600; t++) {
+        player_action_t a = player_keys_step(&k, t >= 0x60u && t < 0x120u ? KEY_LEFT : KEY_NONE, 0xFFFFFF00u + t);
+        if (a != PLAYER_ACT_NONE) acts[n++] = a;
+    }
+    assert(n == 1 && acts[0] == PLAYER_ACT_JUMP_BACK);
 
-    /* Direct edge+tick API: the press itself returns the step, on the same call */
-    player_keys_init(&k, KEY_NONE, 0);
+    /* Direct edge+tick API in the dial: the press itself returns the step, on the same call */
+    player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, 1u);
     assert(player_keys_edge(&k, KEY_RIGHT, 100u) == PLAYER_ACT_SEEK_FWD);
     assert(player_keys_tick(&k, 100u + PLAYER_KEY_STEP_MS - 1u) == PLAYER_ACT_NONE);
     assert(player_keys_tick(&k, 100u + PLAYER_KEY_STEP_MS) == PLAYER_ACT_SEEK_FWD);
+    assert(k.repeat == 1u);
     assert(player_keys_edge(&k, KEY_NONE, 800u) == PLAYER_ACT_NONE);
     assert(player_keys_tick(&k, 5000u) == PLAYER_ACT_NONE);
     /* A late tick repeats once and keeps the period from the tick */
@@ -465,19 +572,29 @@ static void test_key_gestures(void)
     assert(player_keys_tick(&k, 9000u) == PLAYER_ACT_SEEK_BACK);
     assert(player_keys_tick(&k, 9001u) == PLAYER_ACT_NONE);
     assert(player_keys_tick(&k, 9000u + PLAYER_KEY_STEP_MS) == PLAYER_ACT_SEEK_BACK);
+    /* The hold from 1x: first step after PLAYER_TRACK_HOLD_MS (not a repeat), then every PLAYER_KEY_STEP_MS */
+    player_keys_init(&k, KEY_NONE, 0);
+    assert(player_keys_edge(&k, KEY_RIGHT, 100u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS) == PLAYER_ACT_SEEK_FWD);
+    assert(k.repeat == 0u);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS + PLAYER_KEY_STEP_MS - 1u) == PLAYER_ACT_NONE);
+    assert(player_keys_tick(&k, 100u + PLAYER_TRACK_HOLD_MS + PLAYER_KEY_STEP_MS) == PLAYER_ACT_SEEK_FWD);
+    assert(k.repeat == 1u);
 
     const key_id_t controls[] = { KEY_ENTER, KEY_BACK, KEY_VOL_UP, KEY_VOL_DOWN };
     const player_action_t actions[] = {
         PLAYER_ACT_PLAY_PAUSE, PLAYER_ACT_BACK, PLAYER_ACT_VOL_UP, PLAYER_ACT_VOL_DOWN
     };
     for (unsigned i = 0; i < sizeof(controls) / sizeof(controls[0]); i++) {
-        player_keys_init(&k, KEY_NONE, 0);
-        assert(player_keys_edge(&k, KEY_RIGHT, 20) == PLAYER_ACT_SEEK_FWD);
-        assert(player_keys_edge(&k, KEY_NONE, 40) == PLAYER_ACT_NONE);
-        assert(player_keys_edge(&k, controls[i], 60) == actions[i]);
-        assert(player_keys_tick(&k, 61) == PLAYER_ACT_NONE);
-        assert(player_keys_edge(&k, KEY_NONE, 80) == PLAYER_ACT_NONE);
-        assert(player_keys_tick(&k, 2000) == PLAYER_ACT_NONE);
+        for (unsigned dial = 0; dial < 2; dial++) {
+            player_keys_init(&k, KEY_NONE, 0); player_keys_set_dial(&k, (uint8_t)dial);
+            assert(player_keys_edge(&k, KEY_RIGHT, 20) == (dial ? PLAYER_ACT_SEEK_FWD : PLAYER_ACT_NONE));
+            assert(player_keys_edge(&k, KEY_NONE, 40) == (dial ? PLAYER_ACT_NONE : PLAYER_ACT_JUMP_FWD));
+            assert(player_keys_edge(&k, controls[i], 60) == actions[i]);
+            assert(player_keys_tick(&k, 61) == PLAYER_ACT_NONE);
+            assert(player_keys_edge(&k, KEY_NONE, 80) == PLAYER_ACT_NONE);
+            assert(player_keys_tick(&k, 2000) == PLAYER_ACT_NONE);
+        }
     }
 
     /* Direct edge+tick API: brief 20 ms VOL_UP tap -> one step, no repeat */
@@ -486,7 +603,8 @@ static void test_key_gestures(void)
     assert(player_keys_edge(&k, KEY_NONE,   120u) == PLAYER_ACT_NONE);
     assert(player_keys_tick(&k, 700u) == PLAYER_ACT_NONE);
 
-    puts("[OK] player key gestures (LEFT/RIGHT act on press, repeat while held, VOL repeat, debounce, held-at-start, edge+tick)");
+    puts("[OK] player key gestures (LEFT/RIGHT at 1x: tap = jump on release, hold 350 ms = into the dial; in the dial: "
+         "act on press, repeat while held; VOL repeat, debounce, held-at-start, edge+tick)");
 }
 
 static void test_track_first_and_cwx_key_gestures(void)
@@ -653,6 +771,12 @@ static key_id_t tap_right(unsigned ms)
 {
     return (ms >= 300 && ms < 400) ? KEY_RIGHT : KEY_NONE;
 }
+static key_id_t tap_right_then_back(unsigned ms)
+{
+    if (ms >= 300 && ms < 400) return KEY_RIGHT;
+    if (ms >= 2000 && ms < 2200) return KEY_BACK;
+    return KEY_NONE;
+}
 static key_id_t tap_left_then_back(unsigned ms)
 {
     if (ms >= 300 && ms < 400) return KEY_LEFT;
@@ -742,6 +866,8 @@ static void reset_run(key_id_t (*script)(unsigned))
 {
     now_ms = submitted = consumed = gaps = head = count = vol_calls = flush_calls = 0;
     heard_n = unaligned_reads_after_first = pcm_read_idx = ended_at_ms = 0;
+    rlog_n = 0;
+    last_vol_level = 0xFFu;
     read_last_ms = 0;
     win_from = win_to = win_writes = win_reads = 0;
     before_win_l = 0x7FFF;
@@ -767,11 +893,13 @@ static key_id_t pause_resume_then_finish(unsigned ms)
     return KEY_NONE;
 }
 
+/* Hold scrub_key so that the dial starts at scrub_tap_at (+8 ms key debounce): the key goes down
+ * PLAYER_TRACK_HOLD_MS earlier. Then OK (back to 1x) and BACK. */
 static key_id_t scrub_key;
 static unsigned scrub_tap_at;
-static key_id_t tap_then_ok(unsigned ms)
+static key_id_t hold_then_ok(unsigned ms)
 {
-    if (ms >= scrub_tap_at && ms < scrub_tap_at + 60) return scrub_key;
+    if (ms + PLAYER_TRACK_HOLD_MS >= scrub_tap_at && ms < scrub_tap_at + 60) return scrub_key;
     if (ms >= scrub_tap_at + 400 && ms < scrub_tap_at + 460) return KEY_ENTER;
     if (ms >= scrub_tap_at + 700 && ms < scrub_tap_at + 800) return KEY_BACK;
     return KEY_NONE;
@@ -786,21 +914,24 @@ static unsigned final_run(int64_t (*frame_of)(unsigned))
 }
 static int64_t fixture_frame(unsigned i) { return heard_l[i]; }
 
-/* The stereo fixture contains the source frame index in the left channel.
- * One RIGHT press: 2x. One LEFT press: -1x. OK returns to 1x. Neither way is
+/* A 1.8 s stereo file with the source frame index in the left channel.
+ * Hold RIGHT: 2x. Hold LEFT: -1x. OK returns to 1x. Neither way is
  * the DAC flushed: queued 1x audio plays out into the first grain, and the last
  * 1x grain hands over to normal playback sample-exactly. */
 static void test_audible_scrub(void)
 {
     exfat_vol_t vol = {0};
     static const int speeds[] = { 2, -1 };
+    synth_frames = 28800;                 /* left = frame index (below the 30000 wrap), room for 2x after the hold */
+    file_size = 44 + synth_frames * 4;
+    assert(!wav_build_header(recording, 16000, 2, 16, synth_frames * 4));
     for (unsigned c = 0; c < 2; c++) {
         int speed = speeds[c];
         ui_model_t m = {0};
         m.cfg.spk_vol = 18;
         scrub_key = speed < 0 ? KEY_LEFT : KEY_RIGHT;
-        scrub_tap_at = speed < 0 ? 500 : 40;
-        reset_run(tap_then_ok);
+        scrub_tap_at = speed < 0 ? 500 : PLAYER_TRACK_HOLD_MS + 10;
+        reset_run(hold_then_ok);
         track_pcm = 1;
         assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
         assert(flush_calls == 0 && max_scrub_speed == (speed < 0 ? -speed : speed));
@@ -818,19 +949,27 @@ static void test_audible_scrub(void)
         if (speed > 0) assert(heard_l[end] > (int)end && heard_l[end] <= (int)(first + 2 * (end - first) + 600));
         else assert(heard_l[end] < (int)first + 600);
     }
-    puts("[OK] 2x and -1x dial: no flush in or out, original-rate grains, contiguous 1x after OK");
+    synth_frames = 0;                     /* back to the 1 s stereo fixture (its samples are still in place) */
+    file_size = 44 + FRAMES * 4;
+    assert(!wav_build_header(recording, 16000, 2, 16, FRAMES * 4));
+    puts("[OK] 2x and -1x dial (hold from 1x): no flush in or out, original-rate grains, contiguous 1x after OK");
 }
 
 /* Ladder stepping and the silent clock (pure functions). */
 static void test_speed_dial_math(void)
 {
-    static const int ladder[] = { -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32 };
-    for (unsigned i = 0; i < 12; i++) {
-        assert(ui_speed_step(ladder[i], 1) == ladder[i < 11 ? i + 1 : 11]);
+    static const int ladder[] = { -64, -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32, 64 };
+    for (unsigned i = 0; i < 14; i++) {
+        assert(ui_speed_step(ladder[i], 1) == ladder[i < 13 ? i + 1 : 13]);
         assert(ui_speed_step(ladder[i], -1) == ladder[i > 0 ? i - 1 : 0]);
+        assert(ladder[i] >= INT8_MIN && ladder[i] <= INT8_MAX);   /* ui_model_t.play_scrub_speed is an int8_t */
     }
     assert(ui_speed_step(1, 1) == 2 && ui_speed_step(1, -1) == -1 && ui_speed_step(-1, 1) == 1);
-    assert(ui_speed_step(3, 1) == 4 && ui_speed_step(3, -1) == 2 && ui_speed_step(99, 1) == 32);
+    assert(ui_speed_step(3, 1) == 4 && ui_speed_step(3, -1) == 2);
+    /* 64x is the end both ways, from the ladder and from anywhere beyond it */
+    assert(ui_speed_step(32, 1) == 64 && ui_speed_step(64, 1) == 64 && ui_speed_step(64, -1) == 32);
+    assert(ui_speed_step(-32, -1) == -64 && ui_speed_step(-64, -1) == -64 && ui_speed_step(-64, 1) == -32);
+    assert(ui_speed_step(99, 1) == 64 && ui_speed_step(-99, -1) == -64 && UI_SPEED_MAX == 64);
 
     uint32_t rem = 0;
     /* 1 ms ticks at 44.1 kHz carry the 0.1-frame remainder exactly, both ways. */
@@ -846,10 +985,75 @@ static void test_speed_dial_math(void)
     assert(player_scrub_advance(16000, 32000, -32, 16000, 1000, &rem) == 0 && rem == 0);
     assert(player_scrub_advance(0, 32000, -8, 16000, 3, &rem) == 0);
     assert(player_scrub_advance(5, 32000, -8, 16000, 0, &rem) == 5);
-    /* A one-hour 16 kHz chapter at 32x: 1 s of real time is 32 s of audio. */
+    /* A one-hour 16 kHz chapter at 32x: 1 s of real time is 32 s of audio; at 64x it is 64 s, both ways. */
     rem = 0;
     assert(player_scrub_advance(0, 3600u * 16000u, 32, 16000, 1000, &rem) == 32 * 16000);
-    puts("[OK] speed dial ladder (-32..-1, 1..32, clamped) and silent clock remainder/clamping");
+    assert(player_scrub_advance(0, 3600u * 16000u, 64, 16000, 1000, &rem) == 64 * 16000 && rem == 0);
+    assert(player_scrub_advance(3600 * 16000, 3600u * 16000u, -64, 16000, 1000, &rem) == (3600 - 64) * 16000);
+    /* 64x at 48 kHz over a 120 ms redraw period, and the last step into the end of a 12 h file */
+    assert(player_scrub_advance(0, 12u * 3600u * 48000u, 64, 48000, 120, &rem) == 64 * 48 * 120 && rem == 0);
+    assert(player_scrub_advance((int64_t)12 * 3600 * 48000 - 5, 12u * 3600u * 48000u, 64, 48000, 1, &rem)
+           == (int64_t)12 * 3600 * 48000);
+    puts("[OK] speed dial ladder (-64..-1, 1..64, clamped) and silent clock remainder/clamping");
+}
+
+/* A jump is UI_JUMP_SEC seconds of frames, clamped to the start and the end of the file. */
+static void test_jump_target(void)
+{
+    const uint32_t r = 16000u, total = 60u * 16000u;
+    assert(UI_JUMP_SEC == 10);
+    assert(player_jump_target(30u * r, total, r, -1, UI_JUMP_SEC) == 20u * r);
+    assert(player_jump_target(30u * r, total, r, 1, UI_JUMP_SEC) == 40u * r);
+    assert(player_jump_target(10u * r, total, r, -1, UI_JUMP_SEC) == 0u);            /* exactly to 0:00 */
+    assert(player_jump_target(10u * r - 1u, total, r, -1, UI_JUMP_SEC) == 0u);       /* clamped at the start */
+    assert(player_jump_target(0u, total, r, -1, UI_JUMP_SEC) == 0u);
+    assert(player_jump_target(50u * r - 1u, total, r, 1, UI_JUMP_SEC) == total - 1u);
+    assert(player_jump_target(50u * r, total, r, 1, UI_JUMP_SEC) == total);          /* exactly the end */
+    assert(player_jump_target(55u * r, total, r, 1, UI_JUMP_SEC) == total);          /* clamped at the end */
+    assert(player_jump_target(total, total, r, 1, UI_JUMP_SEC) == total);
+    assert(player_jump_target(total, total, r, -1, UI_JUMP_SEC) == 50u * r);         /* back from the End state */
+    assert(player_jump_target(total + 99u, total, r, -1, UI_JUMP_SEC) == 50u * r);   /* a position past the end */
+    /* a file shorter than one jump, and one near the 32-bit frame limit (24 h at 48 kHz = 4.1e9 frames) */
+    assert(player_jump_target(3u * r, 5u * r, r, 1, UI_JUMP_SEC) == 5u * r);
+    assert(player_jump_target(3u * r, 5u * r, r, -1, UI_JUMP_SEC) == 0u);
+    assert(player_jump_target(4147000000u, 4147200000u, 48000u, 1, UI_JUMP_SEC) == 4147200000u);
+    assert(player_jump_target(4147000000u, 4147200000u, 48000u, -1, UI_JUMP_SEC) == 4146520000u);
+    puts("[OK] jump target: 10 s back / forward in frames, clamped at 0:00 and at the end of the file");
+}
+
+/* Volume: 10 steps on the 32 hardware levels, shown as 0..100 %. */
+static void test_volume_grid(void)
+{
+    static const uint8_t grid[11] = { 0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31 };
+    for (unsigned s = 0; s <= 10; s++) {
+        assert(ui_vol_step_level(s) == grid[s]);
+        assert(ui_vol_pct(grid[s]) == s * 10u);
+        assert(ui_vol_step(grid[s], 1) == grid[s < 10 ? s + 1 : 10]);     /* one press, one step; clamped at 100 % */
+        assert(ui_vol_step(grid[s], -1) == grid[s > 0 ? s - 1 : 0]);     /* ... and at 0 % */
+    }
+    /* Every level: a press moves the volume the way of the key (never the other way, never by more than one
+     * step), lands on the grid, and from an off-grid level that is the nearest step that way. */
+    for (unsigned v = 0; v <= 31; v++) {
+        unsigned up = ui_vol_step(v, 1), down = ui_vol_step(v, -1);
+        assert(up >= v && down <= v && up <= 31u);
+        assert(v == 31u ? up == 31u : up > v);
+        assert(v == 0u ? down == 0u : down < v);
+        assert(up - v <= 4u && v - down <= 4u);
+        assert(ui_vol_pct(up) % 10u == 0u && ui_vol_step_level(ui_vol_pct(up) / 10u) == up);
+        assert(ui_vol_step_level(ui_vol_pct(down) / 10u) == down);
+        for (unsigned s = 0; s <= 10; s++) {
+            assert(!(grid[s] > v && grid[s] < up) && !(grid[s] < v && grid[s] > down));
+        }
+        /* the percent shown for a level is its nearest step */
+        unsigned shown = ui_vol_step_level(ui_vol_pct(v) / 10u);
+        for (unsigned s = 0; s <= 10; s++) {
+            assert(abs((int)shown - (int)v) <= abs((int)grid[s] - (int)v));
+        }
+    }
+    /* the factory default 18 is off the grid: it reads 60 %, VOL+ makes it 19 (60 %), VOL- 16 (50 %) */
+    assert(ui_vol_pct(18) == 60u && ui_vol_step(18, 1) == 19u && ui_vol_step(18, -1) == 16u);
+    assert(ui_vol_step(99, 1) == 31u && ui_vol_step(99, -1) == 28u && ui_vol_pct(99) == 100u);
+    puts("[OK] volume grid: 0,3,6,9,12,16,19,22,25,28,31 = 0..100 %, one step a press, off-grid levels snap the way of the key");
 }
 
 /* ---- speed dial on a long synthetic file, against an ideal model ---------- */
@@ -868,24 +1072,45 @@ enum { DIAL_RATE = 16000, DIAL_SECS = 120, DIAL_MS = 8000 };
 static int64_t model_pos[DIAL_MS];
 static int model_speed[DIAL_MS];
 
-/* 1 ms model of the dial: a press acts 8 ms after it starts (debounce) and
- * repeats every PLAYER_KEY_STEP_MS while held. */
+/* 1 ms model of the keys: a press is seen 8 ms after it starts (debounce), a release 8 ms after it ends.
+ * LEFT/RIGHT pressed in the dial step it at once and every PLAYER_KEY_STEP_MS while held. Pressed at 1x
+ * (playing or paused), a release before PLAYER_TRACK_HOLD_MS jumps UI_JUMP_SEC (paused stays paused, past
+ * the end is the end); held longer, the key enters the dial and then steps it every PLAYER_KEY_STEP_MS. */
+enum { DIAL_PRESSES = 16 };
 static void dial_model(unsigned start_s)
 {
     int64_t pos = (int64_t)start_s * DIAL_RATE, total = (int64_t)DIAL_SECS * DIAL_RATE;
     int speed = 1, paused = 0, ended = 0;
+    uint8_t kind[DIAL_PRESSES] = {0};   /* LEFT/RIGHT: 1 = pressed in the dial, 2 = pressed at 1x */
+    assert(dial_npress <= DIAL_PRESSES);
     for (unsigned t = 0; t < DIAL_MS; t++) {
         for (unsigned i = 0; i < dial_npress; i++) {
             const press_t *p = &dial_presses[i];
-            unsigned at = p->from + 8;
-            int fire = t == at || (t > at && t < p->to + 8 && (t - at) % PLAYER_KEY_STEP_MS == 0);
-            if (!fire || ended) continue;
+            unsigned at = p->from + 8, rel = p->to + 8;
+            if (ended) continue;
             if (p->key == KEY_ENTER) {
+                int fire = t == at || (t > at && t < rel && (t - at) % PLAYER_KEY_STEP_MS == 0);
+                if (!fire) continue;
                 if (speed != 1) speed = 1, paused = 0;
                 else if (t == at) paused ^= 1;
             } else if (p->key == KEY_LEFT || p->key == KEY_RIGHT) {
-                speed = ui_speed_step(speed, p->key == KEY_RIGHT ? 1 : -1);
-                paused = 0;
+                int dir = p->key == KEY_RIGHT ? 1 : -1, fire = 0;
+                if (t == at) kind[i] = speed != 1 ? 1 : 2;
+                if (kind[i] == 1) {
+                    fire = t == at || (t > at && t < rel && (t - at) % PLAYER_KEY_STEP_MS == 0);
+                } else if (kind[i] == 2) {
+                    unsigned hold = at + PLAYER_TRACK_HOLD_MS;
+                    fire = t >= hold && t < rel && (t - hold) % PLAYER_KEY_STEP_MS == 0;
+                    if (t == rel && rel < hold && speed == 1) {
+                        pos += dir * UI_JUMP_SEC * DIAL_RATE;
+                        if (pos < 0) pos = 0;
+                        if (pos >= total) pos = total, paused = 0, ended = 1;
+                    }
+                }
+                if (fire) {
+                    speed = ui_speed_step(speed, dir);
+                    paused = 0;
+                }
             }
         }
         if (!paused && !ended) {
@@ -925,25 +1150,40 @@ static void test_speed_dial(void)
     assert(!wav_build_header(recording, DIAL_RATE, 2, 16, synth_frames * 4));
     channels = 2;
     time_limit_ms = DIAL_MS;
-    /* Hold RIGHT 40..1300 ms: 2x (48), 4x (648), 8x (1248). */
-    static const press_t fwd8[] = { {KEY_RIGHT, 40, 1300}, {KEY_ENTER, 3000, 3060}, {KEY_BACK, 3600, 3700} };
-    static const press_t rev8[] = { {KEY_LEFT, 40, 1900}, {KEY_ENTER, 3500, 3560}, {KEY_BACK, 4100, 4200} };
+    /* Hold RIGHT 40..1700 ms: into the dial at 2x (48 + 350 = 398), then 4x (998), 8x (1598). */
+    static const press_t fwd8[] = { {KEY_RIGHT, 40, 1700}, {KEY_ENTER, 3400, 3460}, {KEY_BACK, 4000, 4100} };
+    static const press_t rev8[] = { {KEY_LEFT, 40, 2300}, {KEY_ENTER, 3900, 3960}, {KEY_BACK, 4500, 4600} };
     static const press_t to_zero[] = { {KEY_LEFT, 40, 3500}, {KEY_BACK, 4500, 4600} }; /* held on past 0:00 */
     static const press_t to_end[] = { {KEY_RIGHT, 40, 3100}, {KEY_BACK, 4500, 4600} };
-    static const press_t from_pause[] = { {KEY_ENTER, 100, 160}, {KEY_RIGHT, 400, 460},
-                                          {KEY_ENTER, 1400, 1460}, {KEY_BACK, 2000, 2100} };
-    static const press_t through_1x[] = { {KEY_RIGHT, 100, 160}, {KEY_LEFT, 700, 760}, {KEY_LEFT, 1300, 1360},
-                                          {KEY_RIGHT, 1900, 1960}, {KEY_BACK, 2500, 2600} };
-    static const press_t down_from_8[] = { {KEY_RIGHT, 40, 1300}, {KEY_LEFT, 2500, 2560},
-                                           {KEY_ENTER, 3200, 3260}, {KEY_BACK, 3800, 3900} };
+    /* paused, a hold starts the dial (and playback); in the dial a tap steps: 2x -> tap LEFT 1x */
+    static const press_t from_pause[] = { {KEY_ENTER, 100, 160}, {KEY_RIGHT, 400, 800},
+                                          {KEY_ENTER, 1700, 1760}, {KEY_BACK, 2300, 2400} };
+    static const press_t through_1x[] = { {KEY_RIGHT, 100, 500}, {KEY_LEFT, 1000, 1060}, {KEY_LEFT, 1600, 2000},
+                                          {KEY_RIGHT, 2500, 2560}, {KEY_BACK, 3100, 3200} };
+    static const press_t down_from_8[] = { {KEY_RIGHT, 40, 1700}, {KEY_LEFT, 2900, 2960},
+                                           {KEY_ENTER, 3600, 3660}, {KEY_BACK, 4200, 4300} };
+    /* taps at 1x jump 10 s */
+    static const press_t jump_back[] = { {KEY_LEFT, 300, 400}, {KEY_BACK, 1500, 1600} };
+    static const press_t jump_fwd[] = { {KEY_RIGHT, 300, 400}, {KEY_RIGHT, 700, 760}, {KEY_BACK, 1900, 2000} };
+    static const press_t jump_paused[] = { {KEY_ENTER, 100, 160}, {KEY_LEFT, 400, 460}, {KEY_LEFT, 700, 760},
+                                           {KEY_RIGHT, 1000, 1060}, {KEY_ENTER, 1400, 1460}, {KEY_BACK, 2000, 2100} };
+    /* 2x by a hold, back to 1x by a tap, then the next tap is a jump again */
+    static const press_t dial_then_jump[] = { {KEY_RIGHT, 100, 500}, {KEY_LEFT, 1000, 1060}, {KEY_LEFT, 1600, 1660},
+                                              {KEY_BACK, 2800, 2900} };
     static const struct { const char *name; const press_t *p; unsigned n, start_s; } cases[] = {
         { "fwd 2-4-8x, OK", fwd8, 3, 60 },
         { "rev -1..-8x, OK", rev8, 3, 60 },
         { "rev to 0:00", to_zero, 2, 10 },
         { "fwd to end", to_end, 2, 100 },
-        { "pause, RIGHT, OK", from_pause, 4, 60 },
+        { "pause, hold RIGHT, OK", from_pause, 4, 60 },
         { "2x, 1x, -1x, 1x", through_1x, 5, 60 },
         { "8x down to 4x", down_from_8, 4, 30 },
+        { "tap LEFT: -10 s", jump_back, 2, 60 },
+        { "tap RIGHT twice", jump_fwd, 3, 60 },
+        { "tap LEFT at 0:05", jump_back, 2, 5 },
+        { "tap RIGHT at 1:55", jump_fwd, 3, 115 },
+        { "paused: -10 -10 +10", jump_paused, 6, 60 },
+        { "2x, tap 1x, tap -10 s", dial_then_jump, 4, 60 },
     };
     for (unsigned c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         ui_model_t m = {0};
@@ -1016,6 +1256,8 @@ static void test_speed_dial(void)
             unsigned i = 0;
             while (i + 1 < heard_n && heard_t[i + 1] <= dial_tick_ms[k]) i++;
             if (!heard_n || (unsigned)heard_t[i] + 2u < dial_tick_ms[k]) continue;   /* nothing audible right then */
+            /* the instant of a jump: the last frame heard is the old place, the readout already the new one */
+            if (i + 1 < heard_n && synth_frame(i + 1) != synth_frame(i) + 1) continue;
             int64_t live = synth_frame(i), shown = (int64_t)dial_tick_pos[k] * 16;
             assert(shown >= live - 16 * 60 && shown <= live + 16 * 60);
             checked++;
@@ -1026,19 +1268,20 @@ static void test_speed_dial(void)
     synth_frames = 0;
     time_limit_ms = 6000;
     win_from = win_to = 0;
-    puts("[OK] speed dial: silent >= 8x (no SD reads or DAC writes, faded last grain), OK/step back to 1x "
-         "at the heard frame, pause -> RIGHT, reverse to 0:00 pauses, forward to the end ends");
+    puts("[OK] speed dial and jumps against the model: hold enters the dial, silent >= 8x (no SD reads or DAC "
+         "writes, faded last grain), OK/step back to 1x at the heard frame, pause -> hold RIGHT, reverse to 0:00 "
+         "pauses, forward to the end ends, taps jump 10 s (clamped, paused stays paused)");
 }
 
 /* 200 Hz triangle (slope 400 per sample) through every kind of transition:
- * 1x -> 2x -> 4x -> 8x (silent) -> 4x -> OK -> -1x -> 1x -> 2x -> OK. No heard
+ * 1x -> 2x (hold) -> 4x -> 8x (silent) -> 4x -> OK -> -1x (hold) -> 1x -> 2x (hold) -> OK. No heard
  * sample may jump far beyond the signal's own slope. */
 static void test_dial_clicks(void)
 {
     static const press_t script[] = {
-        {KEY_RIGHT, 300, 360}, {KEY_RIGHT, 900, 960}, {KEY_RIGHT, 1500, 1560}, {KEY_LEFT, 2500, 2560},
-        {KEY_ENTER, 3000, 3060}, {KEY_LEFT, 3600, 3660}, {KEY_RIGHT, 4200, 4260}, {KEY_RIGHT, 4800, 4860},
-        {KEY_ENTER, 5400, 5460}, {KEY_BACK, 6300, 6400},
+        {KEY_RIGHT, 300, 700}, {KEY_RIGHT, 1200, 1260}, {KEY_RIGHT, 1800, 1860}, {KEY_LEFT, 2800, 2860},
+        {KEY_ENTER, 3300, 3360}, {KEY_LEFT, 3900, 4300}, {KEY_RIGHT, 4800, 4860}, {KEY_RIGHT, 5400, 5800},
+        {KEY_ENTER, 6300, 6360}, {KEY_BACK, 7000, 7100},
     };
     exfat_vol_t vol = {0};
     synth_frames = 16000 * 120;
@@ -1117,10 +1360,12 @@ static void put_le16_t(uint8_t *p, uint16_t v)
 static void test_scrub_pitch(void)
 {
     exfat_vol_t vol = {0};
+    enum { PITCH_FRAMES = 32000 };        /* 2 s of mono: room for 2x after the 350 ms hold */
     channels = 1;
-    file_size = 44 + FRAMES * 2;
-    assert(!wav_build_header(recording, 16000, 1, 16, FRAMES * 2));
-    for (unsigned i = 0; i < FRAMES; i++) {
+    file_size = 44 + PITCH_FRAMES * 2;
+    assert(file_size <= sizeof(recording));
+    assert(!wav_build_header(recording, 16000, 1, 16, PITCH_FRAMES * 2));
+    for (unsigned i = 0; i < PITCH_FRAMES; i++) {
         int phase = (int)(i % 37);
         int16_t v = (int16_t)(phase < 19 ? phase * 1000 - 9000 : (37 - phase) * 1000 - 9000);
         put_le16_t(recording + 44 + 2*i, (uint16_t)v);
@@ -1129,8 +1374,8 @@ static void test_scrub_pitch(void)
         ui_model_t m = {0};
         m.cfg.spk_vol = 18;
         scrub_key = dir > 0 ? KEY_RIGHT : KEY_LEFT;
-        scrub_tap_at = dir > 0 ? 40 : 500;
-        reset_run(tap_then_ok);
+        scrub_tap_at = dir > 0 ? PLAYER_TRACK_HOLD_MS + 10 : 500;
+        reset_run(hold_then_ok);
         track_pcm = 1;
         assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
         /* Dial audio only: after the queued 1x audio, before OK's queued grains end. */
@@ -1311,13 +1556,22 @@ static void test_scripted_keys(void)
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 1);
     assert(now_ms < 500);
 
-    /* "Speed" mode: the same press steps the dial instead and never changes file */
+    /* "Jump" mode: a held RIGHT enters the dial instead and never changes file, even held on past the end */
     memset(&m, 0, sizeof(m));
     m.cfg.spk_vol = 18;
     m.play_has_next = 1;
     reset_run(hold_right_then_back);
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(now_ms >= 2000);
+    assert(now_ms >= 2000 && max_scrub_speed >= 2);
+
+    /* "Jump" mode: the tap that changes file in "Track" mode jumps 10 s: past the end of this 1 s file, so
+     * it lands on End and stays on this file */
+    memset(&m, 0, sizeof(m));
+    m.cfg.spk_vol = 18;
+    m.play_has_next = 1;
+    reset_run(tap_right_then_back);
+    assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+    assert(now_ms >= 2000 && max_scrub_speed == 0 && last_play_state == 2u && m.play_file.resume_sec == 0u);
 
     /* "Track" mode: LEFT on the first file: toast, stay, then BACK leaves */
     memset(&m, 0, sizeof(m));
@@ -1328,13 +1582,13 @@ static void test_scripted_keys(void)
     assert(now_ms >= 2000);
     assert(strcmp(m.toast_msg, "Start of list") == 0 || m.toast_msg[0] == '\0');
 
-    /* Hold VOL+ for 1 s: several steps, capped below 31 */
+    /* Hold VOL+ for 1 s: 18 (off the grid) -> 19, 22, 25, 28, 31 and it stays at 31 (100 %) */
     memset(&m, 0, sizeof(m));
     m.cfg.spk_vol = 18;
     reset_run(hold_vol_up);
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(m.cfg.spk_vol >= 22 && m.cfg.spk_vol <= 31);
-    assert(vol_calls == (unsigned)(m.cfg.spk_vol - 18));
+    assert(m.cfg.spk_vol == 31 && last_vol_level == 31);
+    assert(vol_calls >= 5 && vol_calls <= 8);
 
     /* Brief 20 ms VOL+ tap during a 45 ms render stall, then brief 20 ms BACK tap */
     memset(&m, 0, sizeof(m));
@@ -1393,7 +1647,7 @@ static void test_scripted_keys(void)
     reset_run(live_keys_while_screen_off);
     screen_awake_script = screen_off_mid_playback;
     assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
-    assert(m.cfg.spk_vol == 19 && vol_calls == 3);          /* +1 +1 -1 */
+    assert(m.cfg.spk_vol == 19 && vol_calls == 3);          /* 18 -> 19 (60 %) -> 22 (70 %) -> 19 (60 %) */
     assert(m.play_state == 1u);                             /* paused by OK at 800 ms, still paused at BACK */
     assert(now_ms >= 1900);
 
@@ -1410,7 +1664,7 @@ static void test_scripted_keys(void)
     key_script = NULL;
     stub_keys_reset();
     strict = 1;
-    puts("[OK] player loop: Track RIGHT -> next file at once, Track LEFT at start -> stays, Speed RIGHT never changes file, hold VOL+ repeats, brief 20ms tap in render stall");
+    puts("[OK] player loop: Track RIGHT -> next file at once, Track LEFT at start -> stays, Jump RIGHT (tap or hold) never changes file, hold VOL+ steps the 10 % grid, brief 20ms tap in render stall, pocket lock");
 }
 
 /* ---- per-folder .autoplay ------------------------------------------------- */
@@ -2082,7 +2336,7 @@ static void test_pre_audio_exit_and_tick_gating(void)
     {
         static const press_t p_scrub_err[] = {
             { KEY_ENTER, 5u, 45u },
-            { KEY_RIGHT, 100u, 220u },
+            { KEY_RIGHT, 100u, 600u },   /* held: the dial starts from pause */
         };
         fail_dac_writes = 0;
         fail_payload_reads = 1;
@@ -2155,7 +2409,7 @@ static void test_pre_audio_exit_and_tick_gating(void)
         channels = 1u;
         static const press_t p_scrub_partial_err[] = {
             { KEY_ENTER, 5u, 45u },
-            { KEY_RIGHT, 100u, 220u },
+            { KEY_RIGHT, 100u, 600u },   /* held: the dial starts from pause */
         };
         fail_dac_writes = 0;
         fail_payload_reads = 0;
@@ -2248,6 +2502,27 @@ static void test_unplug_disarms_release_edge_keys(void)
         assert(now_ms >= 600u);
     }
 
+    /* 2b. Jump mode: a LEFT / RIGHT tap held across the unplug must NOT jump on release */
+    for (int right = 0; right <= 1; right++) {
+        static const press_t p_unplug_tap[2][2] = {
+            { { KEY_LEFT,  180u, 320u }, { KEY_BACK, 600u, 680u } },
+            { { KEY_RIGHT, 180u, 320u }, { KEY_BACK, 600u, 680u } },
+        };
+        ui_model_t m = {0};
+        m.cfg.hp_vol = 18u;
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 5u;
+        dial_presses = p_unplug_tap[right];
+        dial_npress = 2u;
+        reset_run(dial_script);
+        hp_detect_script = hp_unplug_at_200;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(last_play_state == 1u);
+        assert(last_pos_ms >= 5000u && last_pos_ms < 5600u);   /* paused where the unplug caught it */
+        assert(now_ms >= 600u);
+        for (unsigned i = 0; i < rlog_n; i++) assert(rlog[i].jump == 0);
+    }
+
     /* 3. has_cwx=1: holding KEY_ENTER (<500 ms) across headphone unplug must NOT unpause on release */
     {
         uint8_t cwx_buf[256];
@@ -2325,7 +2600,7 @@ static void test_unplug_disarms_release_edge_keys(void)
     key_script = NULL;
     stub_keys_reset();
     strict = 1;
-    puts("[OK] Headphone unplug disarms held release-edge keys (track_first RIGHT/LEFT, CWX ENTER)");
+    puts("[OK] Headphone unplug disarms held release-edge keys (track_first RIGHT/LEFT, jump-mode taps, CWX ENTER)");
 }
 
 static void test_m6_phase3_player_regressions(void)
@@ -2359,8 +2634,9 @@ static void test_m6_phase3_player_regressions(void)
     /* 2. R4-2: ADPCM decode_blocks() == 0 during scrub sets s->read_error instead of EOF/AUTO_NEXT */
     {
         /* 2ch stereo IMA-ADPCM, block_align=256 (249 frames/block), 16 blocks = 3984 frames,
-         * plus a 9-byte malformed trailing block ((9-8)&7 != 0) at chunk boundary frame 3984. */
-        uint32_t data_bytes = 16u * 256u + 9u;
+         * plus a 255-byte malformed trailing block ((255-8)&7 != 0) at chunk boundary frame 3984: the
+         * header math counts 248 more frames (4232 in all) that no decoder can produce. */
+        uint32_t data_bytes = 16u * 256u + 255u;
         assert(44u + data_bytes <= sizeof(recording));
         memset(recording, 0, 44u + data_bytes);
         memcpy(recording + 0u,  "RIFF", 4u);
@@ -2384,9 +2660,13 @@ static void test_m6_phase3_player_regressions(void)
         file_size = 48u + data_bytes;
         /* Actually put "data" at offset 40? Wait: fmt chunk csize=20 ends at 12+8+20 = 40!
          * So "data" header IS at 40..47, payload starts at 48. Correct! */
+        /* The file is 0.26 s long and a hold needs 350 ms: pause it before any audio (OK lands in the file
+         * lookup), then hold RIGHT. The dial starts at frame 0 on silence, so its 2x grains fall on 0, 1000,
+         * 2000, 3000, 4000: the last one lies in the bad block (frames 3984..4231). */
         static const press_t p_scrub_corrupt[] = {
-            { KEY_RIGHT, 60u, 800u },
-            { KEY_BACK,  1200u, 1280u },
+            { KEY_ENTER, 5u, 45u },
+            { KEY_RIGHT, 100u, 900u },
+            { KEY_BACK,  1300u, 1380u },
         };
         ui_model_t m = {0};
         m.cfg.spk_vol = 18u;
@@ -2395,11 +2675,14 @@ static void test_m6_phase3_player_regressions(void)
         channels = 2u;
         time_limit_ms = 6000u;
         dial_presses = p_scrub_corrupt;
-        dial_npress = 2u;
+        dial_npress = 3u;
         reset_run(dial_script);
+        lookup_delay = 50u;
         int rc = openfw_play_file_ui(&vol, "/record", "test.wav", &m);
+        lookup_delay = 0u;
         assert(rc == 0 && rc != PLAYER_RC_AUTO_NEXT);
         assert(last_play_state != 2u);
+        assert(max_scrub_speed >= 2 && now_ms < 1300u);   /* the dial ran into the bad block and the player left */
     }
 
     /* 3. R4-3 & R4-4 & R4-18: WAV duration beats CWX duration, TRACK_PREV >=3s resets play_pos_sec,
@@ -2483,9 +2766,11 @@ static void test_m6_phase3_player_regressions(void)
     {
         player_keys_t k;
         player_keys_init(&k, KEY_NONE, 0u);
+        player_keys_set_dial(&k, 1u);
         assert(player_keys_edge(&k, KEY_RIGHT, 100u) == PLAYER_ACT_SEEK_FWD);
+        assert(k.hold_fired == 1u);
         player_keys_set_mode(&k, 1u, 1u);
-        assert(k.ignore == 1u && k.hold_fired == 0u);
+        assert(k.ignore == 1u && k.hold_fired == 0u && k.dial == 1u);
     }
 
     hp_detect_script = NULL;
@@ -2494,6 +2779,405 @@ static void test_m6_phase3_player_regressions(void)
     stub_keys_reset();
     strict = 1;
     puts("[OK] M6 Phase 3 player regressions (F-01/R4-2/R4-3/R4-9/R4-14/R4-18)");
+}
+
+/* ---- taps at 1x: 10 s jumps ------------------------------------------------- */
+
+static void use_synth_file(unsigned secs)
+{
+    synth_frames = 16000u * secs;
+    file_size = 44u + synth_frames * 4u;
+    assert(!wav_build_header(recording, 16000u, 2u, 16u, synth_frames * 4u));
+    channels = 2u;
+}
+
+static void run_presses(const press_t *p, unsigned n)
+{
+    dial_presses = p;
+    dial_npress = n;
+    reset_run(dial_script);
+    track_pcm = 1;
+}
+
+/* The key stub reports an edge of the script 7 ms later (8 equal 1 ms samples, the first on the edge): a key
+ * down at 300 is pressed at 307, up at 400 is released at 407. */
+static void test_jump(void)
+{
+    exfat_vol_t vol = {0};
+    use_synth_file(120u);
+    time_limit_ms = 8000u;
+    const int64_t jump = (int64_t)UI_JUMP_SEC * 16000;
+
+    /* 1. A tap on LEFT / RIGHT while playing: on the release the position moves exactly 10 s from the frame
+     *    being heard, playback goes on, the dial never starts, and "-10s" / "+10s" shows for about a second. */
+    for (int fwd = 0; fwd <= 1; fwd++) {
+        const press_t p[] = { { fwd ? KEY_RIGHT : KEY_LEFT, 300u, 400u }, { KEY_BACK, 2000u, 2100u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 60u;
+        run_presses(p, 2u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(flush_calls == 1u && max_scrub_speed == 0);
+        assert(flush_ms[0] >= 407u && flush_ms[0] < 407u + 60u);              /* on the release, not on the press */
+        unsigned a = flush_at[0];
+        assert(a > 0u && heard_n > a + 16000u);
+        assert(synth_frame(a) == synth_frame(a - 1u) + 1 + (fwd ? jump : -jump));
+        for (unsigned i = a + 1u; i < heard_n; i++) assert(synth_frame(i) == synth_frame(i - 1u) + 1);
+        assert(last_play_state == 0u);
+        uint32_t want_ms = 60000u + 2000u + (fwd ? 10000u : -10000u);
+        assert(last_pos_ms + 300u >= want_ms && last_pos_ms <= want_ms + 300u);
+        assert(m.play_file.resume_sec == (fwd ? 71u : 51u) || m.play_file.resume_sec == (fwd ? 72u : 52u));
+        unsigned shown = 0, first_ms = 0, last_ms = 0;
+        for (unsigned i = 0; i < rlog_n; i++) {
+            if (rlog[i].jump == 0) continue;
+            assert(rlog[i].jump == (fwd ? 1 : -1) && rlog[i].speed == 0);
+            if (!shown++) first_ms = rlog[i].ms;
+            last_ms = rlog[i].ms;
+        }
+        assert(shown >= 4u && first_ms >= 407u && first_ms < 407u + 60u);     /* drawn at once */
+        assert(last_ms < first_ms + PLAYER_JUMP_SHOW_MS && last_ms + 200u >= first_ms + PLAYER_JUMP_SHOW_MS);
+        assert(m.play_jump == 0);
+    }
+
+    /* 2. A hold is not a jump: the dial starts after PLAYER_TRACK_HOLD_MS, nothing is flushed, no "+10s". */
+    {
+        static const press_t p[] = { { KEY_RIGHT, 300u, 700u }, { KEY_ENTER, 1300u, 1360u }, { KEY_BACK, 2000u, 2100u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 60u;
+        run_presses(p, 3u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(flush_calls == 0u && max_scrub_speed == 2);
+        unsigned dial_ms = 0;
+        for (unsigned i = 0; i < rlog_n; i++) {
+            assert(rlog[i].jump == 0);
+            if (!dial_ms && rlog[i].speed == 2) dial_ms = rlog[i].ms;
+        }
+        assert(dial_ms >= 307u + PLAYER_TRACK_HOLD_MS && dial_ms < 307u + PLAYER_TRACK_HOLD_MS + 60u);
+    }
+
+    /* 3. Clamp at the start: 4 s in, LEFT lands on frame 0 and playback goes on from there. */
+    {
+        static const press_t p[] = { { KEY_LEFT, 300u, 400u }, { KEY_BACK, 1500u, 1600u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 4u;
+        run_presses(p, 2u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(flush_calls == 1u && synth_frame(flush_at[0]) == 0 && heard_n > flush_at[0] + 8000u);
+        assert(last_play_state == 0u && last_pos_ms >= 800u && last_pos_ms < 1400u);
+    }
+
+    /* 4. Clamp at the end: 5 s before it, RIGHT lands on End: nothing more is played, the file does not
+     *    change (a next file exists, the folder is not autoplay) and the resume point is cleared. */
+    {
+        static const press_t p[] = { { KEY_RIGHT, 300u, 400u }, { KEY_BACK, 1200u, 1300u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 115u;
+        m.play_has_next = 1u;
+        run_presses(p, 2u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(last_play_state == 2u && m.play_file.resume_sec == 0u && max_scrub_speed == 0);
+        assert(flush_calls == 1u && heard_n == flush_at[0]);
+        for (unsigned i = 0; i < rlog_n; i++) {
+            if (rlog[i].ms > 470u) assert(rlog[i].state == 2u && rlog[i].pos_ms == 120000u);
+        }
+    }
+    /*    From End, a second tap: RIGHT is the next file (or the "End of list" toast when there is none), as
+     *    RIGHT at the end always was; LEFT plays the last 10 s again. */
+    for (int second = 1; second <= 3; second++) {
+        const press_t p[] = { { KEY_RIGHT, 300u, 400u },
+                              { second == 3 ? KEY_LEFT : KEY_RIGHT, 900u, 1000u },
+                              { KEY_BACK, 2300u, 2400u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 115u;
+        m.play_has_next = (second == 1) ? 1u : 0u;
+        run_presses(p, 3u);
+        int rc = openfw_play_file_ui(&vol, "/record", "test.wav", &m);
+        if (second == 1) {
+            assert(rc == 1 && now_ms >= 1007u && now_ms < 1100u);             /* the next file, on the release */
+        } else if (second == 2) {
+            assert(rc == 0 && last_play_state == 2u && flush_calls == 1u);
+            assert(strcmp(m.toast_msg, "End of list") == 0);
+        } else {
+            assert(rc == 0 && last_play_state == 0u && flush_calls == 2u);
+            assert(synth_frame(flush_at[1]) == (int64_t)synth_frames - jump);  /* from the end, back 10 s */
+            assert(heard_n > flush_at[1] + 16000u);
+            assert(last_pos_ms >= 110900u && last_pos_ms < 111700u);
+        }
+    }
+
+    /* 5. In an autoplay folder a jump past the end moves on to the next track, like the dial running into it. */
+    {
+        static const press_t p[] = { { KEY_RIGHT, 300u, 400u }, { KEY_BACK, 2000u, 2100u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 115u;
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        run_presses(p, 2u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(now_ms >= 407u && now_ms < 500u && m.play_file.resume_sec == 0u);
+    }
+
+    /* 6. Paused: each tap moves the position 10 s and it stays paused and silent; OK then plays from there. */
+    {
+        static const press_t p[] = { { KEY_ENTER, 100u, 160u }, { KEY_LEFT, 400u, 460u }, { KEY_LEFT, 700u, 760u },
+                                     { KEY_RIGHT, 1000u, 1060u }, { KEY_ENTER, 1400u, 1460u }, { KEY_BACK, 2000u, 2100u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 60u;
+        run_presses(p, 6u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(max_scrub_speed == 0);
+        uint32_t paused_ms = 0;
+        unsigned heard_at_pause = 0;
+        for (unsigned i = 0; i < rlog_n; i++) {
+            const rlog_t *r = &rlog[i];
+            if (r->ms >= 200u && r->ms < 1400u) assert(r->state == 1u);       /* paused through all three taps */
+            if (r->ms >= 200u && r->ms < 400u) paused_ms = r->pos_ms;
+            if (r->ms >= 530u && r->ms < 700u) assert(r->pos_ms == paused_ms - 10000u && r->jump == -1);
+            if (r->ms >= 830u && r->ms < 1000u) assert(r->pos_ms == paused_ms - 20000u && r->jump == -1);
+            if (r->ms >= 1130u && r->ms < 1400u) assert(r->pos_ms == paused_ms - 10000u && r->jump == 1);
+        }
+        assert(paused_ms >= 60000u && paused_ms < 60400u);
+        while (heard_at_pause < heard_n && heard_t[heard_at_pause] < 300u) heard_at_pause++;
+        assert(heard_at_pause > 0u && heard_at_pause < heard_n);
+        assert(heard_t[heard_at_pause] >= 1407u);                             /* silent while paused */
+        int64_t resumed = synth_frame(heard_at_pause), left = synth_frame(heard_at_pause - 1u) + 1;
+        assert(resumed == left - jump);                                       /* exactly 10 s before the pause point */
+        assert(last_play_state == 0u);
+    }
+
+    /* 7. Pocket lock: with the display off a LEFT tap and a RIGHT hold do nothing (no jump, no dial). */
+    {
+        static const press_t p[] = { { KEY_LEFT, 300u, 400u }, { KEY_RIGHT, 600u, 1200u }, { KEY_BACK, 1900u, 2000u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 60u;
+        run_presses(p, 3u);
+        screen_awake_script = screen_off_mid_playback;       /* display off from 100 to 1500 ms */
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(flush_calls == 0u && max_scrub_speed == 0 && m.play_state == 0u);
+        for (unsigned i = 1; i < heard_n; i++) assert(synth_frame(i) == synth_frame(i - 1u) + 1);
+        assert(m.play_pos_sec == 61u || m.play_pos_sec == 62u);
+        screen_awake_script = NULL;
+    }
+
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] jumps: a tap moves exactly 10 s on release and shows it for 1 s, a hold enters the dial instead, "
+         "clamped at 0:00 and at the end (End, next track with autoplay), paused stays paused, locked with the display off");
+}
+
+/* ---- volume: 10 % steps and the 1.5 s overlay ---------------------------------- */
+
+static int hp_always(unsigned ms) { (void)ms; return 1; }
+
+static void test_volume_overlay(void)
+{
+    exfat_vol_t vol = {0};
+    use_synth_file(30u);
+    time_limit_ms = 8000u;
+
+    /* 1. Speaker, saved level 18 (off the grid, reads 60 %). VOL+ snaps to 19 (60 %), VOL+ 22 (70 %),
+     *    VOL- 19. The overlay is up from the first press until 1.5 s after the last one, and not before. */
+    {
+        static const press_t p[] = { { KEY_VOL_UP, 300u, 360u }, { KEY_VOL_UP, 600u, 660u },
+                                     { KEY_VOL_DOWN, 900u, 960u }, { KEY_BACK, 3200u, 3300u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.cfg.hp_vol = 7u;
+        run_presses(p, 4u);
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(m.cfg.spk_vol == 19u && m.cfg.hp_vol == 7u && vol_calls == 3u && last_vol_level == 19u);
+        unsigned on = 0, first_on = 0, last_on = 0;
+        for (unsigned i = 0; i < rlog_n; i++) {
+            const rlog_t *r = &rlog[i];
+            if (r->ms < 307u) assert(!r->vol_hi);
+            if (r->ms >= 307u + 60u && r->ms < 907u + PLAYER_VOL_SHOW_MS - 10u) assert(r->vol_hi);
+            if (r->ms >= 907u + PLAYER_VOL_SHOW_MS + 80u) assert(!r->vol_hi);
+            if (r->vol_hi) {
+                if (!on++) first_on = r->ms;
+                last_on = r->ms;
+            }
+        }
+        assert(on >= 10u && first_on < 307u + 60u);                           /* a key redraws at once */
+        assert(last_on < 907u + 80u + PLAYER_VOL_SHOW_MS && last_on + 200u >= 907u + PLAYER_VOL_SHOW_MS);
+    }
+
+    /* 2. Wired headphones (their own level, 18): hold VOL-: 16, 12, 9, 6, 3, 0 and it stays at 0 %. The
+     *    speaker level is not touched. Every step rewinds the 1.5 s. */
+    {
+        static const press_t p[] = { { KEY_VOL_DOWN, 300u, 1700u }, { KEY_BACK, 3600u, 3700u } };
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 22u;
+        m.cfg.hp_vol = 18u;
+        run_presses(p, 2u);
+        hp_detect_script = hp_always;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        hp_detect_script = NULL;
+        assert(m.cfg.hp_vol == 0u && m.cfg.spk_vol == 22u && last_vol_level == 0u);
+        assert(vol_calls >= 7u && vol_calls <= 12u);
+        for (unsigned i = 0; i < rlog_n; i++) {
+            if (rlog[i].ms >= 370u && rlog[i].ms < 1600u + PLAYER_VOL_SHOW_MS) assert(rlog[i].vol_hi);
+            if (rlog[i].ms >= 1707u + PLAYER_VOL_SHOW_MS + 80u) assert(!rlog[i].vol_hi);
+        }
+    }
+
+    /* 3. Every saved level 0..31 (settings.bin keeps whatever it held): one VOL+ or VOL- lands on the grid,
+     *    the way of the key, and that is what the DAC gets and what is saved. */
+    for (unsigned v = 0; v <= 31u; v++) {
+        for (int up = 0; up <= 1; up++) {
+            const press_t p[] = { { up ? KEY_VOL_UP : KEY_VOL_DOWN, 100u, 160u }, { KEY_BACK, 300u, 360u } };
+            ui_model_t m = {0};
+            m.cfg.spk_vol = (uint8_t)v;
+            run_presses(p, 2u);
+            track_pcm = 0;
+            start_level = (uint8_t)v;
+            assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+            start_level = 18u;
+            uint8_t want = ui_vol_step(v, up ? 1 : -1);
+            assert(m.cfg.spk_vol == want && last_vol_level == want && vol_calls == 1u);
+            assert(ui_vol_pct(want) % 10u == 0u && ui_vol_step_level(ui_vol_pct(want) / 10u) == want);
+        }
+    }
+
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] volume: 10 % steps on the saved 0..31 level (18 -> 19 / 16), clamped at 0 and 100 %, speaker and "
+         "wired levels kept apart, overlay from the first press to 1.5 s after the last");
+}
+
+/* ---- calmer text at 16x and faster ------------------------------------------------ */
+
+enum { CALM_WORDS = 600 };
+static uint8_t calm_cwx[CWX_HEADER_SIZE + CWX_SPEAKER_SIZE + CALM_WORDS * (CWX_SEEK_SIZE + 15u)];
+
+/* One 4-letter word a second for CALM_WORDS seconds, with the 1 s seek table. */
+static uint32_t build_calm_cwx(void)
+{
+    uint32_t spk_off = CWX_HEADER_SIZE, seek_off = spk_off + CWX_SPEAKER_SIZE;
+    uint32_t words_off = seek_off + CALM_WORDS * CWX_SEEK_SIZE;
+    memset(calm_cwx, 0, sizeof(calm_cwx));
+    memcpy(&calm_cwx[0], "CWX1", 4u);
+    put_le16_t(&calm_cwx[4], 1u);
+    put_le16_t(&calm_cwx[6], 1u);
+    put_le32_t(&calm_cwx[8], CALM_WORDS * 1000u);
+    put_le32_t(&calm_cwx[12], CALM_WORDS);
+    put_le32_t(&calm_cwx[16], spk_off);
+    put_le32_t(&calm_cwx[20], seek_off);
+    put_le32_t(&calm_cwx[24], CALM_WORDS);
+    put_le32_t(&calm_cwx[28], words_off);
+    memcpy(&calm_cwx[32], "Calm", 4u);
+    put_le16_t(&calm_cwx[spk_off], 0x07FFu);
+    memcpy(&calm_cwx[spk_off + 4u], "A", 1u);
+    for (uint32_t i = 0; i < CALM_WORDS; i++) {
+        uint8_t *w = &calm_cwx[words_off + i * 15u];
+        put_le32_t(&calm_cwx[seek_off + i * CWX_SEEK_SIZE], i * 15u);
+        put_le32_t(&calm_cwx[seek_off + i * CWX_SEEK_SIZE + 4u], i);
+        put_le32_t(&w[0], i * 1000u);
+        put_le32_t(&w[4], i * 1000u + 900u);
+        w[8]  = 0u;
+        w[9]  = (i % 7u == 0u) ? CWX_FLAG_TURN_START : 0u;
+        w[10] = 4u;
+        w[11] = 'w';
+        w[12] = (uint8_t)('0' + i / 100u);
+        w[13] = (uint8_t)('0' + (i / 10u) % 10u);
+        w[14] = (uint8_t)('0' + i % 10u);
+    }
+    return words_off + CALM_WORDS * 15u;
+}
+
+static void test_calm_text(void)
+{
+    exfat_vol_t vol = {0};
+    use_synth_file(600u);
+    time_limit_ms = 9000u;
+    /* Hold RIGHT into the dial and up to 16x (2x 398, 4x 998, 8x 1598, 16x 2198), a tap to 32x, a VOL+ tap,
+     * a tap to 64x, then OK back to 1x. 10 s + 9 + 29 + 42 + 77 s: well inside the 10 minute file. */
+    static const press_t p[] = { { KEY_RIGHT, 40u, 2300u }, { KEY_RIGHT, 4000u, 4060u }, { KEY_VOL_UP, 4700u, 4760u },
+                                 { KEY_RIGHT, 5300u, 5360u }, { KEY_ENTER, 6500u, 6560u }, { KEY_BACK, 7300u, 7400u } };
+    for (int tr = 0; tr <= 1; tr++) {
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 10u;
+        if (tr) {
+            test_cwx_data = calm_cwx;
+            test_cwx_size = build_calm_cwx();
+        }
+        run_presses(p, 6u);
+        track_pcm = 0;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        assert(m.play_has_transcript == tr && max_scrub_speed == 64 && m.play_text_hold == 0u);
+
+        unsigned calm_n = 0, fresh_n = 0, held_n = 0, sig_changes_fresh = 0;
+        uint32_t calm_from = 0, calm_to = 0, last_fresh = 0, shown_sig = 0, max_gap = 0;
+        int key32 = 0, key64 = 0, keyvol = 0;
+        for (unsigned i = 0; i < rlog_n; i++) {
+            const rlog_t *r = &rlog[i];
+            int sp = r->speed < 0 ? -r->speed : r->speed;
+            if (sp < UI_SPEED_CALM) {
+                assert(!r->hold);                       /* 1x .. 8x: the text follows every redraw, as before */
+                last_fresh = r->ms;
+                shown_sig = r->tr_sig;
+                continue;
+            }
+            if (!calm_n++) calm_from = r->ms;
+            calm_to = r->ms;
+            /* the position itself stays live under the held text (a speed step restarts the seek clock, so
+             * the redraw of that key may show the position of the redraw before it) */
+            if (i > 0) assert(r->speed == rlog[i - 1].speed ? r->pos_ms > rlog[i - 1].pos_ms : r->pos_ms >= rlog[i - 1].pos_ms);
+            if (r->hold) {
+                held_n++;
+                assert(r->ms - last_fresh < UI_CALM_TEXT_MS);
+                assert(!tr || r->tr_sig == shown_sig);  /* the transcript lines did not move either */
+            } else {
+                /* a refresh: at least 500 ms after the one before, and no later than a redraw in the way */
+                if (fresh_n++) {
+                    assert(r->ms - last_fresh >= UI_CALM_TEXT_MS);
+                    if (r->ms - last_fresh > max_gap) max_gap = r->ms - last_fresh;
+                }
+                if (r->tr_sig != shown_sig) sig_changes_fresh++;
+                last_fresh = r->ms;
+                shown_sig = r->tr_sig;
+            }
+            /* a key redraws at once, whatever the text is doing: the new speed / the volume is on screen
+             * within one redraw of the key (8 ms debounce, at most one 45 ms redraw in the way) */
+            if (r->ms >= 4007u && r->ms < 4007u + 60u && r->speed == 32) key32 = r->hold ? 2 : 1;
+            if (r->ms >= 5307u && r->ms < 5307u + 60u && r->speed == 64) key64 = r->hold ? 2 : 1;
+            if (r->ms >= 4707u && r->ms < 4707u + 60u && r->vol_hi) keyvol = r->hold ? 2 : 1;
+        }
+        printf("    %s: %u redraws at 16x..64x over %u ms, text redrawn %u times (longest wait %u ms), held %u\n",
+               tr ? "transcript view" : "standard view", calm_n, (unsigned)(calm_to - calm_from), fresh_n,
+               (unsigned)max_gap, held_n);
+        assert(calm_from >= 2197u && calm_from < 2197u + 80u);       /* from the step to 16x ... */
+        assert(calm_to + 170u >= 6507u && calm_to < 6507u + 60u);    /* ... to OK (the last redraw before it) */
+        assert(key32 && key64 && keyvol);
+        assert(key32 == 2 || key64 == 2 || keyvol == 2);   /* at least one key redraw fell inside a held window */
+        /* twice a second: 4.3 s of 16x..64x is 8 text redraws, against about 40 redraws in all */
+        assert(fresh_n >= 7u && fresh_n <= 9u && max_gap <= UI_CALM_TEXT_MS + 60u);
+        assert(calm_n >= 3u * fresh_n && held_n == calm_n - fresh_n);
+        if (tr) assert(sig_changes_fresh >= fresh_n - 1u);  /* each transcript refresh shows new lines */
+        test_cwx_data = NULL;
+        test_cwx_size = 0u;
+    }
+
+    synth_frames = 0u;
+    time_limit_ms = 6000u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+    puts("[OK] calmer text: at 16x, 32x and 64x the time readout and the transcript lines are redrawn every 500 ms, "
+         "a key (speed step, VOL) still redraws at once, below 16x every redraw refreshes the text");
 }
 
 int main(void)
@@ -2524,6 +3208,8 @@ int main(void)
     puts("[OK] 16 kHz mono and stereo playback, 512B aligned SD reads, blocking display, complete DMA drain");
     test_audible_scrub();
     test_speed_dial_math();
+    test_jump_target();
+    test_volume_grid();
     test_scripted_keys(); /* uses the stereo fixture left by the loop above */
     test_pause_zero_loss_and_ima2048();
     test_scrub_pitch();
@@ -2537,5 +3223,8 @@ int main(void)
     test_pre_audio_exit_and_tick_gating();
     test_unplug_disarms_release_edge_keys();
     test_m6_phase3_player_regressions();
+    test_jump();
+    test_volume_overlay();
+    test_calm_text();
     return 0;
 }
