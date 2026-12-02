@@ -316,6 +316,7 @@ static struct {
     uint8_t sig_id;
     ch_t sdp, sig, media, avct;
     uint8_t frozen;                /* answers nothing (S10) */
+    uint8_t refuse_avdtp;          /* L2CAP connections to AVDTP refused: the A2DP connect fails after pairing (S13c) */
     /* SDP */
     uint32_t sdp_reqs, sdp_a2dp, sdp_avrc;
     /* AVDTP */
@@ -459,7 +460,7 @@ static void sig_in(const uint8_t *p, uint32_t n)
             if (psm == 0x0001u) {
                 c = &H.sdp;
                 lcid = CID_SDP;
-            } else if (psm == 0x0019u) {
+            } else if (psm == 0x0019u && !H.refuse_avdtp) {
                 c = H.sig.open && H.sig.cfg_in ? &H.media : &H.sig;   /* second AVDTP channel = media (§AVDTP 1.3) */
                 lcid = c == &H.media ? CID_MEDIA : CID_SIG;
             } else if (psm == 0x0017u) {
@@ -1697,12 +1698,26 @@ int bth_headphones_scenario(const char *img_path)
     s_pev = 0u;
     s_feed = 0;
     uint32_t pairings = fake_peer.pairings;
+    /* a headset key queued just before the link drops (the player had not taken it yet) is dropped with the link: a
+     * PLAY taken after the loss must not reach the player as a key press (privacy rule: the player's speaker fallback
+     * needs a key on the device) */
+    bt_hp_debug_t k0, k1;
+    bt_hp_get_debug(&k0);
+    s_hold = 1;
+    memset((void *)s_keys, 0, sizeof(s_keys));
+    avrc_key(0x44u);                                         /* PLAY */
+    SCHECK(WAIT((bt_hp_get_debug(&k1), k1.avrc_keys > k0.avrc_keys), 2000), "S7: queued PLAY not seen");
     peer_link_reset();                                       /* the reconnect starts at once (backoff step 0) */
     bth_rom_lock();
     fake_peer_disconnect(0x13u);
     bth_rom_unlock();
     bth_ctrl_kick();
+    SCHECK(WAIT((bt_hp_get_debug(&k1), k1.disconnects > k0.disconnects), 3000), "S7: link drop not seen");
+    s_hold = 0;
     SCHECK(WAIT(s_pev & BT_HP_PEV_LINK_LOST, 3000), "no LINK_LOST (0x%x)", s_pev);
+    SCHECK(s_keys[BT_HP_KEY_TOGGLE] == 0u && s_keys[BT_HP_KEY_PLAY] == 0u,
+           "S7: a key queued before the link loss reached the player after it (TOGGLE %u PLAY %u)",
+           s_keys[BT_HP_KEY_TOGGLE], s_keys[BT_HP_KEY_PLAY]);
     bth_step("S7 reconnect", 30000u);
     SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "no reconnect (link %u)", UI().link);
     bth_step_done();
@@ -2329,6 +2344,23 @@ int bth_headphones_scenario(const char *img_path)
         bt_hp_get_debug(&f1);
         SCHECK(f1.reconnect_tries == f0.reconnect_tries && fake_peer.conn_count == pages0,
                "S13: reconnect after Forget (%u -> %u tries)", f0.reconnect_tries, f1.reconnect_tries);
+        /* S13c: output Speaker, no headset remembered. The user pairs the headset (Just Works accepted, auth OK) but
+         * its A2DP connect fails (the headset refuses AVDTP: busy with another source). Nothing usable was paired:
+         * the mode stays Speaker and nothing is remembered (before: Headphones was saved at the authentication, with
+         * no headset behind it and no Forget row to undo it). */
+        bt_hp_debug_t c0, c1;
+        bt_hp_get_debug(&c0);
+        H.refuse_avdtp = 1u;
+        SCHECK(bthx_call_fn(fn_pair_hp2, 1u, 2000u) == 0, "S13c: pick the headset (pair)");
+        SCHECK(WAIT((bt_hp_get_debug(&c1), c1.auth_ok > c0.auth_ok && c1.connect_fail > c0.connect_fail), 20000),
+               "S13c: no auth OK + connect fail (auth_ok %u -> %u, connect_fail %u -> %u, link %u)", c0.auth_ok,
+               c1.auth_ok, c0.connect_fail, c1.connect_fail, UI().link);
+        SCHECK(UI().link != BT_HP_LINK_OPEN && !UI().has_last, "S13c: link %u has_last %u", UI().link,
+               UI().has_last);
+        SCHECK(bt_hp_out_mode() == BT_HP_OUT_SPEAKER && s_cfg_blob[5] == BT_HP_OUT_SPEAKER,
+               "S13c: a pairing whose connect failed changed the output mode (mode %u, saved %u)", bt_hp_out_mode(),
+               s_cfg_blob[5]);
+        H.refuse_avdtp = 0u;
         stop_session("S13 stop");
     }
 

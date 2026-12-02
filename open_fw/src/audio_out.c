@@ -50,6 +50,8 @@ static struct {
     uint8_t               ring_is_dac_buf;
     uint8_t               next_ch;
     uint8_t               fallback_ok;   /* aout_set_fallback_ok: a play press allows the DAC in mode HEADPHONES */
+    uint32_t              lost_tap;      /* BOTH -> DAC by a detach: tap frames the DAC never got (still unheard on
+                                          * the speaker): counted as queued until the next start / flush / stop */
     int16_t              *tap_buf;
     aout_stats_t          st;
 } g_ao = { .next_ch = 2u };
@@ -98,6 +100,9 @@ void aout_bt_attach(void *tx, void *sink, const aout_bt_link_t *link, int ring_i
         if (g_ao.route == AOUT_ROUTE_BT) {
             g_ao.route = AOUT_ROUTE_NONE;
         } else if (g_ao.route == AOUT_ROUTE_BOTH) {
+            /* the frames the tap still held for the DAC go with the sink: the player rewinds over them (they count
+             * in aout_queued_frames) so the speaker does not jump ahead; the BTC tick is stopped before this */
+            g_ao.lost_tap = hp_sink_tap_avail(g_ao.sink);
             g_ao.route = AOUT_ROUTE_DAC;
         }
         g_ao.tx = NULL;
@@ -124,6 +129,7 @@ static int bt_usable(void)
 int aout_start(uint32_t src_rate, uint8_t vol)
 {
     aout_route_t r = AOUT_ROUTE_DAC;
+    g_ao.lost_tap = 0u;
     if (src_rate < 8000u || src_rate > 192000u) {
         g_ao.route = AOUT_ROUTE_NONE;
         return -1;
@@ -270,6 +276,7 @@ int aout_is_busy(void)
 
 void aout_flush(void)
 {
+    g_ao.lost_tap = 0u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_flush();
     }
@@ -282,7 +289,7 @@ uint32_t aout_queued_frames(void)
 {
     switch (g_ao.route) {
     case AOUT_ROUTE_DAC:
-        return audio_dac_queued_frames();
+        return audio_dac_queued_frames() + g_ao.lost_tap;
     case AOUT_ROUTE_BT:
         return hp_tx_app_queued_frames(g_ao.tx);
     case AOUT_ROUTE_BOTH: {
@@ -329,6 +336,7 @@ void aout_set_volume(uint8_t vol, uint16_t dig)
 
 void aout_stop(void)
 {
+    g_ao.lost_tap = 0u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_stop();
     }

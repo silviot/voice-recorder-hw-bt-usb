@@ -281,7 +281,9 @@ int main(void)
         CHECK(bt_hp_autoconn_step(&ac, 21000u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG && M.connect_calls == 0u,
               "6b: fallback paged a second time (calls=%u)", M.connect_calls);
 
-        /* 6c. PAIR_AGAIN known: at once, session kept */
+        /* 6c. PAIR_AGAIN known (connect_addr refuses at once): FAIL_MSG with PAIR_AGAIN, so main.c can say "Pair
+         * headset again" over the fallback; no reconnect will run (the session stopped them), so nothing could ever
+         * move the file to the headset: the session started here is stopped, fallback or not */
         mock_reset();
         M.ui.state = BT_HP_ST_READY;
         M.connect_rc = -1;
@@ -289,8 +291,32 @@ int main(void)
         bt_hp_autoconn_init(&ac, 1, 1000u, 0u);
         ac.fallback = 1u;
         CHECK(bt_hp_autoconn_step(&ac, 1000u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG &&
-                  ac.fail_msg == BT_HP_MSG_PAIR_AGAIN && M.stop_calls == 0u,
-              "6c: PAIR_AGAIN with fallback");
+                  ac.fail_msg == BT_HP_MSG_PAIR_AGAIN && M.stop_calls == 1u,
+              "6c: PAIR_AGAIN with fallback (fail_msg=%u stop_calls=%u)", ac.fail_msg, M.stop_calls);
+
+        /* 6c2. PAIR_AGAIN reported by the session (the stored key refused during our page): same */
+        mock_reset();
+        bt_hp_autoconn_init(&ac, 1, 1000u, 0u);
+        ac.fallback = 1u;
+        M.ui.state = BT_HP_ST_READY;
+        M.ui.link  = BT_HP_LINK_CONNECTING;
+        CHECK(bt_hp_autoconn_step(&ac, 1500u, 0, 0, 0, &k_ops) == BT_HP_AC_WAIT, "6c2 wait");
+        M.ui.link    = BT_HP_LINK_NONE;
+        M.ui.msg     = BT_HP_MSG_PAIR_AGAIN;
+        M.ui.msg_seq = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 2500u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG &&
+                  ac.fail_msg == BT_HP_MSG_PAIR_AGAIN && M.stop_calls == 1u,
+              "6c2: PAIR_AGAIN message with fallback (stop_calls=%u)", M.stop_calls);
+
+        /* 6c3. not started here (the user's session): never stopped by a play press */
+        mock_reset();
+        M.ui.state = BT_HP_ST_READY;
+        M.connect_rc = -1;
+        M.connect_sets_msg = BT_HP_MSG_PAIR_AGAIN;
+        bt_hp_autoconn_init(&ac, 0, 1000u, 0u);
+        ac.fallback = 1u;
+        CHECK(bt_hp_autoconn_step(&ac, 1000u, 0, 0, 0, &k_ops) == BT_HP_AC_FAIL_MSG && M.stop_calls == 0u,
+              "6c3: a session the user started was stopped (stop_calls=%u)", M.stop_calls);
 
         /* 6d. BACK still cancels: no playback, so the session started here goes */
         mock_reset();

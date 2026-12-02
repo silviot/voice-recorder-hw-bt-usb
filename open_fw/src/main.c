@@ -4237,6 +4237,7 @@ static const bt_hp_autoconn_ops_t k_hp_autoconn_ops = {
  */
 static int hp_auto_connect_for_play(void)
 {
+    openfw_player_fallback_reason(-1);
     hp_out_mode_sync();
     aout_mode_t mode = aout_get_mode();
     if (mode != AOUT_MODE_HEADPHONES && mode != AOUT_MODE_BOTH) {
@@ -4317,7 +4318,13 @@ static int hp_auto_connect_for_play(void)
                 keys_ignore_held();
             } else {
                 /* the connect attempt failed (page timeout, refused key, low battery, fault, bound reached): the
-                 * fallback output, with the player's "No headset: speaker" */
+                 * fallback output, with the player's "No headset: speaker", or the reason when the user must act on
+                 * it ("Pair headset again": commit 1c42e72, the play toast says it; "Not in this build") */
+                if (rc == BT_HP_AC_FAIL_MSG && ac.fail_msg == BT_HP_MSG_PAIR_AGAIN) {
+                    openfw_player_fallback_reason((int)UI_BT_STR_HP_PAIR_AGAIN);
+                } else if (rc == BT_HP_AC_FAIL_MSG && ac.fail_msg == BT_HP_MSG_UNSUPPORTED) {
+                    openfw_player_fallback_reason((int)UI_BT_STR_NOT_IN_BUILD);
+                }
                 g_ui.toast_msg[0] = '\0';
                 keys_ignore_held();
                 return 1;

@@ -2,6 +2,7 @@
  * fallback (set by the caller after init): a failure plays the file on the fallback output (wired jack / speaker), so
  * the session this attempt started is kept (it goes on reconnecting; the player moves the file to the headset when
  * it connects) and a background connect that fails is not paged a second time (the user waits one page, not two).
+ * Except after PAIR_AGAIN / UNSUPPORTED: no reconnect will run, so a session started here is stopped as before.
  * Extracted as a header-only state machine (like bt_lowbatt.h) so host tests (test_bt_hp_autoconn) exercise
  * every exit, cleanup, PAIR_AGAIN, REC-switch, and deadline transition directly.
  * SPDX-License-Identifier: MIT */
@@ -64,7 +65,10 @@ static inline void bt_hp_autoconn_init(bt_hp_autoconn_t *ac, int started_here, u
 
 static inline void bt_hp_autoconn_stop_started(const bt_hp_autoconn_t *ac, const bt_hp_autoconn_ops_t *ops)
 {
-    if (ac->started_here && !ac->fallback && !ops->stream_ready()) {
+    /* fallback keeps the session up so its reconnects move the file to the headset; after PAIR_AGAIN (reconnects
+     * stopped until the user pairs) or UNSUPPORTED nothing would ever connect: stop it as without fallback */
+    int keep = ac->fallback && ac->fail_msg != BT_HP_MSG_PAIR_AGAIN && ac->fail_msg != BT_HP_MSG_UNSUPPORTED;
+    if (ac->started_here && !keep && !ops->stream_ready()) {
         (void)ops->stop();
     }
 }

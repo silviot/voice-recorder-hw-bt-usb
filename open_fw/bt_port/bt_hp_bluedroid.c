@@ -121,6 +121,8 @@ typedef struct {
     uint8_t  rn_tried[BT_HP_FOUND_MAX];   /* found[i] was asked once after the search (name pass) */
     uint8_t  pair_again;               /* reconnects stopped until the user picks a headset (BT_HP_MSG_PAIR_AGAIN) */
     uint8_t  forgot_valid;             /* Forget: a late CONNECTED of this device is closed, not remembered again */
+    uint8_t  paired_valid;             /* a pairing in the window succeeded: its A2DP connect makes it the output */
+    uint8_t  paired_bda[6];
     uint8_t  forgot[6];
     uint32_t pick_since;
     uint8_t  target_valid;
@@ -1296,6 +1298,24 @@ static void rc_poll(uint32_t now)
     }
 }
 
+/* Owner decision 2026-12-02: a new pairing (picked, accepted in the window, A2DP connected) makes the headset the
+ * output. Speaker -> Headphones, saved like the Settings row (main.c follows bt_hp_out_mode()); Both already includes
+ * the headset and stays. Only a new pairing or a Forget changes the mode: a reconnect never does, so a mode set by
+ * hand is kept. */
+static void pairing_selects_output(void)
+{
+    g->paired_valid = 0u;
+    cfg_load();
+    if (s_cfg.out_mode == BT_HP_OUT_SPEAKER) {
+        s_cfg.out_mode = BT_HP_OUT_HEADPHONES;
+        cfg_save();
+        lbegin("output mode");
+        lks("now", "headphones");
+        lks("why", "paired");
+        lend();
+    }
+}
+
 /* ============================================ events ========================================================== */
 static void on_link_down(const char *why, uint32_t pev)
 {
@@ -1315,6 +1335,9 @@ static void on_link_down(const char *why, uint32_t pev)
     g->susp_inflight = 0u;
     g->start_after_susp = 0u;
     g->late_susp = 0u;
+    bt_xrec_plat_lock();
+    g->kq_tail = g->kq_head;                     /* AVRCP keys from before the loss do not apply to what follows */
+    bt_xrec_plat_unlock();
     if (was == BT_HP_LINK_OPEN || was == BT_HP_LINK_STARTED || was == BT_HP_LINK_STALLED) {
         g->d.disconnects++;
         set_msg(BT_HP_MSG_DISCONNECTED);
@@ -1417,6 +1440,9 @@ static void on_a2d_conn(const ev_t *e)
         }
         /* the device the user connected to is the one to reconnect to (bonded or not: a headset that pairs again
          * each time still reconnects) */
+        if (g->paired_valid && bda_eq(g->paired_bda, e->bda)) {
+            pairing_selects_output();         /* a new pairing that produced a usable headset */
+        }
         save_last(e->bda, g->target_name);
     } else if (e->a == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
         if (g->target_valid && !bda_eq(g->target, e->bda)) {
@@ -1424,6 +1450,7 @@ static void on_a2d_conn(const ev_t *e)
         }
         if (g->link == BT_HP_LINK_CONNECTING) {
             g->d.connect_fail++;
+            g->paired_valid = 0u;             /* a pairing whose connect failed never becomes the output */
             if (!g->pair_again) {
                 set_msg(BT_HP_MSG_CONNECT_FAIL);   /* else "Pair headset again" stays: it says what to do */
             }
@@ -1595,17 +1622,15 @@ static void on_auth(const ev_t *e)
         if (accepted) {
             set_msg(BT_HP_MSG_PAIRED);
             window_close("paired");
-            /* Owner decision 2026-12-02: pairing a headset makes it the output. Speaker -> Headphones, saved like the
-             * Settings row (main.c follows bt_hp_out_mode()); Both already includes the headset and stays. Only a new
-             * pairing or a Forget changes the mode: a reconnect never does, so a mode set by hand is kept. */
-            cfg_load();
-            if (s_cfg.out_mode == BT_HP_OUT_SPEAKER) {
-                s_cfg.out_mode = BT_HP_OUT_HEADPHONES;
-                cfg_save();
-                lbegin("output mode");
-                lks("now", "headphones");
-                lks("why", "paired");
-                lend();
+            /* Owner decision 2026-12-02: pairing a headset makes it the output, once its A2DP connect succeeds
+             * (on_a2d_conn CONNECTED, next to save_last): a pairing whose connect then fails (the headset busy with
+             * another source, the link dropped) leaves the mode alone, so the mode never names a headset that is not
+             * the remembered one. Already connected (a pairing on an open link): now. */
+            g->paired_valid = 1u;
+            memcpy(g->paired_bda, e->bda, 6u);
+            if ((g->link == BT_HP_LINK_OPEN || g->link == BT_HP_LINK_STARTED || g->link == BT_HP_LINK_STALLED) &&
+                g->target_valid && bda_eq(g->target, e->bda)) {
+                pairing_selects_output();
             }
             /* The card's bond file was read at this start and rejected (held, never written). A file that every
              * start rejects made each pairing last one session only, for ever. This pairing was made on purpose
@@ -2873,6 +2898,7 @@ int bt_hp_connect_addr(const uint8_t bda[6], int pair)
     if (g->forgot_valid && bda_eq(g->forgot, bda)) {
         g->forgot_valid = 0u;
     }
+    g->paired_valid = 0u;             /* a pairing still waiting for its connect is about the earlier pick */
     found_name(bda, g->target_name);
     target_set(bda);
     bt_hp_scan_cancel();
@@ -2956,6 +2982,7 @@ int bt_hp_forget(void)
     }
     set_msg(BT_HP_MSG_FORGOTTEN);
     g->forgot_valid = 1u;             /* a connect still under way for it is closed when it reports */
+    g->paired_valid = 0u;
     memcpy(g->forgot, bda, 6u);
     g->rn_want = 0u;
     g->pair_again = 0u;

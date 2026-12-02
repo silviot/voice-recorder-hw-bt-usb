@@ -232,6 +232,7 @@ const char *ui_tr_bt(ui_bt_str_id_t id)
 static int toast_spk_only;   /* a render showed the "speaker only" toast */
 static int toast_connected;  /* a render showed "Headset connected" (the file moved to the headset) */
 static int saw_pause;        /* a render showed the file paused */
+static int toast_pair_again; /* a render showed "Pair headset again" */
 
 /* ---- file, UI, keys, board ---- */
 int exfat_find_path(const exfat_vol_t *vol, const char *path, exfat_entry_t *ent)
@@ -266,6 +267,7 @@ void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
     seen_gain = sink.gain_q15;
     if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_SPK_ONLY)) == 0) toast_spk_only = 1;
     if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_CONNECTED)) == 0) toast_connected = 1;
+    if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_PAIR_AGAIN)) == 0) toast_pair_again = 1;
     if (m->play_state == 1u) saw_pause = 1;
     if (bt_tick_hook) bt_tick_hook(m);
     advance(2);
@@ -629,6 +631,133 @@ static void pocket_tick(uint32_t now)
     }
 }
 
+/* Privacy rule, headset keys: Headphones mode, the link drops while the headset plays (paused, route still BT: the
+ * session is up and reconnecting), the display stays on. The headset sends AVRCP PLAY / TOGGLE (resume on connect,
+ * AVCTP before A2DP; or the user presses the headset during a stall): that is not a key on the device, so the speaker
+ * never starts; only the device's own OK does (then the fallback runs). */
+static int hs_stage, hs_key;
+static unsigned hs_t0;
+static void hs_key_hook(const ui_model_t *m)
+{
+    switch (hs_stage) {
+    case 0:
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            bt_ready = 0;
+            pending_bt_pev = BT_HP_PEV_LINK_LOST;
+            hs_stage = 1;
+        }
+        break;
+    case 1:
+        assert(m->play_state == 1u);
+        pending_bt_key = hs_key;                              /* the headset's PLAY / TOGGLE */
+        hs_t0 = now_ms;
+        hs_stage = 2;
+        break;
+    case 2:
+        assert(m->play_state == 1u && dac_starts == 0u && dac_submitted == 0u);
+        assert(!aout_fallback_ok() && aout_route() == AOUT_ROUTE_BT);
+        if (pending_bt_key == BT_HP_KEY_NONE && now_ms - hs_t0 < 600u) {
+            pending_bt_key = hs_key;                          /* pressed again, and again */
+        }
+        if (now_ms - hs_t0 >= 1000u) {
+            bt_push_dev_key(KEY_BACK, 1u);
+            bt_push_dev_key(KEY_BACK, 0u);
+            hs_stage = 3;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* Output Both, pocket lock: paused (display on), the link drops while paused, the display goes dark, OK in the
+ * pocket: in Both the speaker is an output the user chose, so the pocket OK resumes the file on it, at the paused
+ * position (before: refused with a toast nobody could see, until the display was woken). Runs on the tick callback. */
+static int bpk_stage;
+static ui_model_t *bpk_m;
+static unsigned bpk_pos_ms, bpk_t0;
+static void both_pocket_tick(uint32_t now)
+{
+    const ui_model_t *m = bpk_m;
+    switch (bpk_stage) {
+    case 0:
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            bt_push_dev_key(KEY_ENTER, 1u);
+            bt_push_dev_key(KEY_ENTER, 0u);
+            bpk_stage = 1;
+        }
+        break;
+    case 1:
+        if (m->play_state == 1u && !keys_event_pending()) {
+            bt_ready = 0;
+            pending_bt_pev = BT_HP_PEV_LINK_LOST;
+            screen_off = 1;
+            bpk_t0 = now;
+            bpk_stage = 2;
+        }
+        break;
+    case 2:
+        assert(m->play_state == 1u);
+        if (now - bpk_t0 >= 200u) {
+            bpk_pos_ms = m->play_pos_ms;
+            dac_restart_at = ~0u;
+            bt_push_dev_key(KEY_ENTER, 1u);
+            bt_push_dev_key(KEY_ENTER, 0u);
+            bpk_t0 = now;
+            bpk_stage = 3;
+        }
+        break;
+    case 3:
+        if (m->play_state == 0u) {
+            assert(aout_route() == AOUT_ROUTE_DAC);
+            assert(dac_restart_at == ~0u || (dac_restart_at + RATE / 1000u >= bpk_pos_ms * (RATE / 1000u) &&
+                                             dac_restart_at <= bpk_pos_ms * (RATE / 1000u) + RATE / 1000u));
+            screen_off = 0;
+            bpk_stage = 4;
+        } else {
+            assert(now - bpk_t0 < 500u);                      /* the pocket OK must resume */
+        }
+        break;
+    case 4:
+        if (dac_restart_at != ~0u) {
+            assert(dac_restart_at + RATE / 1000u >= bpk_pos_ms * (RATE / 1000u) &&
+                   dac_restart_at <= bpk_pos_ms * (RATE / 1000u) + RATE / 1000u);
+            bpk_stage = 5;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* Output Both, headphones mode stops under the playing file (low battery, BT off, fault: aout_bt_attach(NULL), no
+ * link event): the speaker goes on from what it had heard. The frames the headset ring's tap still held for the DAC
+ * go with the sink; without a rewind over them the speaker jumped ahead by up to the ring (8192 mono frames here). */
+static int bdet_stage;
+static unsigned bdet_heard;
+static void both_detach_hook(const ui_model_t *m)
+{
+    switch (bdet_stage) {
+    case 0:
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            assert(aout_route() == AOUT_ROUTE_BOTH && hp_sink_tap_avail(&sink) > 0u);
+            bt_ready = 0;
+            bdet_heard = dac_consumed;                        /* what the speaker played so far */
+            dac_restart_at = ~0u;
+            aout_bt_attach(NULL, NULL, NULL, 0);
+            bdet_stage = 1;
+        }
+        break;
+    case 1:
+        assert(m->play_state == 0u && aout_route() == AOUT_ROUTE_DAC);
+        assert(strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_SPK_ONLY)) == 0);
+        bdet_stage = 2;
+        break;
+    default:
+        break;
+    }
+}
+
 /* One file, all state reset; returns openfw_play_file_ui's result. */
 static int run_file(ui_model_t *m, aout_mode_t mode, int ready, int fallback_ok)
 {
@@ -983,6 +1112,89 @@ int main(void)
         aout_set_src_channels(2u);
     }
     puts("[OK] Pocket lock: OK on the dark display after a link loss keeps the file paused, no speaker");
+
+    /* privacy, headset keys: after a link loss in Headphones mode, the headset's PLAY / TOGGLE never starts the
+     * speaker (they get the old "not connected" refusal); only a key on the device does */
+    for (int k = 0; k <= 1; k++) {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        hs_stage = 0;
+        hs_key = k ? BT_HP_KEY_PLAY : BT_HP_KEY_TOGGLE;
+        bt_tick_hook = hs_key_hook;
+        exit_on_eof = 0;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 1) == 0);
+        assert(hs_stage == 3 && dac_starts == 0u && dac_submitted == 0u);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        bt_ready = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Privacy: a headset PLAY / TOGGLE after a link loss (resume on connect, a press during a stall) never "
+         "starts the speaker");
+
+    /* output Both, pocket lock: paused, link lost, display dark, OK in the pocket resumes on the speaker */
+    {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        bpk_stage = 0;
+        bpk_m = &m;
+        m.play_tick_cb = both_pocket_tick;
+        assert(run_file(&m, AOUT_MODE_BOTH, 1, 0) == 2);
+        assert(bpk_stage == 5 && ended && dac_next == FRAMES);
+        m.play_tick_cb = NULL;
+        screen_off = 0;
+        bt_ready = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Both, pocket lock: paused, link lost, OK on the dark display resumes on the speaker at the position");
+
+    /* output Both, headphones mode stops mid-file: the speaker goes on from what it had heard (no jump ahead) */
+    {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        bdet_stage = 0;
+        bt_tick_hook = both_detach_hook;
+        assert(run_file(&m, AOUT_MODE_BOTH, 1, 0) == 2);
+        printf("both, session stop: speaker heard %u, restarted at %u, skipped %u\n", bdet_heard, dac_restart_at,
+               dac_skipped);
+        assert(bdet_stage == 2 && ended && !saw_pause && dac_next == FRAMES);
+        assert(dac_skipped == 0u);                            /* no jump ahead */
+        assert(dac_restart_at != ~0u && dac_restart_at >= bdet_heard && dac_restart_at <= bdet_heard + 4u * RATE / 100u);
+        bt_tick_hook = NULL;
+        bt_ready = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Both, headphones mode stops mid-file: the speaker restarts at its heard position (was: jumped ahead by "
+         "the headset ring)");
+
+    /* the reason main.c's connect attempt gave is the fallback's toast for that file ("Pair headset again"); the
+     * next file says "No headset: speaker" again */
+    {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        openfw_player_fallback_reason((int)UI_BT_STR_HP_PAIR_AGAIN);
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 0, 1) == 2);
+        assert(ended && seen_route == AOUT_ROUTE_DAC && dac_submitted == FRAMES && !toast_spk_only);
+        assert(toast_pair_again);
+        aout_set_src_channels(2u);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        toast_pair_again = 0;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 0, 1) == 2);
+        assert(toast_spk_only && !toast_pair_again);
+        bt_ready = 1;
+        aout_set_src_channels(2u);
+    }
+    puts("[OK] Fallback toast: the connect attempt's reason (\"Pair headset again\") for that file, then \"No headset: "
+         "speaker\"");
 
     /* Active playback >= 3 s -> BT remote suspend + TRACK_PREV in same loop pass stays paused (no unmuted restart) */
     {

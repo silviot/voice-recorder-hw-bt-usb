@@ -153,6 +153,11 @@ int  openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav
                          ui_model_t *m);
 void openfw_play_file(exfat_vol_t *vol, const char *dir_path, const char *wav_name);
 int  openfw_player_audio_started(void);
+#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+/* The toast (ui_bt_str_id_t) for the next file when it starts on the fallback output, in place of "No headset:
+ * speaker": main.c's play-press connect attempt passes a reason the user must act on ("Pair headset again"). */
+void openfw_player_fallback_reason(int bt_str_id);
+#endif
 int  openfw_player_last_user_exit(void);
 
 #endif /* OPENFW_PLAYER_H */

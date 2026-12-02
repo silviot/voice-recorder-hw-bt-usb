@@ -731,7 +731,8 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
   decision 2026-12-02):** only the user's play press may start the fallback output (the wired jack when plugged,
   else the speaker): `aout_set_fallback_ok()` is set by that press (main.c `hp_auto_connect_for_play`, the player's
   OK with the display on) and cleared by every start that reaches the headset, so an autoplay next file or a link
-  loss never reaches the speaker. The other direction needs no key: a file on the fallback moves to the headset when
+  loss never reaches the speaker; a headset's AVRCP PLAY is not such a press (keys queued before a link loss are
+  dropped with it). The other direction needs no key: a file on the fallback moves to the headset when
   it connects. Output Both: a lost or stalled link leaves the speaker side playing (it was audible already);
   `_REMOTE_SUSPEND` and `_START_FAILED` still pause. Details, waits and tests: `docs/BT_A2DP_HP_SESSION.md`, "Output
   follows the headset".

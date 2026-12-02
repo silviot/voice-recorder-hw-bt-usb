@@ -1050,6 +1050,17 @@ static void player_route_vars(player_route_vars_t *v, const ui_model_t *m, uint3
 }
 #endif
 
+#if PLAYER_BT
+/* openfw_player_fallback_reason(): the toast for the next file that starts on the fallback output (-1: "No headset:
+ * speaker"); taken by that player entry. */
+static int s_fallback_reason = -1;
+
+void openfw_player_fallback_reason(int bt_str_id)
+{
+    s_fallback_reason = bt_str_id;
+}
+#endif
+
 static cwx_stream_t g_player_cwx;
 static uint8_t s_player_audio_started = 0u;
 static uint8_t s_player_last_user_exit = 0u;
@@ -1088,6 +1099,10 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
 {
     s_player_audio_started  = 0u;
     s_player_last_user_exit = 0u;
+#if PLAYER_BT
+    int fallback_reason = s_fallback_reason;        /* one file only: an autoplay next file says "speaker" again */
+    s_fallback_reason = -1;
+#endif
     uint32_t init_resume_sec = m ? m->play_file.resume_sec : 0u;
     if (m) {
         m->play_state            = 0u;
@@ -1330,7 +1345,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     uint32_t toast_until     = 0u;
 #if PLAYER_BT
     if (spk_only_toast) {
-        str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_SPK_ONLY));
+        /* the reason main.c's connect attempt gave (for one the user must act on: "Pair headset again"), else the
+         * plain "No headset: speaker" */
+        str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
+                     ui_tr_bt_lang(m->cfg.lang, fallback_reason >= 0 ? (ui_bt_str_id_t)fallback_reason
+                                                                     : UI_BT_STR_HP_SPK_ONLY));
         m->toast_col = UI_COL_AMBER;
         toast_until  = player_toast_deadline(millis(), 2000u);
     }
@@ -1515,7 +1534,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         } while (0)
         if (bt_route && !aout_is_bt() && aout_route() == AOUT_ROUTE_DAC) {
             /* headphones mode stopped under a file in output Both (BT off, fault, low battery): the speaker side
-             * keeps playing, as it did (point 4 of the output rework: no pause, no reopen) */
+             * keeps playing (point 4 of the output rework: no pause, no reopen). The frames the tap still held for
+             * the DAC went with the sink (audio_out counts them as queued): restart the DAC at the heard position,
+             * as the link-lost path below does, or the speaker would jump ahead by them. */
+            if (!paused && !eof_reached &&
+                player_reroute(&winfo, &scrub, 0, 0, player_dac_vol(m, keys_read_hp_detect()), &data_off,
+                               &played_frames, &skip_frames, &buf_pos, &buf_frames) != 0) {
+                player_drop_resume_key(&act, &keys);
+                paused      = 1;                     /* no output could start: hold the file (route NONE) */
+                prot_paused = 1;
+            }
             PLAYER_TAKE_ROUTE_VARS();
             PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
             str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
@@ -1662,12 +1690,15 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             ui_dirty = 1;
         }
 #if PLAYER_BT
+        int act_from_hs = 0;                     /* act is an AVRCP key from the headset, not a key on the device */
         if (act == PLAYER_ACT_NONE && aout_is_bt()) {
             if (prot_paused) {
                 (void)bt_hp_take_key();
             } else {
                 /* AVRCP keys (design §6.6): past the screen-off gate (a headset button in a pocket still works) */
-                switch (bt_hp_take_key()) {
+                int hs_key = bt_hp_take_key();
+                act_from_hs = hs_key != BT_HP_KEY_NONE;
+                switch (hs_key) {
                 case BT_HP_KEY_PLAY:     act = (paused || eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE; break;
                 case BT_HP_KEY_PAUSE:
                     if (scrub.speed) {
@@ -1719,9 +1750,13 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                  * fallback output at the heard position (wired jack if plugged, else the speaker; Both: the speaker
                  * side alone), and the file moves back to the headset when it reconnects. Only this key may do it:
                  * a link lost while playing paused the file and never reaches the speaker by itself. Other keys
-                 * (dial, jumps, a press on the dark display in a pocket) stay refused. */
+                 * (dial, jumps) stay refused, and so do a headset's own AVRCP keys (many headsets send PLAY as they
+                 * reconnect, AVCTP before A2DP, or the user presses the headset during a stall: none of that is a key
+                 * on the device). In Headphones mode a press on the dark display (pocket lock) is refused too; in
+                 * Both the speaker is an output the user chose, so the pocket OK resumes it. */
                 int rerouted = 0;
-                if (act == PLAYER_ACT_PLAY_PAUSE && !blind && aout_get_mode() != AOUT_MODE_SPEAKER) {
+                if (act == PLAYER_ACT_PLAY_PAUSE && !act_from_hs && aout_get_mode() != AOUT_MODE_SPEAKER &&
+                    (!blind || aout_get_mode() == AOUT_MODE_BOTH)) {
                     aout_set_fallback_ok(1);
                     if (player_reroute(&winfo, &scrub, 1, eof_reached, player_dac_vol(m, keys_read_hp_detect()),
                                        &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0) {
