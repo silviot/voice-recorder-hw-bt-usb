@@ -874,7 +874,35 @@ def t4_13(w: Path) -> Tuple[bool, str]:
     away_starts = [t // 1000 for t in away["bt_starts"]]
     owners["away_starts"] = away_starts
     ok_away = len(away_starts) == 3 and away_starts[1] == 65 and 1340 <= away_starts[2] <= 1343
-    return ok_away and snaps["playing"]["scr"] == 4 and owners == {
+    # The phone is away and the user cuts the round short (integration review 2026-12-02): the release at 65 s starts
+    # a round that pages the absent phone (+0.2 s, +15 s); at 95 s PLAY stops it ("entering player"), the auto-connect
+    # brings the headset back and the file plays on it. The player's exit queues the sync again, but the round that was
+    # cut short counts as one that did not reach the phone: the headset stays through the next quiet minute and
+    # beyond. Before, only a round that ran its full 75 s recorded that, so the headset was released again at ~161 s
+    # (after every listening break of 80 to 155 s).
+    play_break = (
+        _press_seq("LEFT", 95000) + _press_seq("LEFT", 95200)  # Sync -> Setup -> Files
+        + _press_seq("ENTER", 95400) + _press_seq("ENTER", 95700) + ["bt:hp_link:1@96500", "snap:playing@98000"]
+        + _press_seq("BACK", 100000) + _press_seq("BACK", 100300)
+    )
+    brk = ec.run_fw_sim(
+        away_img,
+        events=open_headphones + ["bt:auto_off:0@1", "bt:hp_out:1@1", "bt:hp_link:1@5500", "snap:yielded@70000",
+                                  "snap:round@90000"]
+        + play_break + ["snap:quiet@170000", "snap:held@230000"],
+        end_ms=230500, bt=True, timeout=300.0,
+    )
+    for s in brk["snaps"][-5:]:
+        owners["break_" + s["tag"]] = (s["hp_on"], s["phone_on"])
+    brk_snaps = {s["tag"]: s for s in brk["snaps"]}
+    brk_starts = [t // 1000 for t in brk["bt_starts"]]
+    brk_round_pokes = [p for p in brk["bt_pokes"] if 65000 <= p < 95000]
+    owners["break_starts"] = brk_starts
+    ok_break = (
+        len(brk_starts) == 2 and brk_starts[1] == 65 and len(brk_round_pokes) >= 2
+        and brk_snaps["playing"]["scr"] == 4
+    )
+    return ok_away and ok_break and snaps["playing"]["scr"] == 4 and owners == {
         "queued": (0, 1), "menu": (0, 1), "on": (1, 0), "waiting": (1, 0),
         "playing": (1, 0), "off": (0, 0), "resumed": (0, 1),
         "link_lost": (1, 0), "link_window": (1, 0), "link_expired": (0, 1),
@@ -882,6 +910,8 @@ def t4_13(w: Path) -> Tuple[bool, str]:
         "away_yielded": (0, 1), "away_failed": (0, 0), "away_again": (1, 0), "away_retry": (1, 0),
         "away_quiet": (1, 0), "away_interval": (1, 0), "away_released": (0, 1),
         "away_starts": away_starts,
+        "break_yielded": (0, 1), "break_round": (0, 1), "break_playing": (1, 0), "break_quiet": (1, 0),
+        "break_held": (1, 0), "break_starts": brk_starts,
     }, str(owners)
 
 

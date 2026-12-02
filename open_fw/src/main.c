@@ -4504,6 +4504,15 @@ static void bt_bg_stop(const char *why)
     if (!g_bt_bg.active) {
         return;
     }
+    /* A round that paged the phone twice (+0.2 s and +15 s) and ends without reaching it, for example because PLAY
+     * or the headphone session cut it short, tells what the full timeout tells (bt_bg_handle_timeout): the phone is
+     * away. Without it the idle headset was released again after every listening break (openfw_bt_hp_yield_allowed).
+     * A round stopped before its second page (USB, low battery, auto sync switched off, no bond, a recording, the
+     * headset turned on a moment after boot) says nothing about the phone and leaves the memory as it was. */
+    if (!g_bt_bg.ever_connected && g_bt_bg.pokes >= 2u) {
+        uint32_t t = millis();
+        g_bt_bg.no_phone_ms = t ? t : 1u;
+    }
     openfw_log_puts("BT bg sync stop: ");
     openfw_log_puts(why);
     openfw_log_putc('\n');

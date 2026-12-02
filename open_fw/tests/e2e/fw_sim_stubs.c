@@ -43,6 +43,7 @@ extern const lv_font_t ui_font_md;
 
 static exfat_vol_t *s_bt_sim_vol = NULL;
 static int sim_hp_connected;
+static uint8_t sim_hp_out;            /* bt:hp_out: the output setting (BT_HP_OUT_*); not speaker = a known headset */
 static int sim_auto_off_preset = -1;   /* bt:auto_off: the auto power-off choice of SD:/bt_phone_cfg.bin (-1: none) */
 
 static uint16_t sim_col565(lv_color_t c)
@@ -920,6 +921,10 @@ static void dispatch_events_at(uint32_t elapsed_ms)
         case SIM_EV_BT_STATE: {
             if (strcmp(ev->str, "hp_link") == 0) {
                 sim_hp_connected = ev->arg != 0;
+            } else if (strcmp(ev->str, "hp_out") == 0) {
+                /* the output setting with a remembered headset: PLAY auto-connects it (main.c hp_auto_connect_for_play;
+                 * the headset answers with bt:hp_link:1) */
+                sim_hp_out = (uint8_t)(ev->arg <= 2u ? ev->arg : 0u);
             } else if (strcmp(ev->str, "auto_off") == 0) {
                 /* SD:/bt_phone_cfg.bin as the firmware will load it (fire before boot loads it, e.g. @1) */
                 sim_auto_off_preset = (int)(ev->arg <= 3u ? ev->arg : 2u);
@@ -1767,6 +1772,7 @@ void bt_hp_get_ui(bt_hp_ui_t *out)
     memset(out, 0, sizeof(*out));
     out->state = sim_hp_active ? BT_HP_ST_READY : BT_HP_ST_OFF;
     out->link = bt_hp_stream_ready() ? BT_HP_LINK_OPEN : BT_HP_LINK_NONE;
+    out->has_last = sim_hp_out != BT_HP_OUT_SPEAKER;
 }
 void bt_hp_get_debug(bt_hp_debug_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 int  bt_hp_stream_ready(void) { return sim_hp_active && sim_hp_connected; }
@@ -1782,7 +1788,7 @@ void bt_hp_set_vol31(uint8_t v31) { (void)v31; }
 int  bt_hp_abs_vol(void) { return 0; }
 int  bt_hp_shutdown_hook(void) { return bt_hp_stop(); }
 void bt_hp_set_boot_volume(exfat_vol_t *vol, const int *mounted) { (void)vol; (void)mounted; }
-uint8_t bt_hp_out_mode(void) { return BT_HP_OUT_SPEAKER; }
+uint8_t bt_hp_out_mode(void) { return sim_hp_out; }
 void bt_hp_set_out_mode(uint8_t mode) { (void)mode; }
 #endif
 
