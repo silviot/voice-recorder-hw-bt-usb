@@ -2974,6 +2974,52 @@ static void t_enc_off_and_poke_acl(void)
     CHECK(m_enc_watch_on == 0, "enc watch cleared on stop");
 }
 
+/* poke_busy gates the next doorbell poke and the session's "phone not in range" timeout (main.c bt_bg_poll). It was
+ * cleared by ESP_SPP_DISCOVERY_COMP_EVT alone, which does not come for a page nobody answers or for a link the session
+ * itself released first: the session then stayed up for good with the radio on and never paged again. */
+static void t_poke_busy_release(void)
+{
+    printf("[29b] poke_busy ends without DISCOVERY_COMP: unanswered page, released poke link, link lost\n");
+    mocks_reset();
+    add_bond(PEER);
+    bring_up();
+    bt_xrec_sync_info_t si;
+
+    /* A: the phone does not answer the page: no link, no DISCOVERY_COMP */
+    CHECK(bt_xrec_poke_bonded(NULL) == 0 && m_poke_calls == 1, "poke A started");
+    m_now += 19000u;
+    bt_xrec_poll();
+    bt_xrec_get_sync_info(&si);
+    CHECK(si.poke_busy == 1u && bt_xrec_poke_bonded(NULL) == -1, "A: busy while the page may still be answered");
+    m_now += 1100u;
+    bt_xrec_poll();
+    bt_xrec_get_sync_info(&si);
+    CHECK(si.poke_busy == 0u, "A: an unanswered page stops being busy after 20 s (busy %u)", si.poke_busy);
+    CHECK(bt_xrec_poke_bonded(NULL) == 0 && m_poke_calls == 2, "A: the next poke is accepted (calls %d)", m_poke_calls);
+
+    /* B: the link comes up, the phone does not open SPP, the session releases the idle link (fallback hold) */
+    acl_conn_h(PEER, 0x0021u);
+    bt_xrec_poll();
+    m_now += BT_XREC_POKE_FALLBACK_MS + 10u;
+    bt_xrec_poll();
+    bt_xrec_get_sync_info(&si);
+    CHECK(m_drop_acl_calls == 1 && si.poke_busy == 0u, "B: releasing the poke link ends busy (drops %d busy %u)",
+          m_drop_acl_calls, si.poke_busy);
+    acl_disc_h(PEER, 0x0021u);
+    bt_xrec_poll();
+    CHECK(bt_xrec_poke_bonded(NULL) == 0 && m_poke_calls == 3, "B: the next poke is accepted (calls %d)", m_poke_calls);
+
+    /* C: the link comes up and the phone drops it at once, before any timer of the session */
+    acl_conn_h(PEER, 0x0022u);
+    bt_xrec_poll();
+    acl_disc_h(PEER, 0x0022u);
+    bt_xrec_poll();
+    bt_xrec_get_sync_info(&si);
+    CHECK(si.poke_busy == 0u && m_drop_acl_calls == 1, "C: the poke link going down ends busy (busy %u)", si.poke_busy);
+    CHECK(bt_xrec_poke_bonded(NULL) == 0 && m_poke_calls == 4, "C: the next poke is accepted (calls %d)", m_poke_calls);
+    stop_ok();
+}
+
 static void t_xrec_lowbatt_cutoff(void)
 {
     printf("[30] XREC recording < 3450 mV cutoff + 100 mV hysteresis (independent of bt_lowbatt VBUS)\n");
@@ -3321,6 +3367,7 @@ int main(int argc, char **argv)
     t_ui_sig();
     t_sync_poke_and_key_refresh();
     t_enc_off_and_poke_acl();
+    t_poke_busy_release();
     t_xrec_lowbatt_cutoff();
     t_sync_rec_stop_ordering();
     t_orphan_put_teardown_while_recording();
