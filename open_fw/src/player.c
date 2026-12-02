@@ -24,8 +24,10 @@ int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = b
  * (not for the jack's DAC); modes Speaker and Both: as before (route != BT). */
 #define PA_SET(on) audio_pa_set((on) && aout_spk_ok())
 /* With absolute volume the headset sets its own level: its PCM gain stays at unity (31), the DAC (output mode BOTH:
- * speaker or wired jack) keeps the player's volume. */
-#define PLAYER_SET_VOL(v) aout_set_volume_split((v), (aout_is_bt() && bt_hp_abs_vol()) ? 31u : (v), 0x1FFu)
+ * speaker or wired jack) keeps the player's volume; output Headphones' jack beside the headset never above the
+ * wired headphones level (player_jack_vol). */
+#define PLAYER_SET_VOL(v) \
+    aout_set_volume_split(player_jack_vol(m, (v)), (aout_is_bt() && bt_hp_abs_vol()) ? 31u : (v), 0x1FFu)
 #else
 #define PLAYER_BT 0
 #define PA_SET(on) audio_pa_set(on)
@@ -1026,20 +1028,15 @@ static uint8_t player_dac_vol(const ui_model_t *m, int hp)
     return (v > 31u) ? 18u : v;
 }
 
-/* Output Headphones, the wired jack plays with the headset (route BOTH, user request 2026-12-02): one volume for both
- * outputs as in output Both (the headset's bt_vol; PLAYER_SET_VOL), but the jack must not start louder than the level
- * stored for wired headphones (hp_vol): a headset at 100 % would otherwise take the wired earphones to level 31 at the
- * plug. So the shared volume is lowered to hp_vol when it is above it, the headset included (one volume). 1 = lowered
- * (*vol and the headset's bt_vol changed). */
-static int player_jack_vol_cap(const ui_model_t *m, uint8_t *vol)
+/* Output Headphones, the wired jack plays with the headset (route BOTH, user request 2026-12-02): the DAC level for
+ * the shared volume v (the headset's bt_vol, as output Both: one volume, VOL keys and the headset's own volume move
+ * both). But the jack never goes above the level stored for wired headphones (hp_vol): a headset at 100 % would
+ * otherwise take wired earphones to level 31 at the plug. The headset's level is not touched (nothing is lowered or
+ * saved for it, review 2026-12-03): below hp_vol both follow v, above it the jack stays at hp_vol. */
+static uint8_t player_jack_vol(const ui_model_t *m, uint8_t v)
 {
     uint8_t cap = player_dac_vol(m, 1);
-    if (aout_get_mode() != AOUT_MODE_HEADPHONES || aout_route() != AOUT_ROUTE_BOTH || *vol <= cap) {
-        return 0;
-    }
-    *vol = cap;
-    bt_hp_set_vol31(cap);
-    return 1;
+    return (aout_get_mode() == AOUT_MODE_HEADPHONES && aout_route() == AOUT_ROUTE_BOTH && v > cap) ? cap : v;
 }
 
 /* A headset file goes on without the headset (Both: the speaker side, Headphones: the jack alone): the DAC volume.
@@ -1057,7 +1054,7 @@ static uint8_t player_kept_dac_vol(const ui_model_t *m, uint8_t volume)
 /* After player_reroute(): the per-route state of the loop. The jack is read again (a fresh read, not an edge; audio_out
  * gets it too), so the fallback goes to the jack when something is plugged, else to the speaker. */
 typedef struct {
-    int      bt_only, bt_route, abs_on, hp_in, hp_cand, capped;
+    int      bt_only, bt_route, abs_on, hp_in, hp_cand;
     uint32_t hp_cand_since;
     uint8_t  volume;
 } player_route_vars_t;
@@ -1069,13 +1066,11 @@ static void player_route_vars(player_route_vars_t *v, const ui_model_t *m, uint3
     v->hp_in         = keys_read_hp_detect();
     v->hp_cand       = v->hp_in;
     v->hp_cand_since = now;
-    v->capped        = 0;
     aout_set_jack(v->hp_in);
     if (v->bt_route) {
         bt_hp_player_begin();                    /* keys / headset events from before the switch do not apply */
         v->volume = bt_hp_vol31();
         v->abs_on = bt_hp_abs_vol();
-        v->capped = player_jack_vol_cap(m, &v->volume);
     } else {
         v->volume = player_dac_vol(m, v->hp_in);
         v->abs_on = 0;
@@ -1315,11 +1310,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     if (aout_is_bt()) {
         bt_hp_player_begin();                       /* keys / headset events from before this file do not apply */
         volume  = bt_hp_vol31();
-        if (player_jack_vol_cap(m, &volume)) {      /* headset + jack: the jack no louder than hp_vol */
-            sent_vol = volume;
-            sent_ms  = millis() ? millis() : 1u;
-        }
-        bt_seen = bt_hp_vol31();
+        bt_seen = volume;
         abs_on  = bt_hp_abs_vol();
         PLAYER_SET_VOL(volume);
     }
@@ -1578,10 +1569,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             cur_hp = hp_in;                         /* a fresh read, not a jack edge */                               \
             /* the volume echo state belongs to the old route: on the headset, its level is the one just taken, so   \
              * the follow check does not show it as a headset change; no VOL key is in flight on the new route */    \
-            bt_seen = rv_.bt_route ? bt_hp_vol31() : 0xFFu; sent_vol = 0xFFu; sent_ms = 0u;                          \
-            if (rv_.capped) {                       /* the jack joined: the shared volume came down to hp_vol */      \
-                sent_vol = rv_.volume; sent_ms = now ? now : 1u; last_vol_ms = now ? now : 1u;                        \
-            }                                                                                                         \
+            bt_seen = rv_.bt_route ? rv_.volume : 0xFFu; sent_vol = 0xFFu; sent_ms = 0u;                             \
             jack_block = 0;                                                                                           \
             ui_dirty = 1;                                                                                             \
         } while (0)
@@ -1775,22 +1763,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
          * headset plays on. The speaker amp stays off throughout (aout_spk_ok). */
         if (aout_get_mode() == AOUT_MODE_HEADPHONES && aout_is_bt() && !jack_block &&
             hp_in != (aout_route() == AOUT_ROUTE_BOTH)) {
-            uint8_t jv = volume;
-            if (hp_in && jv > player_dac_vol(m, 1)) {
-                jv = player_dac_vol(m, 1);           /* the jack joins no louder than hp_vol (player_jack_vol_cap) */
-            }
+            uint8_t jv = volume < player_dac_vol(m, 1) ? volume : player_dac_vol(m, 1);   /* = player_jack_vol */
             /* a plug waits for a refilled ring (audio_dac_start busy-waits ~50 ms while the headset lives on it),
              * at most ~300 ms after the plug */
             int jr = aout_jack_follow(jv, (uint32_t)(now - hp_cand_since) >= 330u);
             if (jr > 0) {
-                if (jv != volume) {
-                    volume      = jv;                /* one volume, as output Both: the headset comes down too */
-                    bt_hp_set_vol31(volume);
-                    sent_vol    = volume;
-                    sent_ms     = now ? now : 1u;
-                    bt_seen     = bt_hp_vol31();
-                    last_vol_ms = now ? now : 1u;    /* shown like a VOL key */
-                }
                 PLAYER_SET_VOL(volume);
                 PA_SET(0);
                 ui_dirty = 1;

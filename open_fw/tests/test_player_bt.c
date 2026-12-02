@@ -246,7 +246,8 @@ void bt_hp_player_begin(void) { }
 static uint8_t bt_vol31 = 18u;
 static int abs_vol;
 uint8_t bt_hp_vol31(void) { return bt_vol31; }
-void bt_hp_set_vol31(uint8_t v) { bt_vol31 = v; }
+static unsigned bt_set_vol_calls;   /* the player wrote the headset's (saved) volume: only a VOL key may */
+void bt_hp_set_vol31(uint8_t v) { bt_vol31 = v; bt_set_vol_calls++; }
 int bt_hp_abs_vol(void) { return abs_vol; }
 int bt_lowbatt_poll(uint32_t now) { (void)now; return 0; }
 static char s_tr[UI_BT_STR_COUNT][8];
@@ -825,6 +826,7 @@ static int run_file(ui_model_t *m, aout_mode_t mode, int ready, int fallback_ok)
     aout_set_fallback_ok(fallback_ok);
     bt_ready = ready;
     pa_on_calls = pa_on_jack = pa_on_bt = 0;
+    bt_set_vol_calls = 0;
     toast_jack_paused = toast_disconnected = 0;
     jack_skew_from = ~0u;
     jack_ahead_max = 0;
@@ -842,8 +844,37 @@ static void jack_cleanup(void)
     bt_ready = 1;
     abs_vol = 0;
     bt_vol31 = 18u;
+    bt_set_vol_calls = 0;
     aout_bt_attach(&fake_tx, &sink, &k_link, 0);
     aout_set_src_channels(2u);
+}
+
+/* 5 (review 2026-12-03 (1) #1): the jack beside the headset never lowers or saves the headset's volume. hp_vol 12, the
+ * headset at 25: the jack plays at 12, the headset stays at 25; a VOL key moves the headset only (the jack stays at its
+ * ceiling); the headset turned down to 8 takes the jack down with it (one volume below hp_vol), back up to 30 the
+ * jack returns to 12. The next file starts at the headset's level, not at hp_vol. */
+static int jv_stage;
+static void jack_vol_hook(const ui_model_t *m)
+{
+    assert(aout_route() == AOUT_ROUTE_BOTH);
+    if (jv_stage == 0 && m->play_state == 0u && m->play_pos_ms >= 500u) {
+        assert(dac_level == 12u && bt_vol31 == 25u && m->play_bt_vol == 25u && seen_gain == 10851u);
+        pending_bt_key = BT_HP_KEY_VOL_UP;
+        jv_stage = 1;
+    } else if (jv_stage == 1 && bt_vol31 != 25u) {
+        assert(bt_vol31 > 25u && bt_set_vol_calls == 1u && dac_level == 12u);
+        jv_stage = 2;
+    } else if (jv_stage == 2 && m->play_pos_ms >= 1500u) {
+        bt_vol31 = 8u;                                   /* the user turns the headset down on the headset */
+        jv_stage = 3;
+    } else if (jv_stage == 3 && m->play_bt_vol == 8u) {
+        assert(dac_level == 8u);
+        bt_vol31 = 30u;                                  /* ... and up again */
+        jv_stage = 4;
+    } else if (jv_stage == 4 && m->play_bt_vol == 30u) {
+        assert(dac_level == 12u && bt_set_vol_calls == 1u);
+        jv_stage = 5;
+    }
 }
 
 /* 1. The headset streams, a jack is plugged at 1 s: after the 30 ms debounce the jack joins in place (one DAC start,
@@ -992,9 +1023,10 @@ static void both_jack_unplug_hook(const ui_model_t *m)
 
 static void test_headphones_jack(void)
 {
-    /* 1 + 5: plug mid-play, in place; mono and stereo rings; the jack at min(shared volume, hp_vol): a headset at 18
-     * with hp_vol 12 comes down to 12 (one volume), a headset at 18 with hp_vol 25 keeps 18 (absolute volume: the
-     * headset's gain stays at unity). audio_dac_start costs 55 ms of app time, as on silicon. */
+    /* 1 + 5: plug mid-play, in place; mono and stereo rings; the jack at min(shared volume, hp_vol): with a headset at
+     * 18 and hp_vol 12 the jack plays at 12 and the headset stays at 18; with hp_vol 25 the jack follows the headset's
+     * 18 (absolute volume: the headset's gain stays at unity). audio_dac_start costs 55 ms of app time, as on
+     * silicon. */
     for (int v = 0; v < 4; v++) {
         static ui_model_t m;
         unsigned ch = 1u + (unsigned)(v & 1);
@@ -1021,10 +1053,12 @@ static void test_headphones_jack(void)
         assert(dac_starts == 1u && dac_restart_at == dac_start_wr && dac_next == FRAMES && dac_skipped == 0u);
         assert(jack_ahead_max == 0u);
         assert(pa_on_calls == 0u);                             /* the speaker amp never came on */
+        /* the jack at min(headset, hp_vol); the headset's own level never touched (review 2026-12-03 (1) #1) */
+        assert(bt_set_vol_calls == 0u && bt_vol31 == 18u && m.play_bt_vol == 18u);
         if (!high_hp) {
-            assert(dac_level == 12u && bt_vol31 == 12u && m.play_bt_vol == 12u && seen_gain == 990u);
+            assert(dac_level == 12u && seen_gain == 2988u);
         } else {
-            assert(dac_level == 18u && bt_vol31 == 18u && m.play_bt_vol == 18u && seen_gain == 32768u);
+            assert(dac_level == 18u && seen_gain == 32768u);
         }
         jack_cleanup();
     }
@@ -1045,7 +1079,7 @@ static void test_headphones_jack(void)
         advance(50);
         assert(seen_route == AOUT_ROUTE_BOTH && dac_starts == 1u && dac_restart_at == 0u);
         assert(src_consumed == FRAMES && mid_pads() == 0u && dac_submitted == FRAMES && dac_next == FRAMES);
-        assert(dac_level == 12u && bt_vol31 == 12u && pa_on_calls == 0u);
+        assert(dac_level == 12u && bt_vol31 == 18u && bt_set_vol_calls == 0u && pa_on_calls == 0u);
         m.play_file.resume_sec = 1u;                           /* the next one resumes at 0:01 */
         m.play_autoplay = 0u;
         assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
@@ -1106,6 +1140,33 @@ static void test_headphones_jack(void)
     }
     puts("[OK] Headphones, headset lost (link or session) while headset + jack play: the jack goes on alone at the "
          "level it had; the headset back -> both again; the jack then pulled -> paused, no speaker without a key");
+
+    /* 5: the volume policy: the headset's level is the user's, the jack has hp_vol as its ceiling */
+    {
+        static ui_model_t m;
+        make_file(2);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        m.play_autoplay = 1u;
+        m.play_has_next = 1u;
+        bt_vol31 = 25u;
+        jack_raw = 1;
+        jv_stage = 0;
+        bt_tick_hook = jack_vol_hook;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == PLAYER_RC_AUTO_NEXT);
+        assert(jv_stage == 5 && bt_vol31 == 30u && m.play_bt_vol == 30u && dac_level == 12u);
+        assert(bt_set_vol_calls == 1u);                        /* the one VOL key, nothing else */
+        bt_tick_hook = NULL;
+        m.play_autoplay = 0u;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+        assert(seen_route == AOUT_ROUTE_BOTH && bt_vol31 == 30u && m.play_bt_vol == 30u && dac_level == 12u);
+        assert(bt_set_vol_calls == 0u && pa_on_calls == 0u);
+        jack_cleanup();
+    }
+    puts("[OK] Headphones + jack volume: the jack at min(headset, hp_vol); the headset's level never lowered or saved "
+         "by the jack; a VOL key moves the headset, the jack follows below hp_vol; the next file keeps the headset's "
+         "level");
 
     /* Output Both unchanged: jack pulled -> paused */
     {
