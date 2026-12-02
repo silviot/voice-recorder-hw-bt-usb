@@ -1594,7 +1594,7 @@ void aout_set_fallback_ok(int ok) { s_aout_fallback_ok = ok ? 1 : 0; }
 int aout_fallback_ok(void) { return s_aout_fallback_ok; }
 int aout_bt_missing(void) { return 0; }
 void aout_set_jack(int plugged) { (void)plugged; }
-int aout_jack_follow(uint8_t dac_vol) { (void)dac_vol; return 0; }
+int aout_jack_follow(uint8_t dac_vol, int force) { (void)dac_vol; (void)force; return 0; }
 int aout_jack_only(void) { return 0; }
 int aout_spk_ok(void) { return 1; }   /* the route is always the DAC here (aout_route above) */
 int aout_start(uint32_t src_rate, uint8_t vol_0_31) { return audio_dac_start(src_rate, vol_0_31); }

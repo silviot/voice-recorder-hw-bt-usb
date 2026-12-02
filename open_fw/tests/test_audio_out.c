@@ -23,10 +23,15 @@ static struct {
     int16_t first_val;        /* first sample written since the last start */
     int64_t frac;
 } D;
-/* silicon's audio_dac_start() busy-waits ~50 ms on the app task (mdelay); the jack tests run the stack meanwhile */
+/* silicon's audio_dac_start() busy-waits ~50 ms on the app task (mdelay); the jack tests run the stack meanwhile.
+ * audio_dac_stop() busy-waits 15-25 ms the same way (g_dac_stop_hook). g_dac_bad_rate: a rate dac_rate_code refuses
+ * (silicon: -1 before any register is touched). */
 static void (*g_dac_start_hook)(void);
+static void (*g_dac_stop_hook)(void);
+static uint32_t g_dac_bad_rate;
 int audio_dac_start(uint32_t r, uint8_t v)
 {
+    if (g_dac_bad_rate && r == g_dac_bad_rate) return -1;
     D.running = 1; D.rate = r; D.starts++; D.start_vol = v; D.vol = v; D.first_set = 0;
     if (g_dac_start_hook) g_dac_start_hook();
     return 0;
@@ -46,11 +51,12 @@ void audio_dac_flush(void) { D.flushes++; D.n = 0; }
 uint32_t audio_dac_queued_frames(void) { uint32_t q = 0; for (uint32_t k = 0; k < D.n; k++) q += D.slots[(D.h + k) % 4]; return q; }
 void audio_dac_set_mute(int m) { D.muted = m; }
 void audio_dac_set_volume(uint8_t v, uint16_t d) { (void)d; D.vol = v; D.vol_calls++; }
-void audio_dac_stop(void) { D.stops++; D.running = 0; D.n = 0; }
+void audio_dac_stop(void) { D.stops++; D.running = 0; D.n = 0; if (g_dac_stop_hook) g_dac_stop_hook(); }
+static int64_t g_dac_slow_ppm;   /* the DAC's clock runs this much slower than the headset's pacing (drift test) */
 static __attribute__((unused)) void dac_run_us(int64_t us)
 {
     if (!D.running) return;
-    D.frac += us * D.rate;
+    D.frac += us * D.rate - us * D.rate * g_dac_slow_ppm / 1000000;
     uint32_t frames = (uint32_t)(D.frac / 1000000);
     D.frac -= (int64_t)frames * 1000000;
     while (frames && D.n) {
@@ -347,15 +353,21 @@ static void test_both_drain(void)
 /* ---- output mode HEADPHONES and the wired jack (user request 2026-12-02) ---- */
 static uint32_t g_tick_ms;
 static int64_t g_next_tick;
+static uint32_t g_dac_dry_ms;   /* ms the running DAC had nothing queued (the jack / speaker heard a gap) */
+static uint32_t g_min_ring = ~0u;   /* the headset's ring share right after the player's writes, lowest seen */
 static uint8_t g_jch = 2;
 static void run_ms(int ms, int app)   /* the clock, the stack and the BTC tick; app: the player writes every ms */
 {
     for (int i = 0; i < ms; i++) {
         g_now += 1000;
         dac_run_us(1000);
+        if (D.running && D.n == 0) g_dac_dry_ms++;
         stack_run();
         if (g_now >= g_next_tick) { hp_tx_tick(&T); g_next_tick += g_tick_ms * 1000; }
-        if (app) write_some(g_jch);
+        if (app) {
+            write_some(g_jch);
+            if (hp_sink_queued(&S) < g_min_ring) g_min_ring = hp_sink_queued(&S);
+        }
     }
 }
 static void dac_start_cost(void) { run_ms(55, 0); }   /* the app task busy in audio_dac_start, the BTC tick runs */
@@ -379,7 +391,7 @@ static void test_jack_routes(void)
     CHECK(aout_start(16000, 12) == 0 && aout_route() == AOUT_ROUTE_BOTH && D.starts == starts + 1 && D.start_vol == 12,
           "HP + jack at the start: headset and jack (BOTH), the DAC at the level given");
     CHECK(!aout_spk_ok() && !aout_jack_only() && !aout_bt_missing() && aout_is_bt(), "HP BOTH: never the speaker");
-    CHECK(aout_jack_follow(12) == 0, "already in line: nothing to do");
+    CHECK(aout_jack_follow(12, 0) == 0, "already in line: nothing to do");
     aout_bt_attach(NULL, NULL, NULL, 0);
     CHECK(aout_route() == AOUT_ROUTE_DAC && aout_jack_only() && !aout_spk_ok(),
           "the session stops under HP BOTH: the jack's DAC goes on, still never the speaker");
@@ -406,7 +418,7 @@ static void test_jack_routes(void)
     aout_bt_attach(&T, &S, &k_link, 1);
     aout_set_jack(1);
     CHECK(aout_start(16000, 12) == 0 && aout_route() == AOUT_ROUTE_BT, "HP + jack, ring in the DAC buffer: BT");
-    CHECK(aout_jack_follow(12) == -1 && aout_route() == AOUT_ROUTE_BT, "the jack cannot join: -1, route kept");
+    CHECK(aout_jack_follow(12, 0) == -1 && aout_route() == AOUT_ROUTE_BT, "the jack cannot join: -1, route kept");
     aout_stop();
     aout_bt_attach(&T, &S, &k_link, 0);
     /* modes BOTH and SPEAKER: the jack state changes nothing */
@@ -414,13 +426,13 @@ static void test_jack_routes(void)
     aout_set_jack(1);
     CHECK(aout_start(16000, 12) == 0 && aout_route() == AOUT_ROUTE_BOTH && aout_spk_ok(), "BOTH as before");
     aout_set_jack(0);
-    CHECK(aout_jack_follow(12) == 0 && aout_route() == AOUT_ROUTE_BOTH, "BOTH: no jack follow");
+    CHECK(aout_jack_follow(12, 0) == 0 && aout_route() == AOUT_ROUTE_BOTH, "BOTH: no jack follow");
     aout_stop();
     aout_set_mode(AOUT_MODE_SPEAKER);
     aout_set_jack(1);
     CHECK(aout_start(16000, 12) == 0 && aout_route() == AOUT_ROUTE_DAC && aout_spk_ok() && !aout_jack_only(),
           "SPEAKER as before");
-    CHECK(aout_jack_follow(12) == 0, "SPEAKER: no jack follow");
+    CHECK(aout_jack_follow(12, 0) == 0, "SPEAKER: no jack follow");
     aout_stop();
     aout_set_jack(0);
     /* the mute state carries to a DAC that joins in place (a plug while paused stays silent) */
@@ -429,7 +441,7 @@ static void test_jack_routes(void)
     aout_set_mute(1);
     aout_set_jack(1);
     D.muted = 0;
-    CHECK(aout_jack_follow(12) == 1 && aout_route() == AOUT_ROUTE_BOTH && D.muted == 1, "plug while muted: DAC muted");
+    CHECK(aout_jack_follow(12, 0) == 1 && aout_route() == AOUT_ROUTE_BOTH && D.muted == 1, "plug while muted: DAC muted");
     aout_stop();
     aout_set_jack(0);
     aout_set_mode(AOUT_MODE_SPEAKER);
@@ -463,7 +475,7 @@ static void test_jack_inplace(void)
     aout_set_jack(1);
     uint32_t wr_at = g_src_idx;
     g_dac_start_hook = dac_start_cost;
-    CHECK(aout_jack_follow(9) == 1 && aout_route() == AOUT_ROUTE_BOTH, "plug: BOTH in place");
+    CHECK(aout_jack_follow(9, 0) == 1 && aout_route() == AOUT_ROUTE_BOTH, "plug: BOTH in place");
     g_dac_start_hook = NULL;
     CHECK(D.starts == 1 && D.start_vol == 9 && D.rate == 48000, "the DAC started once at the level given (%d)",
           D.start_vol);
@@ -478,9 +490,9 @@ static void test_jack_inplace(void)
     aout_set_jack(0);
     int stops = D.stops;
     uint32_t pad1 = T.st.pad_pcm;
-    CHECK(aout_jack_follow(9) == 1 && aout_route() == AOUT_ROUTE_BT && D.stops == stops + 1 && !S.tap_on,
+    CHECK(aout_jack_follow(9, 0) == 1 && aout_route() == AOUT_ROUTE_BT && D.stops == stops + 1 && !S.tap_on,
           "unplug: BT in place, the DAC stopped, the tap closed");
-    CHECK(aout_jack_follow(9) == 0, "unplug: in line");
+    CHECK(aout_jack_follow(9, 0) == 0, "unplug: in line");
     run_ms(1000, 1);
     CHECK(T.st.pad_pcm == pad1 && HP_LD(&S.flush_gen) == gen0 && T.drop_req == drop0 && T.flush_req == flush0,
           "unplug: the headset plays on untouched (pads %u)", T.st.pad_pcm - pad1);
@@ -509,7 +521,7 @@ static void test_jack_alignment(void)
     run_ms(1000, 1);
     aout_set_jack(1);
     uint32_t f0 = g_src_idx;
-    CHECK(aout_jack_follow(20) == 1, "plug");
+    CHECK(aout_jack_follow(20, 0) == 1, "plug");
     int32_t worst = 0;
     double sum = 0;
     int nsum = 0;
@@ -534,6 +546,212 @@ static void test_jack_alignment(void)
     g_jch = 2;
 }
 
+/* Review 2026-12-03 (2) #1: with the jack in, the headset must keep enough of the ring to ride out the player task's
+ * pauses (SD reads, UI) at 44.1 / 48 kHz stereo on the 16 KiB firmware ring (4096 frames = 85 ms). The tap trails the
+ * headset reader; at half the ring (output Both's cap) the headset kept 10-43 ms. 48 kHz stereo, 20 pauses of pause_ms
+ * one every 200 ms (the BTC tick and the DAC run on, nothing is written): the headset's pad PCM frames (dropouts).
+ * mode: HEADPHONES or BOTH; jack: the jack plugged (HEADPHONES) at the start. unplug_ms: in HEADPHONES + jack, also
+ * pull and plug the jack again at every pause, audio_dac_stop() costing unplug_ms of app time. */
+static void dac_stop_cost_15(void) { run_ms(15, 0); }
+static void dac_stop_cost_25(void) { run_ms(25, 0); }
+static uint32_t share_pads(aout_mode_t mode, int jack, int pause_ms, int unplug_ms, uint32_t *dry_ms)
+{
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(mode);
+    aout_set_fallback_ok(0);
+    aout_set_jack(jack);
+    aout_set_src_channels(2);
+    g_jch = 2;
+    g_ready = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    CHECK(aout_start(48000, 20) == 0 && aout_route() == ((jack || mode == AOUT_MODE_BOTH) ? AOUT_ROUTE_BOTH
+                                                                                          : AOUT_ROUTE_BT), "route");
+    write_some(2);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    uint32_t pad0 = T.st.pad_pcm;
+    g_dac_dry_ms = 0;
+    g_min_ring = ~0u;
+    for (int k = 0; k < 20; k++) {
+        run_ms(200 - pause_ms, 1);
+        if (unplug_ms) {
+            g_dac_stop_hook = unplug_ms > 15 ? dac_stop_cost_25 : dac_stop_cost_15;
+            aout_set_jack(0);
+            CHECK(aout_jack_follow(20, 0) == 1 && aout_route() == AOUT_ROUTE_BT, "unplug %d", k);
+            g_dac_stop_hook = NULL;
+            run_ms(pause_ms, 1);
+            aout_set_jack(1);
+            CHECK(aout_jack_follow(20, 0) == 1 && aout_route() == AOUT_ROUTE_BOTH, "plug %d", k);
+        } else {
+            run_ms(pause_ms, 0);
+        }
+    }
+    run_ms(500, 1);
+    uint32_t pads = T.st.pad_pcm - pad0;
+    if (dry_ms) *dry_ms = g_dac_dry_ms;
+    CHECK(D.played > 48000u * (unplug_ms ? 2u : 4u) || !jack, "the jack played (%u)", D.played);
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    aout_set_jack(0);
+    return pads;
+}
+
+static void test_jack_share(void)
+{
+    static const int pauses[] = { 20, 45, 60 };
+    for (int i = 0; i < 3; i++) {
+        uint32_t jack_dry = 0, both_dry = 0;
+        uint32_t alone = share_pads(AOUT_MODE_HEADPHONES, 0, pauses[i], 0, NULL);
+        uint32_t jack = share_pads(AOUT_MODE_HEADPHONES, 1, pauses[i], 0, &jack_dry);
+        uint32_t both = share_pads(AOUT_MODE_BOTH, 0, pauses[i], 0, &both_dry);
+        printf("  48 kHz stereo, 16 KiB ring, 20 app pauses of %d ms: headset pad frames alone %u, + jack %u "
+               "(output Both, unchanged: %u); DAC dry %u ms (Both %u ms)\n", pauses[i], alone, jack, both, jack_dry,
+               both_dry);
+        CHECK(alone == 0u, "headset alone starved at %d ms pauses (%u)", pauses[i], alone);
+        CHECK(jack == 0u, "headset + jack starved at %d ms pauses (%u pad frames)", pauses[i], jack);
+        /* the DAC's own slots (up to 4 x 512 frames = 42.7 ms, often a chunk less) ride out what they can: the jack's
+         * gaps are the pauses' excess over ~30 ms (pinned behind the headset, it was 1366 ms at 45 ms pauses) */
+        uint32_t excess = pauses[i] > 30 ? 20u * (uint32_t)(pauses[i] - 30) : 0u;
+        CHECK(jack_dry <= excess + 60u && jack_dry <= both_dry, "the jack ran dry %u ms (pauses' excess %u ms, "
+              "Both %u ms)", jack_dry, excess, both_dry);
+    }
+    uint32_t unplug = share_pads(AOUT_MODE_HEADPHONES, 1, 20, 25, NULL);
+    printf("  48 kHz stereo: 20 unplugs (audio_dac_stop 25 ms) + replugs: headset pad frames %u\n", unplug);
+    CHECK(unplug == 0u, "an unplug starved the headset (%u pad frames)", unplug);
+}
+
+/* Headset + jack from the start at 48 kHz stereo (the jack runs early there): the jack plays the file from its first
+ * frame, nothing is dropped while the headset's START is pending or after, and neither output has a gap. */
+static void test_jack_start_early(void)
+{
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_fallback_ok(0);
+    aout_set_jack(1);
+    aout_set_src_channels(2);
+    g_jch = 2;
+    g_ready = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    aout_stats_t s0, s1;
+    aout_get_stats(&s0);
+    CHECK(aout_start(48000, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "BOTH");
+    write_some(2);
+    g_tick_ms = 0;
+    for (int ms = 0; ms < 100; ms++) { g_now += 1000; dac_run_us(1000); write_some(2); }   /* START pending */
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(300, 1);
+    uint32_t pad0 = T.st.pad_pcm;
+    g_dac_dry_ms = 0;
+    run_ms(2000, 1);
+    aout_get_stats(&s1);
+    printf("  HEADPHONES + jack from the start, 48 kHz stereo: jack from frame %d, dropped %u, dry %u ms, headset pads "
+           "%u\n", D.first_val, s1.dac_resync_frames - s0.dac_resync_frames, g_dac_dry_ms, T.st.pad_pcm - pad0);
+    CHECK(D.first_set && D.first_val == 0, "the jack starts at the file's first frame (%d)", D.first_val);
+    CHECK(s1.dac_resync_frames == s0.dac_resync_frames, "nothing dropped (%u)", s1.dac_resync_frames - s0.dac_resync_frames);
+    CHECK(g_dac_dry_ms == 0u && T.st.pad_pcm == pad0, "no gap: jack dry %u ms, headset pads %u", g_dac_dry_ms,
+          T.st.pad_pcm - pad0);
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    aout_set_jack(0);
+}
+
+/* The jack running early leads the headset's reader; a DAC clock slower than the headset's pacing would make the tap
+ * fall behind it and take the headset's share over time: the excess is dropped on the jack's side instead. 48 kHz
+ * stereo, the DAC 2 % slow (an exaggerated drift), 5.5 s: the headset never starves. */
+static void test_jack_drift(void)
+{
+    aout_stats_t s0, s1;
+    aout_get_stats(&s0);
+    g_dac_slow_ppm = 20000;
+    uint32_t pads = share_pads(AOUT_MODE_HEADPHONES, 1, 0, 0, NULL);
+    g_dac_slow_ppm = 0;
+    aout_get_stats(&s1);
+    printf("  48 kHz stereo, the DAC 2 %% slow: headset pad frames %u, its ring share >= %u of 4096 frames, jack "
+           "frames dropped %u\n", pads, g_min_ring, s1.dac_resync_frames - s0.dac_resync_frames);
+    CHECK(pads == 0u && g_min_ring >= 4096u - 2u * 512u, "drift: pads %u, the headset's share down to %u", pads,
+          g_min_ring);
+}
+
+/* Review 2026-12-03 (2) #2: a rate the DAC refuses (wav.c takes 8000..192000, the headset resamples any) still plays
+ * on the headset when the jack is in: the jack is left out, not the file. Output Both keeps its old behaviour. */
+static void test_jack_bad_rate(void)
+{
+    setup_bt();
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_fallback_ok(0);
+    g_ready = 1;
+    g_dac_bad_rate = 20000u;
+    memset(&D, 0, sizeof(D));
+    aout_set_jack(0);
+    CHECK(aout_start(20000, 18) == 0 && aout_route() == AOUT_ROUTE_BT, "20 kHz, no jack: the headset");
+    aout_stop();
+    aout_set_jack(1);
+    CHECK(aout_start(20000, 18) == 0 && aout_route() == AOUT_ROUTE_BT && !D.running && !S.tap_on && !aout_spk_ok(),
+          "20 kHz + jack: still the headset (route %d), the jack left out", (int)aout_route());
+    CHECK(aout_jack_follow(18, 1) == -1 && aout_route() == AOUT_ROUTE_BT, "the jack cannot join: -1, headset kept");
+    aout_stop();
+    aout_set_mode(AOUT_MODE_BOTH);
+    CHECK(aout_start(20000, 18) == -1 && aout_route() == AOUT_ROUTE_NONE, "output Both: as before");
+    aout_stop();
+    g_dac_bad_rate = 0u;
+    aout_set_jack(0);
+    aout_set_mode(AOUT_MODE_SPEAKER);
+}
+
+/* Review 2026-12-03 (2) #6: the jack joins only once the ring is refilled (the app task then spends ~50 ms in
+ * audio_dac_start while the headset lives on the ring), unless the player forces it (it waited long enough) or the
+ * file is paused (the headset hears silence anyway). 48 kHz stereo on the 16 KiB ring. */
+static void test_jack_refill_gate(void)
+{
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_fallback_ok(0);
+    aout_set_jack(0);
+    aout_set_src_channels(2);
+    g_jch = 2;
+    g_ready = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    CHECK(aout_start(48000, 20) == 0 && aout_route() == AOUT_ROUTE_BT, "BT");
+    write_some(2);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    uint32_t pad0 = T.st.pad_pcm;
+    run_ms(40, 0);                                   /* an SD read: the ring half drained */
+    aout_set_jack(1);
+    g_dac_start_hook = dac_start_cost;
+    CHECK(aout_jack_follow(9, 0) == 0 && aout_route() == AOUT_ROUTE_BT && D.starts == 0,
+          "ring not refilled: the jack waits (no DAC start)");
+    write_some(2);
+    CHECK(aout_jack_follow(9, 0) == 1 && aout_route() == AOUT_ROUTE_BOTH && D.starts == 1, "refilled: the jack joins");
+    run_ms(1000, 1);
+    CHECK(T.st.pad_pcm == pad0, "the headset never starved (%u)", T.st.pad_pcm - pad0);
+    aout_set_jack(0);
+    CHECK(aout_jack_follow(9, 0) == 1 && aout_route() == AOUT_ROUTE_BT, "unplug: never gated");
+    run_ms(40, 0);
+    aout_set_jack(1);
+    CHECK(aout_jack_follow(9, 1) == 1 && aout_route() == AOUT_ROUTE_BOTH, "forced: joins with the ring low");
+    aout_set_jack(0);
+    CHECK(aout_jack_follow(9, 0) == 1, "unplug");
+    aout_set_mute(1);
+    run_ms(40, 0);
+    aout_set_jack(1);
+    CHECK(aout_jack_follow(9, 0) == 1 && aout_route() == AOUT_ROUTE_BOTH, "paused (muted): joins at once");
+    g_dac_start_hook = NULL;
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    aout_set_jack(0);
+}
+
 int main(void)
 {
     test_routes();
@@ -543,6 +761,11 @@ int main(void)
     test_jack_routes();
     test_jack_inplace();
     test_jack_alignment();
+    test_jack_share();
+    test_jack_start_early();
+    test_jack_drift();
+    test_jack_bad_rate();
+    test_jack_refill_gate();
     aout_set_mode(AOUT_MODE_SPEAKER);
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

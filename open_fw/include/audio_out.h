@@ -61,10 +61,12 @@ int          aout_bt_missing(void);
 void         aout_set_jack(int plugged);   /* stored for aout_start() / aout_jack_follow(); never changes the route */
 /* Mode HEADPHONES, a file on the headset: bring the route in line with the stored jack state WITHOUT restarting the
  * headset stream (no START / SUSPEND, no flush of the ring): BT + jack -> BOTH (the DAC started at dac_vol, the tap
- * begins at the newest ring frame, so pump_dac holds the jack back until the headset reaches that frame: it joins in
- * step); BOTH + no jack -> BT (the DAC stopped, the tap off; the headset reader is untouched). 1 = the route changed,
- * 0 = nothing to do (other modes / routes), -1 = the jack cannot be added (ring in the DAC buffer, DAC start failed). */
-int          aout_jack_follow(uint8_t dac_vol);
+ * begins at the newest ring frame, so pump_dac holds the jack back until the headset reaches that frame); BOTH + no
+ * jack -> BT (the DAC stopped, the tap off; the headset reader is untouched). The DAC start busy-waits ~50 ms, so a
+ * plug waits for a refilled ring unless the file is muted (paused) or force is set (the player waited long enough).
+ * 1 = the route changed, 0 = nothing to do now (other modes / routes, the ring not yet refilled), -1 = the jack
+ * cannot be added (ring in the DAC buffer, a rate the DAC refuses). */
+int          aout_jack_follow(uint8_t dac_vol, int force);
 /* Mode HEADPHONES, the current file plays on the DAC for the jack alone (no headset stream, no play press behind it):
  * it must stop when the jack goes (the player pauses), and the speaker amp never comes on for it. */
 int          aout_jack_only(void);

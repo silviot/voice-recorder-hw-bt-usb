@@ -1779,7 +1779,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             if (hp_in && jv > player_dac_vol(m, 1)) {
                 jv = player_dac_vol(m, 1);           /* the jack joins no louder than hp_vol (player_jack_vol_cap) */
             }
-            int jr = aout_jack_follow(jv);
+            /* a plug waits for a refilled ring (audio_dac_start busy-waits ~50 ms while the headset lives on it),
+             * at most ~300 ms after the plug */
+            int jr = aout_jack_follow(jv, (uint32_t)(now - hp_cand_since) >= 330u);
             if (jr > 0) {
                 if (jv != volume) {
                     volume      = jv;                /* one volume, as output Both: the headset comes down too */
