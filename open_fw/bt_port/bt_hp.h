@@ -38,6 +38,10 @@
 #define BT_HP_CONNECT_TO_MS   30000u   /* an A2DP connect that has not reported CONNECTED/DISCONNECTED by then */
 #define BT_HP_STALL_DISC_MS   8000u    /* design §4.6: no Disconnection Complete after the stall's 0406 -> restart
                                           (stop + bt_hp_start again: reconnects to the last headset) */
+#define BT_HP_STALL_DEAD_MS   45000u   /* a second such stall inside BT_HP_AUTO_RESTART_MIN_MS gets no restart: the
+                                          session waits this long (from the stall) for the ROM's own Disconnection
+                                          Complete (supervision timeout: 20 s fixed, reported after 20-40 s on silicon,
+                                          design §4.6), then reconnects; only after it does headphones mode end */
 #define BT_HP_NAME_REQ_TO_MS  10000u  /* a remote name request that never reports is given up then */
 #define BT_HP_SCAN_CANCEL_TO_MS 5000u  /* a discovery cancel not confirmed by "discovery stopped" is cleared after this */
 #define BT_HP_TICK_STOP_MS    100u     /* design §4.3: bound of the BTC-context tick stop at teardown */

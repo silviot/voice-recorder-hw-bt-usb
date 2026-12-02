@@ -1634,6 +1634,53 @@ int bth_headphones_scenario(const char *img_path)
         controller_clean("S8b");
     }
 
+    /* ---- S8c ---- */
+    bth_log("[S8c] a second dead link inside the restart interval: wait for the supervision timeout, reconnect "
+            "(heap seq %u)\n", (unsigned)bth_heap_seq());
+    {
+        /* the headset goes out of range again within BT_HP_AUTO_RESTART_MIN_MS of S8b's restart. No second restart is
+         * allowed; before the fix the session then ended FAULTED at BT_HP_STALL_DISC_MS (headphones mode off: no
+         * reconnect when the headset came back, the player's play press said "not connected" until the file was
+         * opened again). The ROM reports a dead link at its supervision timeout (20 s fixed, 20-40 s seen on
+         * silicon): the session waits for that and reconnects by itself. */
+        s_feed = 1;
+        SCHECK(wait_link(BT_HP_LINK_STARTED, 5000) && WAIT(H.pkts > 20u, 3000), "S8c: not streaming before the stall");
+        s_pev = 0u;
+        bth_rom_lock();
+        uint32_t stops = fake_rom.stops;
+        fake_rom.auto_ack_acl = false;
+        fake_peer.defer_detach = true;
+        bth_rom_unlock();
+        bth_step("S8c stall", 90000u);
+        SCHECK(WAIT(s_pev & BT_HP_PEV_STALLED, 4000), "S8c: no STALLED event (0x%x)", s_pev);
+        s_feed = 0;
+        (void)WAIT_CLOCK(UI().state != BT_HP_ST_READY, BT_HP_STALL_DISC_MS + 3000u);
+        SCHECK(UI().state == BT_HP_ST_READY && UI().link == BT_HP_LINK_STALLED && rom_stops() == stops,
+               "S8c: a second stall inside the restart interval ended headphones mode (state %u link %u, controller "
+               "stops %u -> %u)", UI().state, UI().link, stops, rom_stops());
+        peer_link_reset();
+        bth_rom_lock();
+        fake_peer.defer_detach = false;
+        fake_rom.auto_ack_acl = true;
+        (void)fake_rom_ack_acl(64u);
+        fake_peer_disconnect(0x08u);                         /* Disconnection Complete: connection timeout */
+        bth_rom_unlock();
+        bth_ctrl_kick();
+        SCHECK(WAIT(UI().state == BT_HP_ST_READY && UI().link == BT_HP_LINK_OPEN, 30000),
+               "S8c: no reconnect after the dead link was reported (state %u link %u)", UI().state, UI().link);
+        bth_step_done();
+        if (UI().state != BT_HP_ST_READY) {                  /* unfixed: bring the session back for the next steps */
+            bth_rom_lock();
+            fake_peer.defer_detach = false;
+            fake_rom.auto_ack_acl = true;
+            bth_rom_unlock();
+            peer_link_reset();
+            if (start_ready("S8c recover")) {
+                (void)wait_link(BT_HP_LINK_OPEN, 20000);
+            }
+        }
+    }
+
     /* ---- S9 ---- */
     bth_log("[S9] headset lost its key, window closed: Just Works refused (heap seq %u)\n", (unsigned)bth_heap_seq());
     {

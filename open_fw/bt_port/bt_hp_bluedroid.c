@@ -149,6 +149,7 @@ typedef struct {
     uint32_t orphan_until;
     uint8_t  ssp_burned;
     uint8_t  stall_disc;
+    uint8_t  stall_wait_logged;        /* the wait for the supervision timeout was logged (ready_poll) */
     uint32_t stall_t;
     uint8_t  msg;
     uint32_t msg_seq;
@@ -1297,6 +1298,7 @@ static void on_link_down(const char *why, uint32_t pev)
     g->ct_hdl = ESP_A2D_INVALID_CONN_HDL;
     g->conn_hdl = ESP_A2D_INVALID_CONN_HDL;   /* a later connect's timeout / cancel goes by address (STEP10 C12) */
     g->stall_disc = 0u;
+    g->stall_wait_logged = 0u;
     if (was == BT_HP_LINK_OPEN || was == BT_HP_LINK_STARTED || was == BT_HP_LINK_STALLED) {
         g->d.disconnects++;
         set_msg(BT_HP_MSG_DISCONNECTED);
@@ -2571,13 +2573,28 @@ static void ready_poll(uint32_t now)
      * which reconnects to the last headset (backoff from step 0). Bounded: one automatic restart per
      * BT_HP_AUTO_RESTART_MIN_MS; a second escalation inside that leaves the session FAULTED. */
     if (g->stall_disc && time_reached(now, g->stall_t + BT_HP_STALL_DISC_MS)) {
-        g->stall_disc = 0u;
         bool may = !s_auto_restart_done || time_reached(now, s_auto_restart_t + BT_HP_AUTO_RESTART_MIN_MS);
-        lbegin("stall: no Disconnection Complete after the 0406");
-        lks("then", may ? "restarting headphones mode" : "headphones mode off (restarted recently)");
-        lend();
-        s_auto_restart = may ? 1u : 0u;
-        fault(BT_XREC_FAULT_PLATFORM);
+        if (!may && !time_reached(now, g->stall_t + BT_HP_STALL_DEAD_MS)) {
+            /* Restarted less than BT_HP_AUTO_RESTART_MIN_MS ago (the headset left range twice in a few minutes): no
+             * second restart, but not "headphones mode off" either, which left nothing to reconnect when the headset
+             * came back. The ROM reports a dead link itself at its supervision timeout; that Disconnection Complete
+             * ends the stall (EV_ACL_DOWN / A2DP DISCONNECTED -> on_link_down) and the reconnects go on. */
+            if (!g->stall_wait_logged) {
+                g->stall_wait_logged = 1u;
+                lbegin("stall: no Disconnection Complete after the 0406");
+                lks("then", "waiting for the link supervision timeout (restarted recently)");
+                lku("up_to_s", (BT_HP_STALL_DEAD_MS - BT_HP_STALL_DISC_MS) / 1000u);
+                lend();
+            }
+        } else {
+            g->stall_disc = 0u;
+            g->stall_wait_logged = 0u;
+            lbegin("stall: no Disconnection Complete after the 0406");
+            lks("then", may ? "restarting headphones mode" : "headphones mode off (restarted recently)");
+            lend();
+            s_auto_restart = may ? 1u : 0u;
+            fault(BT_XREC_FAULT_PLATFORM);
+        }
     }
 }
 
