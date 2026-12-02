@@ -514,7 +514,7 @@ static void privacy_hook(const ui_model_t *m)
 
 /* Headphones mode, a play press found no headset (main.c allowed the fallback): the speaker plays; the headset
  * connects at 1 s: the file moves to it, position kept, "Headset connected". */
-static int move_stage;
+static int move_stage, move_after;
 static void move_to_headset_hook(const ui_model_t *m)
 {
     if (move_stage == 0) {
@@ -526,7 +526,13 @@ static void move_to_headset_hook(const ui_model_t *m)
     } else if (move_stage == 1) {
         assert(aout_route() == AOUT_ROUTE_BT && m->play_bt_audio == 1u && m->play_state == 0u);
         assert(toast_connected);
+        assert(!m->play_vol_hi);                 /* the move takes the headset's level: no volume overlay */
         move_stage = 2;
+    } else if (move_stage == 2 && move_after < 20) {
+        /* the passes after the move: the follow check must not count the level just taken as a headset change
+         * (bt_seen is refreshed with the route, PLAYER_TAKE_ROUTE_VARS) */
+        assert(!m->play_vol_hi);
+        move_after++;
     }
 }
 
@@ -1057,9 +1063,10 @@ int main(void)
         memset(&m, 0, sizeof(m));
         m.cfg.spk_vol = 10;
         move_stage = 0;
+        move_after = 0;
         bt_tick_hook = move_to_headset_hook;
         assert(run_file(&m, AOUT_MODE_HEADPHONES, 0, 1) == 2);
-        assert(move_stage == 2 && ended);
+        assert(move_stage == 2 && move_after > 0 && ended);
         advance(50);
         printf("fallback -> headset: speaker %u + headset %u frames of %u\n", dac_consumed, src_consumed,
                (unsigned)FRAMES);

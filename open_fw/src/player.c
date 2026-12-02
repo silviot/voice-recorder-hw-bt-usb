@@ -1530,6 +1530,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             bt_only = rv_.bt_only; bt_route = rv_.bt_route; abs_on = rv_.abs_on; volume = rv_.volume;                 \
             hp_in = rv_.hp_in; hp_cand = rv_.hp_cand; hp_cand_since = rv_.hp_cand_since;                              \
             cur_hp = hp_in;                         /* a fresh read, not a jack edge */                               \
+            /* the volume echo state belongs to the old route: on the headset, its level is the one just taken, so   \
+             * the follow check does not show it as a headset change; no VOL key is in flight on the new route */    \
+            bt_seen = rv_.bt_route ? rv_.volume : 0xFFu; sent_vol = 0xFFu; sent_ms = 0u;                             \
             ui_dirty = 1;                                                                                             \
         } while (0)
         if (bt_route && !aout_is_bt() && aout_route() == AOUT_ROUTE_DAC) {
