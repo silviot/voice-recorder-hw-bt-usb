@@ -111,8 +111,10 @@ int      aout_is_bt(void);                                            /* PA, hp-
   still expands mono before calling it when `!aout_is_bt()`), `#define aout_is_bt() 0`, and so on. Whether the
   object code is identical is not argued from the preprocessor; the H6 gate compares image bytes with `cmp`.
 - **`BT=1`.** `src/audio_out.c` dispatches on one `static const aout_ops_t *g_aout`, set to the DAC sink or to the
-  A2DP sink while a headphones stream is open. It switches only between files. A link drop in the middle of a file
-  auto-pauses instead (§6.7).
+  A2DP sink while a headphones stream is open. It picks the route at `aout_start()`; since 2026-12-02 the player also
+  restarts the output mid-file, at the heard position, when the headset comes or goes, under the privacy rule of
+  §6.7 (audio never moves from the headset to the speaker by itself; `docs/BT_A2DP_HP_SESSION.md`, "Output follows
+  the headset"). A link drop in the middle of a file on the headset alone still auto-pauses (§6.7).
 - **Mono.** In the A2DP sink the ring keeps the source channel count. The player skips its mono expansion
   (`player.c:992-1002`) only when `aout_is_bt()`. Scrub keeps writing stereo with `ch = 2`; the sink downmixes
   `(L+R)/2` into a mono ring, or the ring is stereo for stereo files. `ch` must equal the ring's channel count or be 2
@@ -725,7 +727,14 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
 - `bt_hp_poll()` runs from the home loop and the player loop, behind a `BT=1` hook macro next to `OPENFW_TASK_WAIT`
   (`player.c:1081-1085`); empty with `BT=0`.
 - `HP_EVT_LINK_LOST`, `_LINK_STALLED`, `_REMOTE_SUSPEND` and `_START_FAILED` auto-pause. No automatic fallback to the
-  DAC (the speaker could play in public); the player shows "Headphones disconnected".
+  DAC (the speaker could play in public); the player shows "Headphones disconnected". **Privacy rule (owner
+  decision 2026-12-02):** only the user's play press may start the fallback output (the wired jack when plugged,
+  else the speaker): `aout_set_fallback_ok()` is set by that press (main.c `hp_auto_connect_for_play`, the player's
+  OK with the display on) and cleared by every start that reaches the headset, so an autoplay next file or a link
+  loss never reaches the speaker. The other direction needs no key: a file on the fallback moves to the headset when
+  it connects. Output Both: a lost or stalled link leaves the speaker side playing (it was audible already);
+  `_REMOTE_SUSPEND` and `_START_FAILED` still pause. Details, waits and tests: `docs/BT_A2DP_HP_SESSION.md`, "Output
+  follows the headset".
 - **Every exit path stops the session (rev 3, review missing-mode 2).** Headphones mode runs in the background
   across screens, so the session shutdown must run on: power-off (`ui_poll_power_button` handles only the USB, BT
   and player screens today), entering USB mass storage (`run_usb_msc_mode`: otherwise `bt_hp` could flush
@@ -734,8 +743,9 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
   a store flush is logged and retried at the next flush. Step 8 adds low battery (`bt_port/bt_lowbatt.h`): below
   3450 mV in 3 samples 0.5 s apart without VBUS the session stops (home loop, Bluetooth screens, player) and a start
   is refused; Exp 5 (`docs/BT_HW_RESULTS.md`) checks every transition on silicon.
-- **Start failure toast.** If `aout_start` returns -1 (headphones On but no stream OPEN), the player shows
-  `Headphones not connected` before returning; `main.c` already keeps `resume_sec`, but it clears `unplayed`, so
+- **Start failure toast.** If `aout_start` returns -1 (output Headphones, no stream OPEN and no play press behind
+  the start, e.g. an autoplay next file), the player shows `Headphones not connected` before returning; a play press
+  starts the fallback output instead (above); `main.c` already keeps `resume_sec`, but it clears `unplayed`, so
   under `BT=1` that clear is skipped for a start failure.
 
 ### 6.8 Scrub

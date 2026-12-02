@@ -15,7 +15,7 @@ work: fold it into the design's live log section** (the design file lives in the
 | Settings file | `bt_xrec_fw.c` (`bt_hp_plat_cfg_*`) | `SD:/bt_hp_cfg.bin` (64 B): output mode, `bt_vol`, last headset address + name. |
 | Bluedroid patches | 0036-0039 (`third_party/bluedroid_patches/README.md`) | 0036 Just Works hook (design patch D); 0037/0038 event/message copy sizes (ASan over-reads found by scenario S); 0039 local AV close on deregister (design patch E). |
 | Transmit path | `hp_tx.c` (`nocp_gap_max_ms`), `hp_tx_bd.c` (`hp_tx_bd_close_acl`) | Stats for the bench; the stall's 0406. |
-| Output / player | `src/audio_out.c`, `src/player.c` | Detach while a file plays drops the headset route; player: PA off and jack edges ignored on the headset route, AVRCP keys past the screen-off gate, headset events pause with the snapshot rewind, `bt_vol` volume (gain unity with absolute volume), toasts. |
+| Output / player | `src/audio_out.c`, `src/player.c` | Detach while a file plays drops the headset route; player: PA off and jack edges ignored on the headset route, AVRCP keys past the screen-off gate, headset events pause with the snapshot rewind, `bt_vol` volume (gain unity with absolute volume), toasts. Since 2026-12-02 the output follows the headset (fallback on a play press, move to the headset, Both keeps the speaker): "Output follows the headset" below. |
 | UI | `include/openfw_ui.h`, `src/ui/ui_screens.c`, `src/main.c` | `UI_SCR_LIST`: a generic list on the Settings layout. Bluetooth tile → `Phone (sync)` / `Headphones`; headphones screen; Settings row `Audio output` (Speaker/Headphones/Both) before About. English, `/* TODO(i18n) */`. BT=0 image unchanged (FIRM CRC-16 0xC786). |
 | Bench | `bt_port/bt_bench.c/.h`, `bt_bench_fw.c`, `src/main.c` | `mode=hp`: stages scan / connect / tone / player with per-second stats; `hp_tone_hz=0` alternates 440/880 Hz; player stage defaults to the first recording. |
 | Host scenario S | `tests/bt_host/test_headphones.c` (`test_bt_host_hp hps`, in `make test-bt-host`) | Fake headset: L2CAP acceptor, SDP server (A2DP sink, AVRCP CT and TG records), AVDTP acceptor (SBC sink, delay report), media receiver (RTP/SBC checks, vendored SBC decoder, pacing), minimal AVCTP/AVRCP. |
@@ -269,7 +269,65 @@ Reported, not changed (product decisions): output mode `Speaker` (the default) n
 nothing sets the mode when a headset is paired; mode `Headphones` never falls back to the speaker (no headset, low
 battery, BT fault: a toast, no audio); mode `Both` pauses on a link loss and refuses play until the file is opened
 again; headphones mode is never connectable, so a headset switched on later is only found by our next page (backoff up
-to 60 s, or the next play press); while a recording runs a connected headset still keeps the sync waiting.
+to 60 s, or the next play press); while a recording runs a connected headset still keeps the sync waiting. **The
+first three were decided and built on 2026-12-02: next section.**
+
+## Output follows the headset (2026-12-02, on `bd9bde2`)
+
+Owner decision: "pairing a headset switches output to it, and a missing headset falls back to the speaker with a
+message", with a privacy rule that is not negotiable: **audio never moves from the headset to the loudspeaker by
+itself.** None of it ran on silicon yet.
+
+| Case | Behaviour | Code |
+|---|---|---|
+| A headset is paired (picked, Just Works accepted in its window) | output `Speaker` becomes `Headphones`, saved in `bt_hp_cfg.bin` like the Settings row; `Both` stays (it already plays to the headset). A reconnect never changes the mode, so a mode set by hand is kept until the next pairing or Forget | `bt_hp_bluedroid.c` `on_auth`; `main.c` `hp_out_mode_sync()` (headphones screen, every play press) |
+| Forget | output back to `Speaker` (no headset left), saved | `bt_hp_forget` |
+| Play, output `Headphones`, headset not reachable (none remembered, off, out of range, key refused, BT refused for low battery, BT fault this boot, the connect bound) | the file plays on the fallback: the wired jack when plugged, else the speaker, with `No headset: speaker` (`UI_BT_STR_HP_SPK_ONLY`, 18 languages); the session the attempt started stays up and keeps reconnecting (backoff 0/3/10/30/60 s) | `main.c` `hp_auto_connect_for_play` (`aout_set_fallback_ok(1)`, `ac.fallback`), `audio_out.c` `aout_start` |
+| The headset connects while a file plays on the fallback (output `Headphones`), or comes back in output `Both` | the file moves to it at the heard position (playing or paused as it was), `Headphones connected` (green); no key needed | `player.c` `player_reroute` |
+| The link drops (or the session stops: BT off, fault, low battery) while the headset plays, output `Headphones` | pause at the heard position, `Headphones disconnected`; the reconnect goes on. **The speaker never starts without a key.** Play (OK with the display on) then starts the fallback at that position, and the file moves back to the headset when it reconnects. OK on the dark display (pocket lock) stays refused; a dial / jump / track key stays refused (`Headset not connected`) | `player.c` play-press guard |
+| Output `Both`, link lost or stalled mid-file | the speaker goes on alone from the heard position (it was audible already), `No headset: speaker`; lost while paused: Play resumes on the speaker. Remote SUSPEND and START failed still pause | `player.c` event handling |
+
+**The permission (`aout_set_fallback_ok`).** In mode `Headphones`, `aout_start()` takes the DAC without a headset
+stream only while this flag is set. A play press sets it (main.c before the player, the player's OK); every start
+that reaches the headset clears it. So a file that reached the headset can never be followed by speaker output
+without a new press: an autoplay next file after a link loss at the end of a track is refused (`Headset not
+connected`, the player returns), and the user presses Play. A file that started on the fallback keeps the flag, so
+its autoplay folder continues on the speaker it is already playing on. The bench (`mode=hp`) clears it: it measures
+the headset.
+
+**How long the user waits** between Play and fallback audio (no fixed waits were added; each case ends on what the
+connect attempt reports):
+
+| Situation at the play press | Wait | Why |
+|---|---|---|
+| No headset remembered (mode set by hand), BT refused (low battery `< 3450 mV`, fault this boot) | 0 s | no session is started |
+| Session up, the remembered headset has no stored key (`Pair headset again`) | 0 s | `bt_hp_connect_addr` refuses at once |
+| Session up, no link (reconnect backing off), headset off / out of range | one page timeout: 5.12 s | `BTA_DM_PAGE_TIMEOUT` 8192 slots, written to the controller at enable; the A2DP connect reports `CONNECT_FAIL` |
+| Session up, a background reconnect already paging | the rest of that page, ≤ 5.12 s | `ac.fallback`: no second page (before: a fresh `connect_addr`, ~5 s more) |
+| Session off, headset off | bring-up to READY (2-5 s on silicon, `docs/BT_HW_RESULTS.md`) + one page (5.12 s): ~7-10 s | the session's own reconnect at READY is the page |
+| Headset on but refuses our stored key (also after `Pair headset again` for that reason: the key is kept and tried) | page + authentication, ~1 s | `CONNECT_FAIL` after the auth failure |
+| Stuck bring-up / connect (no report) | bounded by the existing guards: 18 s before READY, 31 s after READY | `BT_HP_AUTOCONN_START_TO_MS`, `BT_HP_AUTOCONN_READY_TO_MS` |
+| Play after a link loss (paused in the player), output `Both` after a link loss | 0 s | the fallback starts at once; the file moves to the headset when the background reconnect succeeds |
+
+BACK during the wait cancels as before (and stops a session it started); the REC switch aborts as before.
+
+**Unchanged on purpose:** the reconnect window after a link loss and the 3 min idle end (home loop), `Pair headset
+again` after two refused keys, the idle headset release for a queued phone sync (T4-13), the pocket lock (the
+fallback check only adds a refusal on a dark display), recording start during Bluetooth playback (the REC switch
+exits the player as before). Not addressed: headphones mode stays non-connectable, so a headset switched on after a
+failed connect is still found by the next page of the backoff (up to 60 s) or the next play press; while a file
+plays on the fallback, that page moves the file to the headset.
+
+**Tests** (each failed before the change unless marked):
+
+| Test | Checks |
+|---|---|
+| `test-bt-host` scenario S (S3, S7, S13) | pairing selects `Headphones` and saves it (base: `S3: pairing did not select the headset as the output (mode 0, saved 0)`); Speaker set by hand survives the S7 reconnect; a re-pairing keeps `Both`; Forget saves `Speaker` (S13; on the base the run stops at the S3 failure first) |
+| `test-bt-port` `test_bt_hp_autoconn` case 6 | fallback: a failed page keeps the session it started, no second page after a failed background reconnect, PAIR_AGAIN at once, BACK still stops, the bring-up bound holds (does not build on the base: no `fallback` field) |
+| `test-bt-hp` `test_audio_out` `test_fallback` | `Headphones` without a stream: refused without the permission, the DAC with it (counted), the permission cleared by a start on the headset, a detach never yields the DAC, `Both` needs no permission (new API: does not build on the base) |
+| `test-bt-hp` `test_player_bt` | play press with no headset -> the speaker plays the file with the toast (base: refused); EOF -> link lost -> Play plays again on the speaker (base: refused); **privacy**: link lost and session stopped while the headset plays -> 3 s without a key, the DAC never starts, then Play starts it at the heard position (base: the first half passes, Play is refused); an autoplay next file after the headset never starts the speaker (passes on the base too: it never fell back); fallback -> the headset connects -> the file moves, speaker frames + headset frames = the whole file (base: refused at start); `Both` link lost mid-file -> the speaker goes on without a pause, and lost while paused -> Play resumes on the speaker, then the headset joins again (base: paused / refused); pocket lock: OK on the dark display after a link loss starts no speaker (passes on the base too) |
+| `test-host` UI gallery | `toast_player_spk_only`, `toast_player_hp_back` over the player in 18 languages (0 findings) |
+| e2e T4-08, T4-13 (targeted) | BT background sync and the idle headset release unchanged (stubs gained the new `aout_*` calls) |
 
 ## Not tested / open
 
