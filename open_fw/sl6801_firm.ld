@@ -231,6 +231,12 @@ SECTIONS
     ASSERT(_srtos_heap0 >= _ebt_bss, ".rtos_heap overlaps .bt_bss")
     ASSERT(_sbt_bss >= _ebt_data && _sbt_data >= _ertos_static, "RTOS_HEAP static sections overlap")
     ASSERT(_ertos_heap0 - _srtos_heap0 >= 0x8000, "heap_5 region below 32 KiB after BT static data")
+    /* Ratchet, not a floor: the high heap_5 region measured on the release BT=1 image (33528 B at 7a82e54 + fix).
+     * Bluedroid ran out of heap in the field, so a new static in libbt_port.a / libbluedroid.a / libc.a must not
+     * land in .bt_bss silently (one byte there costs 8 B of heap through the ALIGN(8) below .rtos_heap). Put
+     * port statics in .bss_hi (bt_xrec_fw.c BT_HI_STATIC, bt_hp_bluedroid.c HP_HI) instead; lower this value only
+     * deliberately, with the reason in the commit (docs/DEVELOPMENT_WORKFLOW.md "Memory Budget Checks"). */
+    ASSERT(_ertos_heap0 - _srtos_heap0 >= 33528, "heap_5 high region shrank: a new static in .bt_bss? see the ratchet note")
     ASSERT((_ertos_heap_lo - _srtos_heap_lo) + (_ertos_heap0 - _srtos_heap0) >= 0x13000, "total heap_5 below 76 KiB (Bluedroid + tasks need headroom)")
 
     /DISCARD/ : {

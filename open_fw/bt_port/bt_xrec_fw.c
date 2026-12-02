@@ -233,7 +233,9 @@ int bt_xrec_plat_ctrl_name(uint8_t bda[6], char *name, uint16_t cap)
 
 static volatile uint32_t s_park_reason;   /* F8 (below): nonzero = parked; the deferred hard path's reason */
 
-static uint8_t s_fault_holdoff_over;      /* latched: millis() wraps after 49 days */
+/* latched: millis() wraps after 49 days. In .bss_hi, not this archive's default .bss (.bt_bss): .bt_bss is carved
+ * from the RTOS_HEAP region, and one byte there costs the ALIGN(8) heap_5 region behind it 8 B (sl6801_firm.ld). */
+static uint8_t s_fault_holdoff_over __attribute__((section(".bss_hi")));
 
 int bt_xrec_plat_start_allowed(void)
 {

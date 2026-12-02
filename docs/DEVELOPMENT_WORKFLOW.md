@@ -36,6 +36,11 @@ nm -n /tmp/sl6801_openfw/open_fw.elf | grep -E "_ebss|_sdata|_edata"
 Keep hard margins on:
 - **`.ram_boot`:** `<= 4,096 B` (loaded into early SRAM by `HLKJ`).
 - **`_ebss`:** Must remain strictly below **`0x00850000`** (start of the 32 KiB SRAM experiment arena `g_exp_arena`).
+- **`.rtos_heap` (BT=1):** `>= 33,528 B`, a link-time ratchet in `sl6801_firm.ld`. The `.bss` of `libbt_port.a`,
+  `libbluedroid.a` and picolibc lands in `.bt_bss`, inside the RTOS heap region, so every new static there takes
+  heap from Bluedroid (and one byte costs 8 B through the `ALIGN(8)` of `.rtos_heap`). Put new port statics in
+  `.bss_hi` (`BT_HI_STATIC`, `HP_HI`, or `__attribute__((section(".bss_hi")))` for a byte flag) and keep
+  `_ebss_hi <= 0x00867000`. Lower the ratchet only on purpose, and say why in the commit.
 
 ---
 
