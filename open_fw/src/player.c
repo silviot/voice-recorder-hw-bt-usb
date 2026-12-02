@@ -1775,29 +1775,25 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 jack_block = 1;                      /* not every pass: the next jack edge or route change */
             }
         }
-        if (aout_jack_only() && !hp_in) {
-            /* the headset is gone and the jack was the only output: no jack, no output, never the speaker. Pause at
-             * the heard position as an unplug on the DAC route does (above, when this was an edge), then drop the
-             * route: Play goes through the play-press rules (the headset if back, else the speaker on a key press
-             * with the display on), as after a link loss on the headset alone. */
-            if (!paused && !eof_reached) {
-                if (scrub.speed) {
-                    scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
-                }
-                player_drop_resume_key(&act, &keys);
-                paused      = 1;
-                prot_paused = 1;
-                aout_set_mute(1);
-                player_pause_rewind(&winfo, &data_off, &played_frames, &buf_pos, &buf_frames, &skip_frames);
-                str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_lang(m->cfg.lang, UI_STR_TOAST_HP_PAUSED));
-                m->toast_col = UI_COL_AMBER;
-                toast_until  = player_toast_deadline(now, 1500u);
+        if (aout_jack_only() && !hp_in && !paused && !eof_reached) {
+            /* the headset is gone and the jack was the only output, and no jack now (a restart's fresh read; the
+             * unplug edge above pauses already): no jack, no output, never the speaker. Pause at the heard position
+             * as an unplug on the DAC route does. The route stays (muted, the amp off): the jack plugged again
+             * resumes on Play, a headset that comes back takes the file (aout_bt_missing), and Play with no jack goes
+             * through the play-press rules below. */
+            if (scrub.speed) {
+                scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
             }
+            player_drop_resume_key(&act, &keys);
+            paused      = 1;
+            prot_paused = 1;
             audio_pa_set(0);
-            aout_stop();
-            bt_only  = 0;
-            bt_route = 0;
-            ui_dirty = 1;
+            aout_set_mute(1);
+            player_pause_rewind(&winfo, &data_off, &played_frames, &buf_pos, &buf_frames, &skip_frames);
+            str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_lang(m->cfg.lang, UI_STR_TOAST_HP_PAUSED));
+            m->toast_col = UI_COL_AMBER;
+            toast_until  = player_toast_deadline(now, 1500u);
+            ui_dirty     = 1;
         }
         int act_from_hs = 0;                     /* act is an AVRCP key from the headset, not a key on the device */
         if (act == PLAYER_ACT_NONE && aout_is_bt()) {
@@ -1853,7 +1849,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                   !(eof_reached && act == PLAYER_ACT_SEEK_FWD)) ||
                  /* a jump back from the end plays again */
                  (act == PLAYER_ACT_JUMP_BACK && eof_reached)) &&
-                ((aout_is_bt() && !bt_hp_stream_ready()) || aout_route() == AOUT_ROUTE_NONE)) {
+                ((aout_is_bt() && !bt_hp_stream_ready()) || aout_route() == AOUT_ROUTE_NONE ||
+                 (aout_jack_only() && !hp_in))) {
                 /* Nothing would drain the ring (the headset link is down, or the session detached under a
                  * headphones-only file, STEP10 C15). Play pressed with the display on: the user's key starts the
                  * fallback output at the heard position (wired jack if plugged, else the speaker; Both: the speaker
@@ -1862,11 +1859,17 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                  * (dial, jumps) stay refused, and so do a headset's own AVRCP keys (many headsets send PLAY as they
                  * reconnect, AVCTP before A2DP, or the user presses the headset during a stall: none of that is a key
                  * on the device). In Headphones mode a press on the dark display (pocket lock) is refused too; in
-                 * Both the speaker is an output the user chose, so the pocket OK resumes it. */
+                 * Both the speaker is an output the user chose, so the pocket OK resumes it. Headphones with the wired
+                 * jack in: the jack alone, which needs no permission (it is not the speaker, aout_jack_only), so the
+                 * pocket OK resumes it too; pulled later, it pauses and the speaker stays off. The jack alone with
+                 * no jack plugged any more comes here as well. */
                 int rerouted = 0;
+                int jack_alone = aout_get_mode() == AOUT_MODE_HEADPHONES && hp_in;
                 if (act == PLAYER_ACT_PLAY_PAUSE && !act_from_hs && aout_get_mode() != AOUT_MODE_SPEAKER &&
-                    (!blind || aout_get_mode() == AOUT_MODE_BOTH)) {
-                    aout_set_fallback_ok(1);
+                    (!blind || aout_get_mode() == AOUT_MODE_BOTH || jack_alone)) {
+                    if (!jack_alone) {
+                        aout_set_fallback_ok(1);
+                    }
                     if (player_reroute(&winfo, &scrub, 1, eof_reached, player_dac_vol(m, keys_read_hp_detect()),
                                        &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0) {
                         rerouted = 1;
@@ -1874,7 +1877,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         PLAYER_TAKE_ROUTE_VARS();
                         if (aout_bt_missing()) {
                             str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
-                                         ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_SPK_ONLY));
+                                         ui_tr_bt_lang(m->cfg.lang, aout_jack_only() ? UI_BT_STR_HP_NOT_CONNECTED
+                                                                                     : UI_BT_STR_HP_SPK_ONLY));
                             m->toast_col = UI_COL_AMBER;
                             toast_until  = player_toast_deadline(now, 2000u);
                         }
