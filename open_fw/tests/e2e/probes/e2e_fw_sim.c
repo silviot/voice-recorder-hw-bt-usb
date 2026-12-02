@@ -82,6 +82,8 @@ static int parse_event(const char *spec)
         ev->type = SIM_EV_VBUS; ev->arg = (uint32_t)atoi(arg);
     } else if (strcmp(cmd, "pwr") == 0 && strcmp(arg, "long") == 0) {
         ev->type = SIM_EV_PWR_LONG;      /* power key held: the firmware powers off 400 ms later */
+    } else if (strcmp(cmd, "vbat") == 0) {
+        ev->type = SIM_EV_VBAT; ev->arg = (uint32_t)atoi(arg);   /* battery voltage from now on, mV */
     } else if (strcmp(cmd, "rec") == 0) {
         ev->type = SIM_EV_REC; ev->arg = (uint32_t)atoi(arg);
     } else if (strcmp(cmd, "sd") == 0) {

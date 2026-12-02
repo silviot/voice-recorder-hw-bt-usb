@@ -797,6 +797,7 @@ static void dispatch_events_at(uint32_t elapsed_ms)
         case SIM_EV_VBUS: fw_sim_set_vbus(ev->arg); break;
         case SIM_EV_REC: fw_sim_set_rec(ev->arg); break;
         case SIM_EV_PWR_LONG: g_soc.pmu_regs[0x31u] |= 0x60u; break;   /* PMU on/off key: press + long press */
+        case SIM_EV_VBAT: fw_sim_set_vbat_mv(ev->arg); break;
         case SIM_EV_SD_PRESENT: g_fw_sim.sd_present = (int)ev->arg; break;
         case SIM_EV_SWAP_IMG: {
             FILE *fp = fopen(ev->str, "rb");

@@ -40,6 +40,7 @@ typedef enum {
     SIM_EV_MSC_WRITE_WAV,
     SIM_EV_BT_STATE,
     SIM_EV_PWR_LONG,
+    SIM_EV_VBAT,
 } sim_ev_type_t;
 
 typedef struct {

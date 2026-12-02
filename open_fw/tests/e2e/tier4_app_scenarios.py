@@ -1100,6 +1100,31 @@ def t4_26(w: Path) -> Tuple[bool, str]:
     )
 
 
+def t4_27(w: Path) -> Tuple[bool, str]:
+    """BT parked, then a low-battery stop with the REC switch still on: no reboot that would record again."""
+    img = w / "t4_27.img"
+    out = w / "t4_27_out.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    # REC on at 3 s, fault parked at 5 s, the battery falls below 3450 mV at 8 s: the recording stops, the switch stays
+    # on. The unloaded battery recovers to 3500 mV (inside the 3450..3550 mV hysteresis band). Before: the deferred
+    # reboot followed at once; it cleared the low-battery latch, the next boot saw the switch on and started a new
+    # recording below the recovery voltage. Now the reboot waits for the switch to go off (here at 40 s).
+    sim = ec.run_fw_sim(img, events=["rec:1@3000", "bt:park:1@5000", "vbat:3400@8000", "vbat:3500@9000",
+                                     "snap:held@39000", "rec:0@40000"],
+                        end_ms=60000, out_img=out, bt=True)
+    hard = sim["bt_hard_paths"]
+    snaps = {s["tag"]: s for s in sim["snaps"]}
+    first = _read_sd_file(w, out, "/record/REC_0002.wav", "t4_27_a")
+    extra = _read_sd_file(w, out, "/record/REC_0003.wav", "t4_27_b")
+    ok = (
+        len(hard) == 1 and 45000 <= hard[0] <= 48000 and sim["rebooted"] == 1
+        and snaps["held"]["t"] == 39000
+        and _wav_intact(first, 4.0, 5.6) and extra == b""
+    )
+    return ok, f"hard={hard} rebooted={sim['rebooted']} first={len(first)} extra={len(extra)}"
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1108,5 +1133,5 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-13", "Workflow", t4_13),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
-    ("T4-26", "PhoneLink", t4_26),
+    ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27),
 ]
