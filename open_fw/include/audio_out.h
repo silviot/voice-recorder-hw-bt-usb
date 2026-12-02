@@ -12,10 +12,12 @@
 
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
 
-/* Output mode setting: applied at the next aout_start() (outputs switch only between files). */
+/* Output mode setting: applied at the next aout_start(); the player also restarts the output mid-file (at the heard
+ * position) when the headset comes or goes (docs/BT_A2DP_HP_SESSION.md "Output follows the headset"). */
 typedef enum {
     AOUT_MODE_SPEAKER = 0,   /* DAC: speaker or wired headphones, as today */
-    AOUT_MODE_HEADPHONES,    /* Bluetooth headset only; no fallback to the speaker when it is gone */
+    AOUT_MODE_HEADPHONES,    /* Bluetooth headset; the DAC (wired jack if plugged, else speaker) only as the fallback a
+                              * play press allowed (aout_set_fallback_ok): never by itself */
     AOUT_MODE_BOTH,          /* DAC and headset together; the DAC is delayed by the headset's latency estimate */
 } aout_mode_t;
 
@@ -40,6 +42,15 @@ aout_mode_t  aout_get_mode(void);
 aout_route_t aout_route(void);
 /* Channel count of the next file's ring (1 keeps mono sources mono up to the encoder); default 2. */
 void         aout_set_src_channels(uint8_t ch);
+/* Privacy rule: audio never moves from the headset to the loudspeaker by itself. With mode HEADPHONES and no usable
+ * headset stream, aout_start() takes the DAC only while this permission is set; a user's play press sets it (main.c
+ * hp_auto_connect_for_play, the player's play key). Any start that reaches the headset clears it, so once audio was
+ * on the headset only a new play press can bring it to the speaker. */
+void         aout_set_fallback_ok(int ok);
+int          aout_fallback_ok(void);
+/* The current file plays on the DAC alone although the mode wants the headset (HEADPHONES fallback, BOTH without a
+ * headset): the player moves it to the headset when the stream becomes ready. */
+int          aout_bt_missing(void);
 
 /* ---- headset binding (the BT headphones session, bt_hp, milestone H5) ---- */
 typedef struct {
@@ -56,6 +67,7 @@ void aout_bt_attach(void *tx, void *sink, const aout_bt_link_t *link, int ring_i
 typedef struct {
     uint32_t both_degraded, start_no_bt, ch_expand, dac_pump_frames, dac_pump_calls;
     uint32_t dac_resync_frames;   /* BOTH: tap frames dropped after the DAC ran dry (pump_dac) */
+    uint32_t fallback_starts;     /* HEADPHONES: starts on the DAC that a play press allowed (no headset stream) */
 } aout_stats_t;
 void aout_get_stats(aout_stats_t *out);
 

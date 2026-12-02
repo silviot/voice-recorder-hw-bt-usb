@@ -1575,6 +1575,10 @@ void aout_set_mode(aout_mode_t mode) { s_aout_mode = mode; }
 aout_mode_t aout_get_mode(void) { return s_aout_mode; }
 aout_route_t aout_route(void) { return AOUT_ROUTE_DAC; }
 void aout_set_src_channels(uint8_t ch) { (void)ch; }
+static int s_aout_fallback_ok;
+void aout_set_fallback_ok(int ok) { s_aout_fallback_ok = ok ? 1 : 0; }
+int aout_fallback_ok(void) { return s_aout_fallback_ok; }
+int aout_bt_missing(void) { return 0; }
 int aout_start(uint32_t src_rate, uint8_t vol_0_31) { return audio_dac_start(src_rate, vol_0_31); }
 int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch) { (void)ch; return audio_dac_write_stereo(pcm, n); }
 int aout_is_busy(void) { return audio_dac_is_busy(); }
@@ -1804,6 +1808,7 @@ void fw_sim_reset_soc(uint8_t *img, uint32_t sectors, int sd_present, uint32_t v
     s_bt_sim_vol = NULL;
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     s_aout_mode = AOUT_MODE_SPEAKER;
+    s_aout_fallback_ok = 0;
     s_phone_cfg_saved = 0;
     sim_auto_off_preset = -1;
     bt_phone_cfg_defaults(&s_phone_cfg);

@@ -187,6 +187,57 @@ static void test_routes(void)
     aout_set_src_channels(2);
 }
 
+/* HEADPHONES fallback (docs/BT_A2DP_HP_SESSION.md "Output follows the headset"): without a headset stream the DAC
+ * (wired jack / speaker) starts only with the permission a play press gives; a start that reaches the headset takes
+ * the permission back, so the next start without a headset (an autoplay next file) is refused again. */
+static void test_fallback(void)
+{
+    aout_stats_t st0, st1;
+    aout_get_stats(&st0);
+    setup_bt();
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_fallback_ok(0);
+    g_ready = 0;
+    int starts = D.starts;
+    CHECK(aout_start(16000, 18) == -1 && aout_route() == AOUT_ROUTE_NONE && D.starts == starts,
+          "headset down, no play press: refused, the DAC untouched");
+    CHECK(!aout_bt_missing(), "nothing plays: no fallback");
+    aout_set_fallback_ok(1);
+    CHECK(aout_start(16000, 18) == 0 && aout_route() == AOUT_ROUTE_DAC && !aout_is_bt() && D.starts == starts + 1,
+          "headset down, play pressed: the DAC (fallback)");
+    CHECK(aout_bt_missing() && aout_fallback_ok(), "fallback route reported, permission kept for the next file");
+    aout_get_stats(&st1);
+    CHECK(st1.fallback_starts == st0.fallback_starts + 1u && st1.start_no_bt == st0.start_no_bt + 1u,
+          "counted (fallback %u, refused %u)", st1.fallback_starts - st0.fallback_starts,
+          st1.start_no_bt - st0.start_no_bt);
+    aout_stop();
+    /* the headset is back: the restart goes to it and the permission ends */
+    g_ready = 1;
+    CHECK(aout_start(16000, 18) == 0 && aout_route() == AOUT_ROUTE_BT && !aout_bt_missing(), "headset back: BT");
+    CHECK(!aout_fallback_ok(), "audio reached the headset: permission cleared");
+    aout_stop();
+    g_ready = 0;
+    CHECK(aout_start(16000, 18) == -1 && aout_route() == AOUT_ROUTE_NONE, "next start without a play press: refused");
+    /* the session stopped under a headset-only file: no route, never the DAC by itself */
+    g_ready = 1;
+    CHECK(aout_start(16000, 18) == 0 && aout_route() == AOUT_ROUTE_BT, "BT again");
+    aout_bt_attach(NULL, NULL, NULL, 0);
+    CHECK(aout_route() == AOUT_ROUTE_NONE && !aout_bt_missing(), "detach: NONE, not the DAC");
+    aout_stop();
+    /* BOTH needs no permission (the speaker plays there anyway) and reports the missing headset */
+    setup_bt();
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_BOTH);
+    g_ready = 0;
+    CHECK(aout_start(16000, 18) == 0 && aout_route() == AOUT_ROUTE_DAC && aout_bt_missing(), "BOTH, no headset");
+    aout_stop();
+    aout_set_mode(AOUT_MODE_SPEAKER);
+    CHECK(aout_start(16000, 18) == 0 && !aout_bt_missing(), "SPEAKER: the DAC is no fallback");
+    aout_stop();
+    g_ready = 1;
+}
+
 /* BOTH: run 6 s of a 16 kHz stereo ramp; every 10 ms compare which source frame each output plays now. */
 static void test_both_alignment(void)
 {
@@ -286,6 +337,7 @@ int main(void)
     test_routes();
     test_both_alignment();
     test_both_drain();
+    test_fallback();
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

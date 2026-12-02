@@ -49,6 +49,7 @@ static struct {
     const aout_bt_link_t *link;
     uint8_t               ring_is_dac_buf;
     uint8_t               next_ch;
+    uint8_t               fallback_ok;   /* aout_set_fallback_ok: a play press allows the DAC in mode HEADPHONES */
     int16_t              *tap_buf;
     aout_stats_t          st;
 } g_ao = { .next_ch = 2u };
@@ -73,11 +74,27 @@ void aout_set_src_channels(uint8_t ch)
     g_ao.next_ch = (ch == 1u) ? 1u : 2u;
 }
 
+void aout_set_fallback_ok(int ok)
+{
+    g_ao.fallback_ok = ok ? 1u : 0u;
+}
+
+int aout_fallback_ok(void)
+{
+    return g_ao.fallback_ok;
+}
+
+int aout_bt_missing(void)
+{
+    return g_ao.mode != AOUT_MODE_SPEAKER && g_ao.route == AOUT_ROUTE_DAC;
+}
+
 void aout_bt_attach(void *tx, void *sink, const aout_bt_link_t *link, int ring_is_dac_buf)
 {
     if (link == NULL || tx == NULL || sink == NULL) {
         /* the session stopped (BT off, fault) possibly while a file plays to the headset: that file has no headset
-         * any more (BOTH keeps its DAC half); the player pauses on the session's link-lost event */
+         * any more (BOTH keeps its DAC half, and the player lets it play on); a headset-only file has no route and
+         * the player pauses it: never the DAC by itself (privacy rule, aout_set_fallback_ok) */
         if (g_ao.route == AOUT_ROUTE_BT) {
             g_ao.route = AOUT_ROUTE_NONE;
         } else if (g_ao.route == AOUT_ROUTE_BOTH) {
@@ -112,12 +129,15 @@ int aout_start(uint32_t src_rate, uint8_t vol)
         return -1;
     }
     if (g_ao.mode == AOUT_MODE_HEADPHONES) {
-        if (!bt_usable()) {
+        if (bt_usable()) {
+            r = AOUT_ROUTE_BT;
+        } else if (g_ao.fallback_ok) {
+            g_ao.st.fallback_starts++;   /* a play press allowed the DAC: wired jack if plugged, else the speaker */
+        } else {
             g_ao.st.start_no_bt++;
             g_ao.route = AOUT_ROUTE_NONE;
-            return -1;   /* no stream: works like "rate not supported"; never falls back to the speaker */
+            return -1;   /* no stream and no play press behind this start: never the speaker by itself */
         }
-        r = AOUT_ROUTE_BT;
     } else if (g_ao.mode == AOUT_MODE_BOTH && bt_usable()) {
         r = AOUT_ROUTE_BOTH;
         if (g_ao.ring_is_dac_buf) {
@@ -147,6 +167,7 @@ int aout_start(uint32_t src_rate, uint8_t vol)
         hp_sink_set_gain_q15(g_ao.sink, s_gain_q15[(vol > 31u) ? 31u : vol]);
         hp_sink_tap_enable(g_ao.sink, r == AOUT_ROUTE_BOTH);
         g_ao.link->request_start();
+        g_ao.fallback_ok = 0u;   /* audio reached the headset: only a new play press may bring it to the speaker */
     }
     g_ao.route = r;
     return 0;

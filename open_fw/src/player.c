@@ -992,6 +992,64 @@ static void player_pause_rewind(const wav_stream_info_t *winfo,
     aout_flush();
 }
 
+#if PLAYER_BT
+/* Restart the output for this file at the heard position: the headset came (fallback -> headset) or went (Both ->
+ * speaker), or a play press asked for the fallback. Paused or at the end the position is already the heard one (the
+ * pause rewound it); the speed dial ends at its heard position. 0 = a new route runs (aout_route()), muted while
+ * paused or at the end. */
+static int player_reroute(const wav_stream_info_t *winfo, scrub_t *scrub, int paused, int eof_reached, uint8_t vol,
+                          uint32_t *data_off, uint32_t *played_frames, uint32_t *skip_frames,
+                          uint32_t *buf_pos, uint32_t *buf_frames)
+{
+    if (scrub->speed) {
+        scrub_stop(scrub, winfo, data_off, played_frames, skip_frames, buf_pos, buf_frames);
+    } else if (!paused && !eof_reached) {
+        player_pause_rewind(winfo, data_off, played_frames, buf_pos, buf_frames, skip_frames);
+    }
+    audio_pa_set(0);
+    aout_stop();
+    aout_set_src_channels((uint8_t)winfo->channels);
+    if (aout_start(winfo->sample_rate, vol) != 0) {
+        return -1;
+    }
+    aout_set_mute(paused || eof_reached);
+    return 0;
+}
+
+/* The DAC volume for a restart: wired jack if plugged now, else the speaker. */
+static uint8_t player_dac_vol(const ui_model_t *m, int hp)
+{
+    uint8_t v = hp ? m->cfg.hp_vol : m->cfg.spk_vol;
+    return (v > 31u) ? 18u : v;
+}
+
+/* After player_reroute(): the per-route state of the loop. The jack is read again (on the headset route its edges
+ * were ignored), so the fallback goes to the jack when something is plugged, else to the speaker. */
+typedef struct {
+    int      bt_only, bt_route, abs_on, hp_in, hp_cand;
+    uint32_t hp_cand_since;
+    uint8_t  volume;
+} player_route_vars_t;
+
+static void player_route_vars(player_route_vars_t *v, const ui_model_t *m, uint32_t now)
+{
+    v->bt_only       = aout_route() == AOUT_ROUTE_BT;
+    v->bt_route      = aout_is_bt();
+    v->hp_in         = keys_read_hp_detect();
+    v->hp_cand       = v->hp_in;
+    v->hp_cand_since = now;
+    if (v->bt_route) {
+        bt_hp_player_begin();                    /* keys / headset events from before the switch do not apply */
+        v->volume = bt_hp_vol31();
+        v->abs_on = bt_hp_abs_vol();
+    } else {
+        v->volume = player_dac_vol(m, v->hp_in);
+        v->abs_on = 0;
+    }
+    PLAYER_SET_VOL(v->volume);
+}
+#endif
+
 static cwx_stream_t g_player_cwx;
 static uint8_t s_player_audio_started = 0u;
 static uint8_t s_player_last_user_exit = 0u;
@@ -1194,8 +1252,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     uint8_t bt_seen  = 0xFFu;                       /* the headset's bt_vol (bt_hp_vol31) the loop last acted on */
     uint8_t sent_vol = 0xFFu;                       /* level the last VOL key sent to the headset; 0xFF: none */
     uint32_t sent_ms = 0u;                          /* when it was sent, until the first report after it; else 0 */
-    /* output Both with no headset stream: the speaker plays alone; say so (user report 2026-11-25) */
-    int spk_only_toast = aout_get_mode() == AOUT_MODE_BOTH && aout_route() == AOUT_ROUTE_DAC;
+    int bt_move_block = 0;                          /* a move to the ready headset did not reach it: wait for the
+                                                     * next time the stream becomes ready */
+    /* output Both with no headset stream, or Headphones on the fallback a play press allowed: the jack / speaker
+     * plays alone; say so (user report 2026-11-25) */
+    int spk_only_toast = aout_bt_missing();
     if (aout_is_bt()) {
         bt_hp_player_begin();                       /* keys / headset events from before this file do not apply */
         volume  = bt_hp_vol31();
@@ -1442,7 +1503,26 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             PLAYER_SET_VOL(volume);
             ui_dirty = 1;
         }
-        if (bt_route && !aout_is_bt()) {
+        /* the loop's route state after player_reroute() */
+#define PLAYER_TAKE_ROUTE_VARS()                                                                                      \
+        do {                                                                                                          \
+            player_route_vars_t rv_;                                                                                  \
+            player_route_vars(&rv_, m, now);                                                                          \
+            bt_only = rv_.bt_only; bt_route = rv_.bt_route; abs_on = rv_.abs_on; volume = rv_.volume;                 \
+            hp_in = rv_.hp_in; hp_cand = rv_.hp_cand; hp_cand_since = rv_.hp_cand_since;                              \
+            cur_hp = hp_in;                         /* a fresh read, not a jack edge */                               \
+            ui_dirty = 1;                                                                                             \
+        } while (0)
+        if (bt_route && !aout_is_bt() && aout_route() == AOUT_ROUTE_DAC) {
+            /* headphones mode stopped under a file in output Both (BT off, fault, low battery): the speaker side
+             * keeps playing, as it did (point 4 of the output rework: no pause, no reopen) */
+            PLAYER_TAKE_ROUTE_VARS();
+            PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
+            str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
+                         ui_tr_bt_lang(m->cfg.lang, lowbatt_stop ? UI_BT_STR_LOWBATT_BT_OFF : UI_BT_STR_HP_SPK_ONLY));
+            m->toast_col = UI_COL_AMBER;
+            toast_until  = player_toast_deadline(now, 2000u);
+        } else if (bt_route && !aout_is_bt()) {
             bt_route = 0;                            /* headphones mode stopped under the file: hold it */
             volume   = hp_in ? m->cfg.hp_vol : m->cfg.spk_vol;
             abs_on   = 0;
@@ -1467,7 +1547,35 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
         {
             uint32_t pev = bt_hp_take_player_events();
-            if (pev != 0u && aout_is_bt() && !paused && !eof_reached) {
+            int both_kept = 0;
+            if (pev != 0u && aout_route() == AOUT_ROUTE_BOTH && !paused && !eof_reached &&
+                (pev & (BT_HP_PEV_REMOTE_SUSPEND | BT_HP_PEV_START_FAILED)) == 0u) {
+                /* output Both, the headset link lost or stalled: the speaker was playing this audio already, so it
+                 * goes on alone from the heard position (no pause, no reopen; the ring nobody drains any more would
+                 * wedge it). The headset's own pause (remote SUSPEND) and a START that failed pause as before. */
+                player_drop_resume_key(&act, &keys);
+                if (player_reroute(&winfo, &scrub, 0, 0, player_dac_vol(m, keys_read_hp_detect()), &data_off,
+                                   &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0 &&
+                    aout_route() == AOUT_ROUTE_DAC) {
+                    both_kept = 1;
+                    PLAYER_TAKE_ROUTE_VARS();
+                    PA_SET(!hp_in);
+                    str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
+                                 ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_SPK_ONLY));
+                    m->toast_col = UI_COL_AMBER;
+                    toast_until  = player_toast_deadline(now, 2000u);
+                } else {
+                    PLAYER_TAKE_ROUTE_VARS();   /* no output could start: paused below (route NONE) */
+                    paused      = 1;
+                    prot_paused = 1;
+                    PA_SET(0);
+                    str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
+                                 ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_DISCONNECTED));
+                    m->toast_col = UI_COL_AMBER;
+                    toast_until  = player_toast_deadline(now, 2000u);
+                }
+            }
+            if (!both_kept && pev != 0u && aout_is_bt() && !paused && !eof_reached) {
                 /* link lost / stalled / remote suspend / START failed (design §6.7): pause, rewind to the last
                  * heard frame (the transmit path's snapshot), like a headphone unplug. The speed dial is a lasting
                  * state (not a hold), so it ends here too, at its heard position (a frozen snapshot would also stop
@@ -1489,6 +1597,33 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 m->toast_col = UI_COL_AMBER;
                 toast_until  = player_toast_deadline(now, 2000u);
                 ui_dirty     = 1;
+            }
+        }
+        if (!bt_hp_stream_ready()) {
+            bt_move_block = 0;
+        } else if (aout_bt_missing() && !scrub.speed && !bt_move_block) {
+            /* The headset is there (connected after the fallback started, or back in output Both): the file moves to
+             * it at the heard position, playing or paused as it was. This direction needs no key press (the privacy
+             * rule only forbids headset -> speaker by itself). */
+            if (player_reroute(&winfo, &scrub, paused, eof_reached, player_dac_vol(m, keys_read_hp_detect()),
+                               &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0) {
+                PLAYER_TAKE_ROUTE_VARS();
+                PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
+                if (aout_is_bt()) {
+                    str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
+                                 ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_CONNECTED));
+                    m->toast_col = UI_COL_GREEN;
+                    toast_until  = player_toast_deadline(now, 2000u);
+                }
+                bt_move_block = !aout_is_bt();  /* the output did not take the headset: no retry every pass */
+            } else {
+                PLAYER_TAKE_ROUTE_VARS();       /* no output could start: hold the file (route NONE) */
+                if (!paused && !eof_reached) {
+                    player_drop_resume_key(&act, &keys);
+                    paused      = 1;
+                    prot_paused = 1;
+                }
+                PA_SET(0);
             }
         }
 #endif
@@ -1579,13 +1714,38 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                  /* a jump back from the end plays again */
                  (act == PLAYER_ACT_JUMP_BACK && eof_reached)) &&
                 ((aout_is_bt() && !bt_hp_stream_ready()) || aout_route() == AOUT_ROUTE_NONE)) {
-                /* nothing would drain the ring: stay paused (NONE: the session detached under a headphones-only file,
-                 * STEP10 C15; reopening the file picks a route again) */
-                act = PLAYER_ACT_NONE;
-                str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_NOT_CONNECTED));
-                m->toast_col = UI_COL_AMBER;
-                toast_until  = player_toast_deadline(now, 1500u);
-                ui_dirty     = 1;
+                /* Nothing would drain the ring (the headset link is down, or the session detached under a
+                 * headphones-only file, STEP10 C15). Play pressed with the display on: the user's key starts the
+                 * fallback output at the heard position (wired jack if plugged, else the speaker; Both: the speaker
+                 * side alone), and the file moves back to the headset when it reconnects. Only this key may do it:
+                 * a link lost while playing paused the file and never reaches the speaker by itself. Other keys
+                 * (dial, jumps, a press on the dark display in a pocket) stay refused. */
+                int rerouted = 0;
+                if (act == PLAYER_ACT_PLAY_PAUSE && !blind && aout_get_mode() != AOUT_MODE_SPEAKER) {
+                    aout_set_fallback_ok(1);
+                    if (player_reroute(&winfo, &scrub, 1, eof_reached, player_dac_vol(m, keys_read_hp_detect()),
+                                       &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0) {
+                        rerouted = 1;
+                        bt_move_block = 0;
+                        PLAYER_TAKE_ROUTE_VARS();
+                        if (aout_bt_missing()) {
+                            str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg),
+                                         ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_SPK_ONLY));
+                            m->toast_col = UI_COL_AMBER;
+                            toast_until  = player_toast_deadline(now, 2000u);
+                        }
+                    } else {
+                        PLAYER_TAKE_ROUTE_VARS();
+                        aout_set_fallback_ok(0);
+                    }
+                }
+                if (!rerouted) {
+                    act = PLAYER_ACT_NONE;
+                    str_copy_cap(m->toast_msg, (int)sizeof(m->toast_msg), ui_tr_bt_lang(m->cfg.lang, UI_BT_STR_HP_NOT_CONNECTED));
+                    m->toast_col = UI_COL_AMBER;
+                    toast_until  = player_toast_deadline(now, 1500u);
+                    ui_dirty     = 1;
+                }
             }
         }
 #endif

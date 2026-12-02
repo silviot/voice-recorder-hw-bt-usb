@@ -820,6 +820,8 @@ static void sweep_files(uint8_t lang)
     show(UI_SCR_DELETE, &m, "delete_long");
 }
 
+static void set_toast(ui_model_t *m, const char *msg, const char *tag);
+
 static void sweep_player(uint8_t lang)
 {
     ui_model_t m = fresh(lang);
@@ -885,6 +887,22 @@ static void sweep_player(uint8_t lang)
     show(UI_SCR_PLAYER, &m, "player_trackmode");
     m.play_state = 1;
     show(UI_SCR_PLAYER, &m, "player_trackmode_paused");
+    /* Output follows the headset (BT=1): the fallback a play press started ("No headset: speaker") and the file
+     * moving to the headset when it connects, both over the player */
+    m = fresh(lang);
+    set_toast(&m, ui_tr_bt_lang(lang, UI_BT_STR_HP_SPK_ONLY), "toast_player_spk_only");
+    m.toast_col = UI_COL_AMBER;
+    show(UI_SCR_PLAYER, &m, "toast_player_spk_only");
+    m = fresh(lang);
+    m.play_bt_audio = 1;
+    m.play_bt_vol = 16;
+    set_toast(&m, ui_tr_bt_lang(lang, UI_BT_STR_HP_CONNECTED), "toast_player_hp_back");
+    m.toast_col = UI_COL_GREEN;
+    show(UI_SCR_PLAYER, &m, "toast_player_hp_back");
+    m = fresh(lang);
+    ui_i18n_set_lang(lang);
+    ui_render_screen(UI_SCR_PLAYER, &m);         /* take the toast down */
+    settle();
 
     m = fresh(lang);
     m.play_file = k_chapters[2];
