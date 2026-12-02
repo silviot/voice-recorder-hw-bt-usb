@@ -1104,7 +1104,8 @@ disconnected`, `BT SSP pairing window refused: <reason>` / `closed: <reason>` (r
 health test (until reboot)`, `entropy not credited`, `ROM P-192 key slots not as traced (key not replaced)`, `ROM
 P-192 key not replaced (re-enter BT mode)`, `ROM RNG pool ran dry this session`), `BT XREC PIN unavailable: entropy
 not ready (...)`, `BT entropy mic: skipped (recorder owns the ADC), no credit this session` (defensive only: BT mode
-is never entered while recording), `BT entropy mic: skipped (REC switch on), no credit this session`, `BT entropy
+is never entered while recording), `BT entropy mic: stopped for the REC switch, DRBG seeded` (before 2026-12-02: `skipped (REC
+switch on), no credit this session`, although the DRBG was seeded), `BT entropy
 mic: ... rejected: input at full scale (loud sound / saturation), frame not credited` / `... rejected: no analogue
 noise in a frame, frame not credited` (sanity gate: no credit from that frame on; SSP refused unless an earlier
 session of the boot seeded the DRBG), `BT SSP key spent: an accepted pairing failed; no SSP until the next BT-mode

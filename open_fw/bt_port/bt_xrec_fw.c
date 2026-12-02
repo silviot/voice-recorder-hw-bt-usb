@@ -307,9 +307,12 @@ static void session_entropy_begin(const uint8_t bd_addr[6])
     bt_entropy_mix_uncredited(bd_addr, 6u);
     bt_entropy_mix_uncredited(&t, sizeof(t));
     int st = bt_entropy_mic_collect();
-    if (st == BT_ENT_MIC_BUSY || st == BT_ENT_MIC_ABORTED) {
-        bt_xrec_plat_log(st == BT_ENT_MIC_BUSY ? "BT entropy mic: skipped (recorder owns the ADC), no credit this session"
-                                               : "BT entropy mic: skipped (REC switch on), no credit this session");
+    if (st == BT_ENT_MIC_BUSY) {
+        bt_xrec_plat_log("BT entropy mic: skipped (recorder owns the ADC), no credit this session");
+    } else if (st == BT_ENT_MIC_ABORTED) {
+        /* the REC switch stops a collection only once the DRBG is seeded (bt_entropy_mic.c): XREC CHAL has entropy.
+         * The old text ("skipped ..., no credit this session") read as an unseeded DRBG in a device log. */
+        bt_xrec_plat_log("BT entropy mic: stopped for the REC switch, DRBG seeded");
     }
     if (keys_read_rec_switch()) {
         /* the BT-mode loop leaves for the recorder at its first pass: no key generation in the way */
