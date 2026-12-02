@@ -1165,7 +1165,8 @@ What the image does:
   ENTER on a device opens a 120 s pairing window **for that device only** and connects; Just Works is accepted only
   there (patch 0036 hook, entropy gate, ROM key replaced). Footer/toasts: `Headphones connected`, `Paired`,
   `Pairing failed`, `Pairing refused`, `Connection failed`, `Headphones disconnected`, `Pairing unavailable` (gate).
-- **Settings → Audio output**: `Speaker` (default, as before), `Headphones` (the player plays to the headset only; with
+- **Settings → Audio output**: `Speaker` (default, as before), `Headphones` (the player plays to the headset, and to a
+  plugged wired jack as well since 2026-12-03; with
   no headset connected a file does not start and shows `Headphones not connected`), `Both` (DAC and headset, the DAC
   delayed by the headset latency estimate). Stored in `SD:/bt_hp_cfg.bin` with `bt_vol` and the last headset, not in
   `settings.bin` (design §6.6).
@@ -1179,7 +1180,9 @@ What the image does:
   part to stay in step with the headset (the headset is not interrupted). If the headset drops mid-file the player
   pauses (if headphones mode itself stopped, Play continues on the speaker; after a lost link reopen the file). If the
   PCM ring had to borrow the DAC buffer (no heap), Both plays on the headset only.
-- **Player** with Headphones (Both: speaker side above): speaker amp off, jack plugging ignored, volume = headset
+- **Player** with Headphones (Both: speaker side above; since 2026-12-03 a plugged wired jack plays too, beside the
+  headset or alone when the headset goes, never the speaker: `docs/BT_A2DP_HP_SESSION.md` "The wired jack in output
+  Headphones"; not yet on silicon): speaker amp off, volume = headset
   volume (AVRCP absolute volume when the headset supports it, else PCM gain; a volume change on the headset is
   followed by the device's VOL keys); headset buttons PLAY and PAUSE toggle (one-button headsets guess which one to
   send), STOP pauses, NEXT/PREV skip or seek like the device's arrow taps, VOL+/- step the volume once (`BT hp avrcp

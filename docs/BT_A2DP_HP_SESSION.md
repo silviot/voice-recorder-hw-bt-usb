@@ -15,7 +15,7 @@ work: fold it into the design's live log section** (the design file lives in the
 | Settings file | `bt_xrec_fw.c` (`bt_hp_plat_cfg_*`) | `SD:/bt_hp_cfg.bin` (64 B): output mode, `bt_vol`, last headset address + name. |
 | Bluedroid patches | 0036-0039 (`third_party/bluedroid_patches/README.md`) | 0036 Just Works hook (design patch D); 0037/0038 event/message copy sizes (ASan over-reads found by scenario S); 0039 local AV close on deregister (design patch E). |
 | Transmit path | `hp_tx.c` (`nocp_gap_max_ms`), `hp_tx_bd.c` (`hp_tx_bd_close_acl`) | Stats for the bench; the stall's 0406. |
-| Output / player | `src/audio_out.c`, `src/player.c` | Detach while a file plays drops the headset route; player: PA off and jack edges ignored on the headset route, AVRCP keys past the screen-off gate, headset events pause with the snapshot rewind, `bt_vol` volume (gain unity with absolute volume), toasts. Since 2026-12-02 the output follows the headset (fallback on a play press, move to the headset, Both keeps the speaker): "Output follows the headset" below. |
+| Output / player | `src/audio_out.c`, `src/player.c` | Detach while a file plays drops the headset route; player: PA off on the headset route, AVRCP keys past the screen-off gate, headset events pause with the snapshot rewind, `bt_vol` volume (gain unity with absolute volume), toasts. Since 2026-12-02 the output follows the headset (fallback on a play press, move to the headset, Both keeps the speaker): "Output follows the headset" below. Since 2026-12-03 a wired jack plays beside the headset in output `Headphones`: "The wired jack in output Headphones" below. |
 | UI | `include/openfw_ui.h`, `src/ui/ui_screens.c`, `src/main.c` | `UI_SCR_LIST`: a generic list on the Settings layout. Bluetooth tile → `Phone (sync)` / `Headphones`; headphones screen; Settings row `Audio output` (Speaker/Headphones/Both) before About. English, `/* TODO(i18n) */`. BT=0 image unchanged (FIRM CRC-16 0xC786). |
 | Bench | `bt_port/bt_bench.c/.h`, `bt_bench_fw.c`, `src/main.c` | `mode=hp`: stages scan / connect / tone / player with per-second stats; `hp_tone_hz=0` alternates 440/880 Hz; player stage defaults to the first recording. |
 | Host scenario S | `tests/bt_host/test_headphones.c` (`test_bt_host_hp hps`, in `make test-bt-host`) | Fake headset: L2CAP acceptor, SDP server (A2DP sink, AVRCP CT and TG records), AVDTP acceptor (SBC sink, delay report), media receiver (RTP/SBC checks, vendored SBC decoder, pacing), minimal AVCTP/AVRCP. |
@@ -330,6 +330,37 @@ plays on the fallback, that page moves the file to the headset.
 | Review fixes (same day, each failed before its fix) | `test_player_bt`: a headset PLAY / TOGGLE after a link loss never starts the speaker (base: the speaker started); `Both` pocket OK after a link loss while paused resumes on the speaker at the position (base: refused); `Both` session stop mid-file restarts the speaker at its heard position (base: skipped 8192 frames); the connect attempt's reason replaces `No headset: speaker` for that file only. `test_bt_hp_autoconn` 6c/6c2/6c3: PAIR_AGAIN with fallback stops a session the press started, never one the user started (base: kept). Scenario S7: a headset key queued before the link loss does not reach the player (base: `TOGGLE 1`); S13c: auth OK + A2DP connect refused (the fake headset refuses the AVDTP channel) leaves `Speaker` and nothing remembered (base: `mode 1, saved 1`) |
 | `test-host` UI gallery | `toast_player_spk_only`, `toast_player_hp_back` over the player in 18 languages (0 findings) |
 | e2e T4-08, T4-13 (targeted) | BT background sync and the idle headset release unchanged (stubs gained the new `aout_*` calls) |
+
+## The wired jack in output Headphones (2026-12-03, on `6ed3ee1`)
+
+User request: "when it's playing, even if it's set to BT only, even if BT headphones are connected, as soon as I
+connect a jack it should also play into the jack." Before this change, jack edges were ignored on the headset route
+(R-14), so the jack stayed silent until the next file. Now a plugged jack is an output of its own in output
+`Headphones`. The speaker is never part of it. Output `Speaker` and output `Both` are unchanged. None of it ran on
+silicon yet.
+
+| Case (output `Headphones`) | Behaviour | Code / test |
+|---|---|---|
+| Jack plugged while the headset plays | After the 30 ms debounce the jack plays too, from the frame the headset is about to reach, in step with it (`pump_dac`'s tap delay). The headset stream is not restarted: no START / SUSPEND, no ring flush, no rewind, no pause. Speaker amp off. The app task spends ~50 ms in `audio_dac_start()`; the BTC tick keeps draining the ring meanwhile | `audio_out.c` `aout_jack_follow` (route BT → BOTH in place), `player.c` jack follow; `test_player_bt` "jack plugged mid-play" (one DAC start, 55 ms start cost, 0 starved packets, no flush, jack never ahead of the headset, a 10 ms blip changes nothing), `test_audio_out` `test_jack_inplace` (48 kHz stereo on the 16 KiB ring: no pad PCM, no flush / drop / restart), `test_jack_alignment` (worst 38.9 ms) |
+| Play / resume / next file / reroute with the headset ready and the jack in | Headset + jack from the start (route BOTH) | `aout_start` (`aout_set_jack`); `test_player_bt` "jack in at the start / resume / autoplay next file", `test_audio_out` `test_jack_routes` |
+| Jack pulled while headset + jack play | The jack stops, the headset plays on: no pause, no toast, no flush; the speaker stays off | `aout_jack_follow` (BOTH → BT in place); `test_player_bt` "jack pulled", `test_jack_inplace` |
+| Headset lost (link lost, stall, BT off, fault, low battery) while headset + jack play | The jack goes on alone from the heard position at the level it had, toast `Headset disconnected`; the file moves back to the headset (and the jack) when it reconnects. The headset's own SUSPEND and a failed START pause both outputs, as in output `Both` | `player.c` Both / detach paths with `player_kept_dac_vol`; `aout_start` takes the DAC for the jack alone without a play press (`aout_jack_only`: wired headphones, not the loudspeaker); `test_player_bt` "headset lost" (link lost + back, link lost + pull, session stop + pull) |
+| Then the jack is pulled with no headset | Pause at the heard position (`Headphones out · paused`, as on the DAC route), and the route is dropped: nothing plays until a play press, which follows the existing rules (headset if back, else the speaker on a device key with the display on; refused in the pocket and from headset keys) | `player.c` jack-only check; same test, 2 s without a key: paused, no DAC, speaker amp never on |
+| A file starts with no headset and no play press, jack in (an autoplay next file after the headset was lost) | The jack alone, toast `Headset not connected` | `aout_start`; `test_jack_routes` |
+| Volume | One volume as in output `Both` (`PLAYER_SET_VOL`: the DAC at the player volume, the headset's PCM gain at unity under absolute volume). The jack never joins louder than the stored wired-headphones level: a shared `bt_vol` above `hp_vol` comes down to `hp_vol`, the headset included (shown like a VOL key); below it nothing changes. Why: in output `Both` the DAC takes `bt_vol`, and a headset at 100 % would put wired earphones at level 31 on the plug; `hp_vol` is the level the user last chose for that jack | `player_jack_vol_cap`; `test_player_bt` hp_vol 12 / bt_vol 18 → both at 12 (gain 990); hp_vol 25 / bt_vol 18 with absolute volume → jack 18, headset gain unity |
+| Speaker amp | Never on in output `Headphones` except on the fallback a play press allowed: not for route BOTH, not for the jack alone, not with no route (`aout_spk_ok`, behind every `PA_SET`) | `test_jack_routes`; every `test_player_bt` jack scenario counts zero amp switch-ons |
+
+Output `Both` with a jack: unchanged, pulling it pauses both (`test_player_bt` "Both unchanged"). The `BT=0` image
+is byte-identical to `6ed3ee1` (all changes are in `PLAYER_BT` blocks and `audio_out.c`), so `web_emu/openfw.wasm`
+(a no-BT build) did not change. Memory (BT=1): XIP .text −144 B; .data +16 B (`g_ao` state and three counters);
+.bt_fast +8 B, so RTOS_HEAP_LO 56 600 → 56 592 B (total heap_5 90 120 B, floor 77 824 B); .ram_boot 4 044 / 4 096 B
+and `_ebss_hi` 0x00866E1C unchanged.
+
+Not verified without silicon: that PB11 reads the plug reliably while route BT keeps the DAC idle (the bias is
+kept by `keys_init` and `audio_dac_stop`, but no capture on the headset route exists); that `audio_dac_start()` in
+the middle of an A2DP stream causes no audible glitch on the headset (host model: the BTC consumer keeps pulling
+during a 55 ms start); how the jack and the headset sound together at 44.1 / 48 kHz on the 16 KiB ring, where the
+jack runs early by what exceeds half the ring (the output-Both limit, see the `audio_out.c` header).
 
 ## Not tested / open
 

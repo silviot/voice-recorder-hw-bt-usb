@@ -119,12 +119,36 @@ int      aout_is_bt(void);                                            /* PA, hp-
   (`player.c:992-1002`) only when `aout_is_bt()`. Scrub keeps writing stereo with `ch = 2`; the sink downmixes
   `(L+R)/2` into a mono ring, or the ring is stereo for stereo files. `ch` must equal the ring's channel count or be 2
   (downmix); anything else returns 0 and counts `ch_mismatch` **[H]**.
-- **Speaker and jack routing (rev 3, review R-14).** The player calls `audio_pa_set(!hp_in)` unconditionally at file
-  open and at ten more sites in `openfw_play_file_ui` (`player.c`), switches `volume` between `hp_vol`/`spk_vol` on
-  jack edges, and auto-pauses on unplug. With `aout_is_bt()` every `audio_pa_set` becomes `audio_pa_set(0)` (the
-  class-D amp stays off while streaming), jack edges neither change `volume` nor pause, and `volume` is `bt_vol`
-  (§6.6). The power-off path in `ui_poll_power_button` (`main.c`) calls `audio_dac_stop()` directly for the player
-  screen; under `BT=1` it calls `aout_stop()` and then the session shutdown (§6.7).
+- **Speaker and jack routing (rev 3, review R-14; wired jack in output Headphones since 2026-12-03).** The player
+  calls `audio_pa_set(!hp_in)` unconditionally at file open and at ten more sites in `openfw_play_file_ui`
+  (`player.c`), switches `volume` between `hp_vol`/`spk_vol` on jack edges, and auto-pauses on unplug. Under `BT=1`
+  every site goes through `PA_SET(on)` = `audio_pa_set(on && aout_spk_ok())`: the class-D amp stays off on the
+  headset alone, and in output Headphones it can come on only for the fallback a play press allowed, never for the
+  wired jack's DAC (route BOTH, or the jack alone) and never with no route. Output Both and Speaker keep
+  `route != BT`, as before. `volume` is `bt_vol` on a headset route (§6.6).
+  **Output Headphones and the wired jack** (user request 2026-12-02: "even if it's set to BT only, even if BT
+  headphones are connected, as soon as I connect a jack it should also play into the jack"). PB11 is read on the
+  headset route too (the codec keeps its jack-detect bias while the DAC is idle) and debounced 30 ms as everywhere.
+  A plugged jack is an output of its own: (1) plugged while the headset streams, `aout_jack_follow()` turns route BT
+  into BOTH **in place**: the DAC starts and the ring's tap (§3.3, the second reader output Both uses) opens at the
+  newest ring frame. The headset's reader, its ring frames and the stream state are not touched: no START / SUSPEND,
+  no flush, no rewind, no gap on the headset. `pump_dac` holds the jack back until the headset reaches that frame,
+  so the jack joins in step. The only cost is the ~50 ms of `mdelay` in `audio_dac_start()` on the app task
+  (priority 1). The BTC tick (priority 4) preempts it and keeps draining the 16 KiB ring: 85 ms at 48 kHz stereo,
+  256 ms at 16 kHz stereo, 512 ms at 16 kHz mono. (2) A start, resume, track change or reroute with the headset
+  ready and the jack in starts BOTH directly. (3) Unplug: the tap closes and the DAC stops, in place, back to BT. No
+  pause, no toast. (4) The headset lost under BOTH (link lost, stall, session stop): the jack goes on alone from the
+  heard position. This is the output-Both path; `aout_start()` takes the DAC for the jack alone (`aout_jack_only()`)
+  without a play press, because the jack is not the loudspeaker. The jack keeps its level. A later unplug pauses as
+  on the DAC route and drops the route, so only a play press (the rules of §6.7) brings sound back, and the speaker
+  never plays by itself. The headset's own SUSPEND and a failed START still pause both outputs, as in output Both.
+  (5) Volume: one volume, as in output Both (`PLAYER_SET_VOL`: the DAC at the player volume, the headset's gain at
+  unity under absolute volume). The jack must not join louder than the level stored for wired headphones, so when
+  the shared `bt_vol` is above `hp_vol`, it comes down to `hp_vol`, the headset included, shown like a VOL key.
+  Output Both is unchanged: there the jack is the speaker's alternative, so pulling it still pauses both. The
+  power-off path in `ui_poll_power_button` (`main.c`) calls `audio_dac_stop()` directly for the player screen; under
+  `BT=1` it calls `aout_stop()` (which also stops a jack DAC beside the headset) and then the session shutdown
+  (§6.7).
 
 ### 3.2 A2DP sink semantics (`hp_sink.c` + `hp_tx.c`)
 
@@ -1165,7 +1189,7 @@ Totals: **42 accepted, 5 partly accepted, 5 rejected.**
 | R-12 | `0402` gate fails `bt_ctrl_cmds_init` validation | **Rejected** (already planned) | rev 2 §7 and H2 already add the zero-length layout before gating; the validator detail is now spelled out. |
 | R-13a | Patch numbers 0029-0032 already taken | **Accepted** | README rows 0029-0033, next free 0034. Letters A-E (§5.2). |
 | R-13b | Cancel during the name pass reports STOPPED before `0x07` | **Accepted** | `bta_dm_search_cancel` posts SEARCH_CMPL right after `041A`. `bt_ctrl_rnr_pending()` wait (§6.2), S3. |
-| R-14 | Speaker PA powered during BT playback; jack edges change volume/pause; power-off calls `audio_dac_stop` | **Accepted** | 11 `audio_pa_set` sites in `player.c`; `ui_poll_power_button` in `main.c`. §3.1. |
+| R-14 | Speaker PA powered during BT playback; jack edges change volume/pause; power-off calls `audio_dac_stop` | **Accepted** (jack part revised 2026-12-03) | 11 `audio_pa_set` sites in `player.c`, all through `aout_spk_ok()`; `ui_poll_power_button` in `main.c`. Revised by the user's request: in output Headphones a jack edge no longer is ignored but never pauses either. The jack joins or leaves the headset file in place (route BT ⇄ BOTH, `aout_jack_follow`), and the speaker amp stays off. §3.1. |
 | R-15a | `040F` sent on every connection, not only on role change | **Accepted** | `btm_establish_continue`. §7 row corrected (phone mode already runs with it refused). |
 | R-15b | Headset-initiated link leaves us slave with role switch masked | **Accepted** (as an Exp item) | Not a demonstrated defect; Exp 4g logs it (§6.5). |
 | R-15c | `L2CA_SetFlushTimeout` races BTU and flushes the whole ACL | **Rejected** | The design never calls it; BTA's call is a no-op for timeout 0 when unchanged (§7 `0C28` row) and S5 asserts `0C28` is never sent. |
