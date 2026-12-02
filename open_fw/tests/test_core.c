@@ -7158,6 +7158,25 @@ static void test_bt_phone_review_policy(void)
     assert(openfw_bt_fault_start_allowed(1, 1u, OPENFW_BT_FAULT_HOLDOFF_MS) == 1);   /* a charger boot of days */
     assert(openfw_bt_fault_start_allowed(1, 2u, OPENFW_BT_FAULT_HOLDOFF_MS * 24u) == 0);
     assert(OPENFW_BT_FAULT_HOLDOFF_MS == 3600000u);
+
+    /* The deferred BT reboot after a parked fault: idle (no recording, REC switch off) settled for 5 s without a key,
+     * at most 30 s of idle; the clock restarts whenever idle ends (REC on again within a second: no reboot) */
+    assert(openfw_bt_park_idle_since(0u, 0, 9000u) == 0u);
+    assert(openfw_bt_park_idle_since(0u, 1, 9000u) == 9000u);
+    assert(openfw_bt_park_idle_since(9000u, 1, 9500u) == 9000u);
+    assert(openfw_bt_park_idle_since(9000u, 0, 10000u) == 0u);           /* REC on again / switch left on */
+    assert(openfw_bt_park_idle_since(0u, 1, 0u) == 1u);
+    assert(!openfw_bt_park_reboot_due(0u, 0, 0u, 500000u));                /* not idle */
+    assert(!openfw_bt_park_reboot_due(9000u, 0, 0u, 9001u));               /* milliseconds after REC stopped */
+    assert(!openfw_bt_park_reboot_due(9000u, 0, 0u, 9000u + OPENFW_BT_PARK_SETTLE_MS - 1u));
+    assert(openfw_bt_park_reboot_due(9000u, 0, 0u, 9000u + OPENFW_BT_PARK_SETTLE_MS));
+    assert(!openfw_bt_park_reboot_due(9000u, 1, 13000u, 15000u));          /* a key 2 s ago */
+    assert(openfw_bt_park_reboot_due(9000u, 1, 13000u, 18000u));           /* 5 s after the last key */
+    assert(!openfw_bt_park_reboot_due(9000u, 1, 15001u, 15000u));          /* key stamped after now: fresh */
+    assert(openfw_bt_park_reboot_due(9000u, 1, 38900u, 9000u + OPENFW_BT_PARK_MAX_WAIT_MS));   /* bounded */
+    assert(!openfw_bt_park_reboot_due(0xFFFFF000u, 0, 0u, 0x00000100u));    /* wrap: 4.3 s idle */
+    assert(openfw_bt_park_reboot_due(0xFFFFF000u, 0, 0u, 0x00000400u));     /* wrap: 5.1 s idle */
+    assert(OPENFW_BT_PARK_SETTLE_MS == 5000u && OPENFW_BT_PARK_MAX_WAIT_MS == 30000u);
     printf("  [PASS] phone-sync policies\n");
 }
 

@@ -4697,6 +4697,34 @@ static void bt_bg_handle_timeout(uint32_t now_ms, int rec_active, const char *wh
     }
 }
 
+/* A session parked by a fault during a recording (F8) recovers by a reboot, the deferred hard path that
+ * bt_xrec_poll() takes once the recorder stopped. Nothing else polls a session this loop does not own: without this
+ * the reboot waited until the user opened the Phone screen. It waits for a settled idle recorder with the REC switch
+ * off (openfw_power_policy.h openfw_bt_park_reboot_due: 5 s without a key, at most 30 s), and says why on screen. */
+static uint32_t g_bt_park_idle_ms;
+
+static void bt_park_reboot_poll(uint32_t now_ms, int rec_active)
+{
+    int idle = !rec_active && !recorder_is_active() && !keys_read_rec_switch();
+    g_bt_park_idle_ms = openfw_bt_park_idle_since(g_bt_park_idle_ms, idle, now_ms);
+    uint32_t key_ms  = 0u;
+    int      has_key = keys_last_activity(&key_ms);
+    if (!openfw_bt_park_reboot_due(g_bt_park_idle_ms, has_key, key_ms, now_ms)) {
+        return;
+    }
+    openfw_log_puts("BT parked: recorder idle, restart to recover Bluetooth\n");
+    backlight_wake(now_ms);
+    ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_RESTART), UI_COL_CYAN, now_ms, 3000u);
+    ui_render_screen((ui_screen_id_t)g_ui_screen, &g_ui);
+    cpu1_ui_sync(300u);
+    for (uint32_t i = 0u; i < 15u; i++) {    /* 1.5 s to read it */
+        wdt_feed();
+        mdelay(100u);
+    }
+    wdt_feed();
+    bt_xrec_poll();                          /* bt_xrec_plat_park_poll: fault record 0xB3 + reboot */
+}
+
 static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_block_bt, int *dirty)
 {
     if (g_bt_bg.active && (!g_sd_mounted || !g_sd_card.initialized)) {
@@ -4706,11 +4734,8 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         }
         return;
     }
-    if (!g_bt_bg.active && !rec_active && !bt_xrec_plat_start_allowed()) {
-        /* A fault parked Bluetooth during a recording that has now ended: nothing else polls a session this loop
-         * does not own, and without this poll the deferred recovery (reboot) waited until the user opened the Phone
-         * screen or powered off, with every start refused in between. No-op in a boot that follows a BT fault. */
-        bt_xrec_poll();
+    if (!g_bt_bg.active && bt_xrec_plat_parked()) {
+        bt_park_reboot_poll(now_ms, rec_active);   /* a fault parked Bluetooth during a recording */
     }
     if (usb_busy || bench_block_bt || !g_phone_cfg.auto_sync) {
         g_bt_bg.retry_at_ms = 0u;
@@ -4757,7 +4782,9 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
     int      rec_was_active_bg = !g_fg_rec_active && recorder_is_active();
     uint32_t rec_seq_before_bg = recorder_get_session_seq();
     int      recstop_reloaded  = 0;
-    bt_xrec_poll();
+    if (!bt_xrec_plat_parked()) {
+        bt_xrec_poll();      /* parked: the deferred reboot is bt_park_reboot_poll's, not this poll's */
+    }
     if ((rec_was_active_bg || (!g_fg_rec_active && recorder_get_session_seq() != rec_seq_before_bg)) &&
         !recorder_is_active()) {
         bt_xrec_sync_info_t si_post;
@@ -4821,9 +4848,7 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
         if (!g_fg_rec_active && recorder_is_active()) {
             (void)stop_and_reload_bg_rec(dirty);
         }
-        if (!recorder_is_active()) {
-            bt_xrec_poll(); /* service any parked fault deferred until recorder stopped */
-        }
+        /* a parked fault: its deferred reboot follows from bt_park_reboot_poll once the recorder has settled */
         bt_xrec_get_sync_info(&si);
         if (si.fs_seq != g_bt_bg.seen_fs_seq) {
             g_bt_bg.seen_fs_seq = si.fs_seq;

@@ -60,6 +60,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Power off when idle",
         [UI_BT_STR_TRANSCRIBING]         = "Transcribing…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "In queue: %u",
+        [UI_BT_STR_BT_RESTART]           = "Restarting Bluetooth",
     },
     [UI_LANG_IT] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Associare? %u s",
@@ -115,6 +116,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Si spegne se inattivo",
         [UI_BT_STR_TRANSCRIBING]         = "Trascrizione…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "In coda: %u",
+        [UI_BT_STR_BT_RESTART]           = "Riavvio Bluetooth",
     },
     [UI_LANG_FR] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Associer ? %u s",
@@ -170,6 +172,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "S'éteint si inactif",
         [UI_BT_STR_TRANSCRIBING]         = "Transcription…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "En file : %u",
+        [UI_BT_STR_BT_RESTART]           = "Redémarrage Bluetooth",
     },
     [UI_LANG_ES] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "¿Vincular? %u s",
@@ -225,6 +228,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Se apaga si está inactivo",
         [UI_BT_STR_TRANSCRIBING]         = "Transcribiendo…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "En cola: %u",
+        [UI_BT_STR_BT_RESTART]           = "Reiniciando Bluetooth",
     },
     [UI_LANG_DE] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Koppeln? %u s",
@@ -280,6 +284,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Aus bei Inaktivität",
         [UI_BT_STR_TRANSCRIBING]         = "Transkribiere…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "Wartend: %u",
+        [UI_BT_STR_BT_RESTART]           = "Bluetooth-Neustart",
     },
     [UI_LANG_NL] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Koppelen? %u s",
@@ -335,6 +340,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Uit bij inactiviteit",
         [UI_BT_STR_TRANSCRIBING]         = "Transcriberen…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "Wachtrij: %u",
+        [UI_BT_STR_BT_RESTART]           = "Bluetooth herstart",
     },
     [UI_LANG_DA] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Parre? %u s",
@@ -390,6 +396,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Slukker ved inaktivitet",
         [UI_BT_STR_TRANSCRIBING]         = "Transskriberer…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "I kø: %u",
+        [UI_BT_STR_BT_RESTART]           = "Genstarter Bluetooth",
     },
     [UI_LANG_PL] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Sparować? %u s",
@@ -445,6 +452,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Wyłącza przy bezczynności",
         [UI_BT_STR_TRANSCRIBING]         = "Transkrypcja…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "W kolejce: %u",
+        [UI_BT_STR_BT_RESTART]           = "Restart Bluetooth",
     },
     [UI_LANG_SK] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Spárovať? %u s",
@@ -500,6 +508,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Vypne sa pri nečinnosti",
         [UI_BT_STR_TRANSCRIBING]         = "Prepisujem…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "V rade: %u",
+        [UI_BT_STR_BT_RESTART]           = "Reštart Bluetooth",
     },
     [UI_LANG_SL] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Seznanim? %u s",
@@ -555,6 +564,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Izklop ob nedejavnosti",
         [UI_BT_STR_TRANSCRIBING]         = "Prepisujem…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "V vrsti: %u",
+        [UI_BT_STR_BT_RESTART]           = "Ponovni zagon BT",
     },
     [UI_LANG_SV] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Parkoppla? %u s",
@@ -610,6 +620,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Stängs av vid inaktivitet",
         [UI_BT_STR_TRANSCRIBING]         = "Transkriberar…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "I kö: %u",
+        [UI_BT_STR_BT_RESTART]           = "Startar om Bluetooth",
     },
     [UI_LANG_FI] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Paritetaanko? %u s",
@@ -665,6 +676,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Sammuu käyttämättömänä",
         [UI_BT_STR_TRANSCRIBING]         = "Litteroidaan…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "Jonossa: %u",
+        [UI_BT_STR_BT_RESTART]           = "BT käynnistyy uudelleen",
     },
     [UI_LANG_CS] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Spárovat? %u s",
@@ -720,6 +732,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Vypne se při nečinnosti",
         [UI_BT_STR_TRANSCRIBING]         = "Přepisuji…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "Ve frontě: %u",
+        [UI_BT_STR_BT_RESTART]           = "Restart Bluetooth",
     },
     [UI_LANG_ET] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Sidumine? %u s",
@@ -775,6 +788,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Lülitub jõude olles välja",
         [UI_BT_STR_TRANSCRIBING]         = "Transkribeerin…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "Järjekorras: %u",
+        [UI_BT_STR_BT_RESTART]           = "Bluetoothi taaskäivitus",
     },
     [UI_LANG_HU] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Párosítás? %u s",
@@ -830,6 +844,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Kikapcsol tétlenség esetén",
         [UI_BT_STR_TRANSCRIBING]         = "Átírás…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "Sorban: %u",
+        [UI_BT_STR_BT_RESTART]           = "Bluetooth újraindítás",
     },
     [UI_LANG_BG] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Сдвояване? %u s",
@@ -885,6 +900,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Изключва при бездействие",
         [UI_BT_STR_TRANSCRIBING]         = "Транскрипция…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "На опашка: %u",
+        [UI_BT_STR_BT_RESTART]           = "Рестарт на Bluetooth",
     },
     [UI_LANG_RO] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Asociez? %u s",
@@ -940,6 +956,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Se oprește când e inactiv",
         [UI_BT_STR_TRANSCRIBING]         = "Transcriere…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "În coadă: %u",
+        [UI_BT_STR_BT_RESTART]           = "Repornire Bluetooth",
     },
     [UI_LANG_RU] = {
         [UI_BT_STR_PAIR_Q_FMT]           = "Сопряжение? %u s",
@@ -995,6 +1012,7 @@ static const char *const k_bt_strings[UI_LANG_COUNT][UI_BT_STR_COUNT] = {
         [UI_BT_STR_DESC_AUTO_OFF]        = "Выключение при простое",
         [UI_BT_STR_TRANSCRIBING]         = "Транскрипция…",
         [UI_BT_STR_IN_QUEUE_FMT]         = "В очереди: %u",
+        [UI_BT_STR_BT_RESTART]           = "Перезапуск Bluetooth",
     },
 };
 

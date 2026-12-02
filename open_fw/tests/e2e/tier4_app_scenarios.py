@@ -937,21 +937,23 @@ def t4_21(w: Path) -> Tuple[bool, str]:
 
 
 def t4_22(w: Path) -> Tuple[bool, str]:
-    """A Bluetooth fault parked during a recording is recovered when the recording ends, not at the next power-off."""
+    """A Bluetooth fault parked during a recording is recovered after the recording, not at the next power-off."""
     img = w / "t4_22.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
     # REC 3..9 s on the Home loop; the session faults at 5 s and is parked (silenced, no reboot: the recording first).
     sim = ec.run_fw_sim(
-        img, events=["rec:1@3000", "bt:park:1@5000", "snap:parked@8500", "rec:0@9000"],
-        end_ms=10000, bt=True,
+        img, events=["rec:1@3000", "bt:park:1@5000", "snap:parked@8500", "rec:0@9000", "snap:settle@12000"],
+        end_ms=20000, bt=True,
     )
     snaps = {s["tag"]: s for s in sim["snaps"]}
     hard = sim["bt_hard_paths"]
-    # While the recording runs nothing reboots; the deferred hard path follows the end of the recording (the firmware
-    # reboots there, the run ends; that boot may start Bluetooth: fault record 0xB3, not 0xB1).
+    # While the recording runs nothing reboots. The deferred hard path follows once the recorder has been idle with
+    # the REC switch off for 5 s, after a 1.5 s message (the firmware reboots there, the run ends; that boot may
+    # start Bluetooth: fault record 0xB3, not 0xB1).
     ok = (
-        snaps["parked"]["phone_on"] == 0 and len(hard) == 1 and 9000 <= hard[0] <= 9200 and sim["rebooted"] == 1
+        snaps["parked"]["phone_on"] == 0 and len(hard) == 1 and 15000 <= hard[0] <= 17000 and sim["rebooted"] == 1
+        and snaps["settle"]["t"] == 12000
     )
     return ok, f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} rebooted={sim['rebooted']}"
 
@@ -1060,6 +1062,32 @@ def t4_25(w: Path) -> Tuple[bool, str]:
     )
 
 
+def t4_26(w: Path) -> Tuple[bool, str]:
+    """BT parked during a recording; REC off and on again a second later: the next note is recorded whole."""
+    img = w / "t4_26.img"
+    out = w / "t4_26_out.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    # REC 3..9 s (fault parked at 5 s), REC on again at 10 s for the next note, off at 20 s. Before: the reboot ran on
+    # the first idle poll after 9 s, the REC-on edge at 10 s fell into the reboot, and the boot screen replaced Saved
+    # without a word.
+    sim = ec.run_fw_sim(img, events=["rec:1@3000", "bt:park:1@5000", "rec:0@9000", "rec:1@10000", "rec:0@20000"],
+                        end_ms=40000, out_img=out, bt=True)
+    hard = sim["bt_hard_paths"]
+    first = _read_sd_file(w, out, "/record/REC_0002.wav", "t4_26_a")
+    second = _read_sd_file(w, out, "/record/REC_0003.wav", "t4_26_b")
+    fs_rc, _, _ = ec.fsck_exfat(out)
+    ok = (
+        sim["rebooted"] == 1 and len(hard) == 1 and 26000 <= hard[0] <= 28000
+        and sim["reboot_toast"] == "Restarting Bluetooth"
+        and _wav_intact(first, 5.0, 6.2) and _wav_intact(second, 9.0, 10.2) and fs_rc == 0
+    )
+    return ok, (
+        f"hard={hard} rebooted={sim['rebooted']} toast={sim['reboot_toast']!r} first={len(first)}"
+        f" second={len(second)} fsck={fs_rc}"
+    )
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1068,4 +1096,5 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-13", "Workflow", t4_13),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
+    ("T4-26", "PhoneLink", t4_26),
 ]

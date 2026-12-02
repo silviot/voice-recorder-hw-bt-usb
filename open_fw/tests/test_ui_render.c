@@ -230,7 +230,7 @@ static const struct { ui_bt_str_id_t id; uint8_t kind; } k_bt_kinds[] = {
     { UI_BT_STR_SYNC_DEFER_OFF, BK_TOAST },   { UI_BT_STR_AUTO_SYNC, BK_SETLBL },
     { UI_BT_STR_DESC_AUTO_SYNC, BK_FOOT },    { UI_BT_STR_AUTO_OFF, BK_SETLBL },
     { UI_BT_STR_DESC_AUTO_OFF, BK_FOOT },     { UI_BT_STR_TRANSCRIBING, BK_BTL2 },
-    { UI_BT_STR_IN_QUEUE_FMT, BK_BTL2 },
+    { UI_BT_STR_IN_QUEUE_FMT, BK_BTL2 },      { UI_BT_STR_BT_RESTART, BK_TOAST },
 };
 
 static void check_bt_i18n(void)

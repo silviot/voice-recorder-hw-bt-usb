@@ -68,6 +68,7 @@ typedef enum {
     UI_BT_STR_DESC_AUTO_OFF, /* Settings description of Auto off */
     UI_BT_STR_TRANSCRIBING, /* Home/BT status: phone app is transcribing queued recordings */
     UI_BT_STR_IN_QUEUE_FMT, /* Home/BT detail: "%u" items waiting in sync/transcription queue */
+    UI_BT_STR_BT_RESTART, /* Toast before the reboot that recovers Bluetooth after a fault during a recording */
     UI_BT_STR_COUNT
 } ui_bt_str_id_t;
 

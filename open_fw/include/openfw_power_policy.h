@@ -316,4 +316,42 @@ static inline int openfw_bt_fault_start_allowed(int prev_fault_bt, uint32_t stre
     return (uptime_ms >= OPENFW_BT_FAULT_HOLDOFF_MS) ? 1 : 0;
 }
 
+/* The deferred hard path (reboot) of a Bluetooth session parked by a fault during a recording (main.c bt_bg_poll).
+ * It ran on the first idle poll after REC stopped, milliseconds later: a user who slid REC off and on again to start
+ * the next note lost everything said during the reboot, and the Saved screen gave way to the boot screen. Now it
+ * waits until the recorder has been idle with the REC switch off (idle = no recording open, switch off; the clock
+ * restarts whenever that ends) for OPENFW_BT_PARK_SETTLE_MS without a key edge, and at most
+ * OPENFW_BT_PARK_MAX_WAIT_MS of idle, so keys pressed all the time cannot hold the recovery off. With the REC switch
+ * left on (a low-battery or card-error stop) it does not reboot: the next boot would see the switch on and start a
+ * recording that the low-battery latch, lost with the reboot, had refused. */
+#define OPENFW_BT_PARK_SETTLE_MS   5000u
+#define OPENFW_BT_PARK_MAX_WAIT_MS 30000u
+
+static inline uint32_t openfw_bt_park_idle_since(uint32_t since_ms, int idle, uint32_t now_ms)
+{
+    if (!idle) {
+        return 0u;
+    }
+    return since_ms ? since_ms : (now_ms ? now_ms : 1u);
+}
+
+static inline int openfw_bt_park_reboot_due(uint32_t since_ms, int has_key, uint32_t key_ms, uint32_t now_ms)
+{
+    if (since_ms == 0u) {
+        return 0;
+    }
+    uint32_t idle_ms = now_ms - since_ms;
+    if (idle_ms >= OPENFW_BT_PARK_MAX_WAIT_MS) {
+        return 1;
+    }
+    if (idle_ms < OPENFW_BT_PARK_SETTLE_MS) {
+        return 0;
+    }
+    /* a key edge stamped after now_ms (SysTick) counts as fresh: signed difference */
+    if (has_key && (int32_t)(now_ms - key_ms) < (int32_t)OPENFW_BT_PARK_SETTLE_MS) {
+        return 0;
+    }
+    return 1;
+}
+
 #endif /* OPENFW_POWER_POLICY_H */
