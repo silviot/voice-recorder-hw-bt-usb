@@ -4717,6 +4717,10 @@ static void bt_park_reboot_poll(uint32_t now_ms, int rec_active)
     ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_RESTART), UI_COL_CYAN, now_ms, 3000u);
     ui_render_screen((ui_screen_id_t)g_ui_screen, &g_ui);
     cpu1_ui_sync(300u);
+    /* bt.log before the reboot: the session that explains the fault (its fault and park lines). Safe here: no
+     * recording is open and the switch is off (checked again inside), the parked session writes nothing. */
+    g_btlog_dirty = 1u;
+    bt_log_flush();
     for (uint32_t i = 0u; i < 15u; i++) {    /* 1.5 s to read it */
         wdt_feed();
         mdelay(100u);

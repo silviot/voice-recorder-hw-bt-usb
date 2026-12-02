@@ -942,9 +942,10 @@ def t4_22(w: Path) -> Tuple[bool, str]:
     b = ec.ExfatImageBuilder(img, size_mb=8)
     b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
     # REC 3..9 s on the Home loop; the session faults at 5 s and is parked (silenced, no reboot: the recording first).
+    out = w / "t4_22_out.img"
     sim = ec.run_fw_sim(
         img, events=["rec:1@3000", "bt:park:1@5000", "snap:parked@8500", "rec:0@9000", "snap:settle@12000"],
-        end_ms=20000, bt=True,
+        end_ms=20000, out_img=out, bt=True,
     )
     snaps = {s["tag"]: s for s in sim["snaps"]}
     hard = sim["bt_hard_paths"]
@@ -955,7 +956,18 @@ def t4_22(w: Path) -> Tuple[bool, str]:
         snaps["parked"]["phone_on"] == 0 and len(hard) == 1 and 15000 <= hard[0] <= 17000 and sim["rebooted"] == 1
         and snaps["settle"]["t"] == 12000
     )
-    return ok, f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} rebooted={sim['rebooted']}"
+    # SD:/cassini/bt.log holds the faulted session up to the restart: flushed just before the reboot (the next boot
+    # appends only what came after that)
+    btlog = _read_sd_file(w, out, "/cassini/bt.log", "t4_22_btlog")
+    fs_rc, _, _ = ec.fsck_exfat(out)
+    log_ok = (
+        b"BT parked (fault while recording), reason 9 (sim)" in btlog
+        and b"BT parked: recorder idle, restart to recover Bluetooth" in btlog and fs_rc == 0
+    )
+    return ok and log_ok, (
+        f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} rebooted={sim['rebooted']}"
+        f" btlog={len(btlog)} restart_line={b'restart to recover' in btlog} fsck={fs_rc}"
+    )
 
 
 def t4_23(w: Path) -> Tuple[bool, str]:

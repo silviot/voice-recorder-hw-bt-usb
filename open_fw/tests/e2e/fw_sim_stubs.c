@@ -924,6 +924,7 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 sim_auto_off_preset = (int)(ev->arg <= 3u ? ev->arg : 2u);
             } else if (strcmp(ev->str, "park") == 0) {
                 /* a BT fault while a recording runs: the session is silenced and parked (state DEAD) */
+                openfw_log_puts("BT parked (fault while recording), reason 9 (sim)\n");
                 g_fw_sim.bt_sim_parked = 1u;
                 g_fw_sim.bt_sim_active = 0u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;
