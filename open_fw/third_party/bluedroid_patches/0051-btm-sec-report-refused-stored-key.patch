@@ -1,0 +1,45 @@
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/bta/dm/bta_dm_act.c b/open_fw/third_party/bluedroid/host/bluedroid/bta/dm/bta_dm_act.c
+index 2160f78..5cb9639 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/bta/dm/bta_dm_act.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/bta/dm/bta_dm_act.c
+@@ -3447,6 +3447,14 @@ static UINT8 bta_dm_authentication_complete_cback(BD_ADDR bd_addr, DEV_CLASS dev
+             bta_dm_cb.p_sec_cback(BTA_DM_AUTH_CMPL_EVT, &sec_event);
+         }
+ 
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++        /* open_fw patch 0051: a stored key the peer refused (reported by btm_sec_auth_complete outside a pairing; a
++         * pairing clears BTM_SEC_LINK_KEY_KNOWN first) keeps its record: removing it would drop the key for the rest
++         * of the session, so any device paging with a bonded address could unpair the real one (0042's rule). */
++        if (result == HCI_ERR_AUTH_FAILURE && BTM_SecGetDeviceLinkKeyType(bd_addr) != BTM_LKEY_TYPE_IGNORE) {
++            return BTM_SUCCESS;
++        }
++#endif
+         if (bta_dm_remove_sec_dev_entry(bd_addr)) {
+             return BTM_SEC_DEV_REC_REMOVED;
+         }
+diff --git a/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c b/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c
+index 05f6731..af0e154 100644
+--- a/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c
++++ b/open_fw/third_party/bluedroid/host/bluedroid/stack/btm/btm_sec.c
+@@ -4219,6 +4219,21 @@ void btm_sec_auth_complete (UINT16 handle, UINT8 status)
+             }
+         }
+ 
++#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
++        /* open_fw patch 0051: the peer refused the stored link key (Authentication Failure, e.g. it holds another key
++         * for us after the bond file's SD card was swapped). Upstream reports an authentication result only while a
++         * pairing runs, so this failure reached no one: the application saw a failed connection and paged again, for
++         * ever. Report it; bta_dm keeps the record and its key (0042's rule: a peer that fails an authentication never
++         * unpairs the device whose address it uses). Not a page timeout or an LMP timeout: those are not 0x05. */
++        if (status == HCI_ERR_AUTH_FAILURE && old_state == BTM_PAIR_STATE_IDLE &&
++                (p_dev_rec->sec_flags & BTM_SEC_LINK_KEY_KNOWN) && btm_cb.api.p_auth_complete_callback) {
++            res = (*btm_cb.api.p_auth_complete_callback) (p_dev_rec->bd_addr, p_dev_rec->dev_class,
++                                                          p_dev_rec->sec_bd_name, status);
++            if (res == BTM_SEC_DEV_REC_REMOVED) {
++                return;
++            }
++        }
++#endif
+         btm_sec_dev_rec_cback_event (p_dev_rec, BTM_ERR_PROCESSING, FALSE);
+ 
+         if (btm_cb.pairing_flags & BTM_PAIR_FLAGS_DISC_WHEN_DONE) {

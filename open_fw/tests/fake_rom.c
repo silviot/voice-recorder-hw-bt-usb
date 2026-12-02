@@ -477,7 +477,8 @@ static bool peer_handle(msg_t *m)
         if (fake_peer.has_key && memcmp(fake_peer.key, &p[6], 16u) == 0) {
             peer_auth_done(0u);
         } else if (fake_peer.origin == FAKE_PEER_ORIGIN_HOST) {
-            peer_auth_done(0x06u);                                       /* PIN or Key Missing */
+            /* PIN or Key Missing, or (mismatch_status) Authentication Failure for a key that differs from the peer's */
+            peer_auth_done(fake_peer.has_key && fake_peer.mismatch_status != 0u ? fake_peer.mismatch_status : 0x06u);
         } else {
             fake_peer.auth_fail++;
             peer_link_down(0x05u);                                       /* the phone drops a link that fails auth */

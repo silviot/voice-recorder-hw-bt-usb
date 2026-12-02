@@ -19,6 +19,8 @@
  *   S8  credit stall: the headset stops acknowledging while STARTED -> STALLED event, ACL closed through BTA,
  *       reconnect
  *   S9  headset forgets the key: a reconnect needs pairing, the window is closed -> Just Works refused (0036)
+ *   S9b headset holds another key (SD card swap): Authentication Failure 0x05 on two reconnects -> PAIR_AGAIN, no
+ *       further page (patch 0051 reports the refused stored key)
  *   S10 teardown while STARTED with a frozen headset: < 2 s, no hard path; a second full start/READY/stop works
  *   S11 (STEP10 C3) the Just Works hook reads the RNG latch live (pool ran dry since the last poll: refused);
  *       (A3, patch 0042) a headset bonded with numeric comparison (MITM key) is re-paired by a keyless NoIO peer with its
@@ -1754,6 +1756,54 @@ int bth_headphones_scenario(const char *img_path)
         bth_step_done();
         bth_rom_lock();
         fake_peer_set_key(fake_peer.key);                    /* the headset finds its key again */
+        bth_rom_unlock();
+    }
+
+    /* ---- S9b ---- (review: a headset that holds another key for us, e.g. after the bond file's SD card was swapped)
+     * Our stored key is tried and the headset answers Authentication Failure (0x05). Bluedroid reported no
+     * authentication result outside a pairing, so the "refused twice" rule never counted it: every reconnect and every
+     * play press ended as "Connection failed", for ever (patch 0051). */
+    bth_log("[S9b] headset holds another key: Authentication Failure on two reconnects -> PAIR_AGAIN (heap seq %u)\n",
+            (unsigned)bth_heap_seq());
+    {
+        peer_link_reset();
+        SCHECK(bthx_call_fn(fn_pair_hp, 1u, 2000u) == 0, "S9b: pick the headset again after S9");
+        bth_step("S9b connect", 30000u);
+        SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "S9b: not OPEN (link %u)", UI().link);
+        bth_step_done();
+        uint8_t k_ok[16], k_other[16];
+        peer_link_reset();
+        bth_rom_lock();
+        memcpy(k_ok, fake_peer.key, 16u);
+        for (uint32_t i = 0u; i < 16u; i++) {
+            k_other[i] = (uint8_t)(k_ok[i] ^ 0xA5u);
+        }
+        fake_peer_set_key(k_other);
+        fake_peer.mismatch_status = 0x05u;
+        uint32_t kr0 = fake_peer.host_key_replies, af0 = fake_peer.auth_fail, pr0 = fake_peer.pairings;
+        fake_peer_disconnect(0x13u);
+        bth_rom_unlock();
+        bth_ctrl_kick();
+        SCHECK(WAIT(UI().link == BT_HP_LINK_NONE, 3000), "S9b: link not down");
+        bth_step("S9b refused key", 60000u);
+        bool again = WAIT(UI().msg == BT_HP_MSG_PAIR_AGAIN, 30000);
+        SCHECK(again && !UI().reconnecting && UI().link == BT_HP_LINK_NONE,
+               "S9b: no PAIR_AGAIN after the headset refused the stored key (msg %u reconnecting %u link %u, key "
+               "replies %u -> %u, auth failures %u -> %u)", UI().msg, UI().reconnecting, UI().link, kr0,
+               fake_peer.host_key_replies, af0, fake_peer.auth_fail);
+        SCHECK(fake_peer.host_key_replies >= kr0 + 2u && fake_peer.auth_fail >= af0 + 2u && fake_peer.pairings == pr0,
+               "S9b: want the stored key tried and refused twice, no pairing (key replies %u -> %u, failures %u -> "
+               "%u, pairings %u -> %u)", kr0, fake_peer.host_key_replies, af0, fake_peer.auth_fail, pr0,
+               fake_peer.pairings);
+        uint32_t cr0 = fake_peer.host_creates;
+        (void)WAIT(0, 12000);                                /* past the next back-off steps (10 s) */
+        SCHECK(fake_peer.host_creates == cr0 && !UI().reconnecting && UI().msg == BT_HP_MSG_PAIR_AGAIN,
+               "S9b: paged again after PAIR_AGAIN (creates %u -> %u, reconnecting %u, msg %u)", cr0,
+               fake_peer.host_creates, UI().reconnecting, UI().msg);
+        bth_step_done();
+        bth_rom_lock();
+        fake_peer.mismatch_status = 0u;
+        fake_peer_set_key(k_ok);                             /* the matching card again */
         bth_rom_unlock();
     }
 

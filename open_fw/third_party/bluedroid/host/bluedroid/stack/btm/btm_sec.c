@@ -4219,6 +4219,21 @@ void btm_sec_auth_complete (UINT16 handle, UINT8 status)
             }
         }
 
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+        /* open_fw patch 0051: the peer refused the stored link key (Authentication Failure, e.g. it holds another key
+         * for us after the bond file's SD card was swapped). Upstream reports an authentication result only while a
+         * pairing runs, so this failure reached no one: the application saw a failed connection and paged again, for
+         * ever. Report it; bta_dm keeps the record and its key (0042's rule: a peer that fails an authentication never
+         * unpairs the device whose address it uses). Not a page timeout or an LMP timeout: those are not 0x05. */
+        if (status == HCI_ERR_AUTH_FAILURE && old_state == BTM_PAIR_STATE_IDLE &&
+                (p_dev_rec->sec_flags & BTM_SEC_LINK_KEY_KNOWN) && btm_cb.api.p_auth_complete_callback) {
+            res = (*btm_cb.api.p_auth_complete_callback) (p_dev_rec->bd_addr, p_dev_rec->dev_class,
+                                                          p_dev_rec->sec_bd_name, status);
+            if (res == BTM_SEC_DEV_REC_REMOVED) {
+                return;
+            }
+        }
+#endif
         btm_sec_dev_rec_cback_event (p_dev_rec, BTM_ERR_PROCESSING, FALSE);
 
         if (btm_cb.pairing_flags & BTM_PAIR_FLAGS_DISC_WHEN_DONE) {

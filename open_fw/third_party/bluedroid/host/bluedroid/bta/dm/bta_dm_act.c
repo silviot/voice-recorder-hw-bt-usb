@@ -3447,6 +3447,14 @@ static UINT8 bta_dm_authentication_complete_cback(BD_ADDR bd_addr, DEV_CLASS dev
             bta_dm_cb.p_sec_cback(BTA_DM_AUTH_CMPL_EVT, &sec_event);
         }
 
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+        /* open_fw patch 0051: a stored key the peer refused (reported by btm_sec_auth_complete outside a pairing; a
+         * pairing clears BTM_SEC_LINK_KEY_KNOWN first) keeps its record: removing it would drop the key for the rest
+         * of the session, so any device paging with a bonded address could unpair the real one (0042's rule). */
+        if (result == HCI_ERR_AUTH_FAILURE && BTM_SecGetDeviceLinkKeyType(bd_addr) != BTM_LKEY_TYPE_IGNORE) {
+            return BTM_SUCCESS;
+        }
+#endif
         if (bta_dm_remove_sec_dev_entry(bd_addr)) {
             return BTM_SEC_DEV_REC_REMOVED;
         }

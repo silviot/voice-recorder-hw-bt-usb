@@ -184,6 +184,11 @@ typedef struct {
     /* Runtime knob (set under bth_rom_lock): 0406 gets its CS 0 but the LMP detach never completes (no E458), like a
      * phone that walked out of range or froze (a real controller waits for the supervision timeout, up to 20 s). */
     bool defer_detach;
+    /* Runtime knob (under bth_rom_lock): the peer holds a key (has_key) and the host's Link Key Request Reply for a
+     * host-started authentication carries another one: Authentication Complete with this status (0x05 Authentication
+     * Failure: the SRES does not match, e.g. the host's bond file came from another SD card). 0: 0x06 PIN or Key
+     * Missing, as a peer that lost its key reports. */
+    uint8_t mismatch_status;
     /* Runtime knob (under bth_rom_lock): the next name_fail_n remote name requests fail (E0D3 status 0x22). */
     uint32_t name_fail_n;
     /* Runtime knob (under bth_rom_lock): the next remote name request is accepted (CS 0) but its Remote Name Request
