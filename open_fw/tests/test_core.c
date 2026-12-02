@@ -7058,6 +7058,19 @@ static void test_bt_log_persistence(void)
     printf("  [PASS] Persistent /cassini/bt.log (session append, ring wrap and reset, read error, <=32 KiB cap)\n");
 }
 
+/* Phone-sync review fixes (openfw_power_policy.h) */
+static void test_bt_phone_review_policy(void)
+{
+    printf("Testing phone-sync give-up, fault hold-off and deferred BT reboot policies...\n");
+
+    /* A peer that authenticated and left without +XREC:SYNC (range edge, app killed): the slow retry stays armed
+     * while a recording waits; only when nothing waits is it switched off. */
+    assert(openfw_bt_bg_legacy_idle_slow_off(1u) == 0u);
+    assert(openfw_bt_bg_slow_retry_due(0u, 0, 0, 1u, openfw_bt_bg_legacy_idle_slow_off(1u), 0u) == 1);
+    assert(openfw_bt_bg_legacy_idle_slow_off(0u) == 1u);
+    printf("  [PASS] phone-sync policies\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -7109,6 +7122,7 @@ int main(int argc, char **argv)
     test_m6_phase3_regressions();
     test_crash_log_persistence();
     test_bt_log_persistence();
+    test_bt_phone_review_policy();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

@@ -278,4 +278,13 @@ static inline int openfw_bt_bg_fs_action(uint32_t fs_seq,
     return delete_open ? OPENFW_BT_FS_DEFER : OPENFW_BT_FS_RELOAD;
 }
 
+/* A background session ends because a peer authenticated and then left without +XREC:SYNC ("idle after legacy
+ * sync"). The app sends SYNC only at the end of a pass, so the same picture comes from a phone that walked out of
+ * range or an app the phone killed halfway: that is not a reason to stop retrying. slow_off (no slow retry) only once
+ * no saved recording waits any more (cfg_sync_pending, after the caller re-checked the files). */
+static inline uint8_t openfw_bt_bg_legacy_idle_slow_off(uint8_t cfg_sync_pending)
+{
+    return cfg_sync_pending ? 0u : 1u;
+}
+
 #endif /* OPENFW_POWER_POLICY_H */

@@ -997,6 +997,24 @@ def t4_23(w: Path) -> Tuple[bool, str]:
     )
 
 
+def t4_24(w: Path) -> Tuple[bool, str]:
+    """The phone authenticates and then leaves the range before its +XREC:SYNC: the slow retry still comes."""
+    img = w / "t4_24.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    # On a charger. REC 3..7 s; the app connects and authenticates at 12 s (LS, a GETS: no SYNC yet, it comes at the
+    # end of the pass) and the link drops at 20 s, the phone at the edge of range. 20 s later the session ends
+    # ("idle after legacy sync"); the recording still waits, so one session follows 5 min later.
+    events = ["vbus:2@100", "rec:1@3000", "rec:0@7000", "bt:auth@12000", "bt:drop@20000"]
+    sim = ec.run_fw_sim(img, events=events, end_ms=400000, bt=True)
+    starts, stops = sim["bt_starts"], sim["bt_stops"]
+    ok = (
+        len(stops) >= 1 and 40000 <= stops[0] <= 41000
+        and len(starts) == 2 and 300000 <= starts[1] - stops[0] <= 302000
+    )
+    return ok, f"starts={starts} stops={stops}"
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1004,4 +1022,5 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
     ("T4-13", "Workflow", t4_13),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
+    ("T4-24", "PhoneLink", t4_24),
 ]

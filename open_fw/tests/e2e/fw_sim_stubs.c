@@ -942,6 +942,20 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 g_fw_sim.bt_sim_xfer_active = 0u;
                 g_fw_sim.bt_sim_sync_seen = 0u;
                 g_fw_sim.bt_sim_sync_pending = 0u;
+            } else if (strcmp(ev->str, "auth") == 0) {
+                /* the app connected and authenticated; it sends +XREC:SYNC only at the end of its pass */
+                g_fw_sim.bt_sim_active = 1u;
+                g_fw_sim.bt_sim_stop_countdown = 0u;
+                g_fw_sim.bt_sim_spp_open = 1u;
+                g_fw_sim.bt_sim_xrec_auth = 1u;
+                g_fw_sim.bt_sim_xfer_active = 0u;
+                g_fw_sim.bt_sim_sync_seen = 0u;
+                g_fw_sim.bt_sim_sync_pending = 0u;
+            } else if (strcmp(ev->str, "drop") == 0) {
+                /* the link is lost (range edge, the phone killed the app): the session itself keeps running */
+                g_fw_sim.bt_sim_spp_open = 0u;
+                g_fw_sim.bt_sim_xrec_auth = 0u;
+                g_fw_sim.bt_sim_xfer_active = 0u;
             } else if (strcmp(ev->str, "queue") == 0) {
                 g_fw_sim.bt_sim_active = 1u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;

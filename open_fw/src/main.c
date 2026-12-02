@@ -4995,7 +4995,11 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
                 g_phone_cfg.sync_pending = 0u;
                 g_phone_cfg_dirty        = 1u;
             }
-            g_bt_bg.slow_off = 1u;   /* a peer that authenticated and left without +XREC:SYNC is not out of range */
+            /* A peer that authenticated and left without +XREC:SYNC: a legacy app that is done, or the phone walked
+             * out of range (or the app was killed) before the end of its pass, which is when the app sends SYNC.
+             * While a recording still waits the slow retry stays armed (one 75 s session per 5 / 20 min, so a true
+             * legacy client costs no more than that); slow_off only once nothing waits. */
+            g_bt_bg.slow_off = openfw_bt_bg_legacy_idle_slow_off(g_phone_cfg.sync_pending);
             bt_bg_stop("idle after legacy sync");
             if (dirty) {
                 *dirty = 1;
