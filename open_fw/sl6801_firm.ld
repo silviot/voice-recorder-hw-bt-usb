@@ -92,6 +92,9 @@ SECTIONS
         . = ALIGN(4);
         /* BT=1: Bluedroid/port/libc initialised data goes to .bt_data instead (main SRAM is nearly full) */
         *(EXCLUDE_FILE(*libbluedroid.a:* *libbt_port.a:* *libc.a:* *libclang_rt_min.a:*) .data .data.*)
+        /* BENCH=1 only (empty otherwise): the few initialised bench knobs of libbt_port.a, kept out of .bt_data
+         * (RTOS heap region, see the ratchet below); the zeroed bench statics go to .bt_lo_bss */
+        *(.bench_data .bench_data.*)
         . = ALIGN(4);
         _edata = .;
     } > SRAM AT > XIP
@@ -202,7 +205,10 @@ SECTIONS
     _siui_fast = LOADADDR(.ui_fast);
 
     /* Diagnostic BENCH=1 / HCI_PROBE=1 static buffers (empty in release BT=1 / BT=0): keep .bss and .bss_hi
-     * within their bounds while leaving ~47 KiB in RTOS_HEAP_LO and preserving the >32 KiB RTOS_HEAP floor. */
+     * within their bounds. The bench image runs the BT tests, so it must pass the same heap ratchet and 76 KiB
+     * total as the release image (ASSERTs below): bench-only statics of libbt_port.a go here, never to its default
+     * .bss (.bt_bss), and their sum is bounded by heap_lo (BT=1 BENCH=1 at 4 KiB bt_bench_fw.c capture: 11.4 KiB
+     * here, heap_lo 44816 B, 520 B above the total floor). */
     .bt_lo_bss (NOLOAD) : ALIGN(8) {
         _sbt_lo_bss = .;
         *bench_meas.o(.bss .bss.* COMMON)

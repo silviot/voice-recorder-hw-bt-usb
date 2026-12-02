@@ -113,9 +113,10 @@ controller buffers are used), `rc4` (the ROM holds all ACL credits). The RFCOMM/
 (`bt_xrec_poll`), `gets` (inside it: `xrec_poll`, i.e. SD read + CRC + framing), `xn` (`xrec_poll` calls/s), `rec`
 (`recorder_poll`), `ui` (the 150 ms block), `wait` (`OPENFW_TASK_WAIT`), `loop` (whole iterations).
 
-Log budget: the capture keeps the first 8 KiB (`.bss_hi` has ~0.5 KiB left, it cannot grow). One group is ~700 B,
-the BT vbat/mem/stack lines ~270 B per 30 s, the cpu/tasks/meas block ~650 B about every 150 s. **Use `secs=200
-stat_secs=50`** (four groups) or `secs=240 stat_secs=60`.
+Log budget: the capture keeps the first 4 KiB (8 KiB when the runs below were taken; it cannot grow: the bench image
+must keep the release RTOS heap floors of `sl6801_firm.ld`). One group is ~700 B, the BT vbat/mem/stack lines ~270 B
+per 30 s, the cpu/tasks/meas block ~650 B about every 150 s. **Use `secs=100 stat_secs=50`** (two groups) or
+`secs=120 stat_secs=60`, and check `BENCH LOGCAP lost=0`.
 
 ### New `SD:/BTBENCH.RUN` keys (phone mode; refused with `mode=hp`)
 

@@ -913,11 +913,14 @@ spp= bound= auth= pair= rx= tx= pairs=` every 30 s and at the end · `BENCH exit
 lost=`. Without a request every bench-image boot logs `BENCH OFF trig=absent file=BTBENCH.RUN`. An image without the
 session's overrides logs `BENCH autoconfirm st=unavailable` / `BENCH xrec_pin st=unavailable` (weak no-op defaults).
 `SD:/BTBENCH.LOG` (replaced each run) holds every ring line from `BENCH start` to `BENCH end` (drained from the 4 KiB
-ring on every BT-loop pass into an 8 KiB SRAM_HI buffer), followed by `BENCH LOGCAP bytes= lost= resets=`: `lost` > 0
-means the buffer filled (the file keeps the head, the ring keeps the tail); `resets` counts XREC log resets. A run that
-crashes or takes the BT hard path loses the file (SRAM, zeroed at boot): read the ring and `dev_cycle.py status`.
-RAM: the buffer, writer and state live in `.bss_hi` (8.9 KiB; `.bt_bss` would come out of the RTOS heap): the BT=1
-phone image ends `.bss_hi` 7.4 KiB below the `0x00867000` main-stack limit (`sl6801_firm.ld` ASSERT).
+ring on every BT-loop pass into a 4 KiB buffer, 8 KiB before the RTOS heap ratchet: see RAM below), followed by
+`BENCH LOGCAP bytes= lost= resets=`: `lost` > 0 means the buffer filled (the file keeps the head, the ring keeps the
+tail); `resets` counts XREC log resets. A run that crashes or takes the BT hard path loses the file (SRAM, zeroed at
+boot): read the ring and `dev_cycle.py status`.
+RAM: the buffer, writer and state live in `.bt_lo_bss` (RTOS_HEAP_LO; `.bt_bss` would come out of the high RTOS
+heap). The bench image runs these tests, so it keeps the release heap: `.rtos_heap` >= 33,528 B (the ratchet) and
+heap_lo + `.rtos_heap` >= 76 KiB (`sl6801_firm.ld` ASSERTs). That total is what bounds the capture: at 8 KiB the
+BT=1 BENCH=1 image had 73.7 KiB, at 4 KiB it has 78,344 B (heap_lo 44,816 B, `.bt_lo_bss` 11.4 KiB).
 
 ### Recipe
 
@@ -1190,7 +1193,8 @@ What the image does:
 
 Same one-shot file as phone mode (`SD:/BTBENCH.RUN`, read and deleted at boot; strict parser, `bt_port/bt_bench.h`).
 With `mode=hp` the boot opens the headphones screen and the run drives the session for `secs`, then stops BT and
-writes `SD:/BTBENCH.LOG` (8 KiB head of the log; keep runs short: `secs=60..180`). Stages:
+writes `SD:/BTBENCH.LOG` (4 KiB head of the log since the RTOS heap ratchet; the runs recorded in this file had
+8 KiB, so keep runs shorter than they did: `secs=60..90`). Stages:
 
 | `hp_stage` | Does | Exp |
 |---|---|---|
@@ -1445,7 +1449,7 @@ Where they appear:
   `BENCH meas <rec fields>` and `BENCH meas+ <cpu fields>`. The 1 s CPU window behind `idle_pm` / `idle_min_pm`
   reads only the idle, app and `BTC_TASK` counters (no stack scan, no scheduler suspension); its longest run is
   `take_us` in the cpu fields, so the measurement's own cost is known (it runs only in BT bench runs, never in C0).
-  `SD:/BTBENCH.LOG` keeps only the head of a long run (8 KiB, a few minutes) and ends with `BENCH final gets_tot=..
+  `SD:/BTBENCH.LOG` keeps only the head of a long run (4 KiB, a minute or two) and ends with `BENCH final gets_tot=..
   ... recs=N sd_err_tot=.. sd_mdto_tot=..` and `BENCH final rec i=0|1 <fields>` (the two latest finished
   recordings; a running recording is stopped before the run ends, so there is never a live one). Checks over a
   whole recording use the counters (`BENCH rec`, `+XREC:DBG,REC,0`, this trailer), never grep over the log text.

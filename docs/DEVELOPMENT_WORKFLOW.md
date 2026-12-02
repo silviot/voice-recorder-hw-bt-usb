@@ -41,6 +41,12 @@ Keep hard margins on:
   heap from Bluedroid (and one byte costs 8 B through the `ALIGN(8)` of `.rtos_heap`). Put new port statics in
   `.bss_hi` (`BT_HI_STATIC`, `HP_HI`, or `__attribute__((section(".bss_hi")))` for a byte flag) and keep
   `_ebss_hi <= 0x00867000`. Lower the ratchet only on purpose, and say why in the commit.
+- **Bench images (`BT=1 BENCH=1`, also with `HP_GATES=1`, `PROFILE_REC=1`, `KEYTEST_MISMATCH=1`):** the same ratchet
+  and the 76 KiB total (`heap_lo + .rtos_heap`) apply; they run the unattended BT silicon tests. Bench-only statics in
+  `libbt_port.a` go to `.bt_lo_bss` (`bt_bench_fw.c` puts its whole zeroed `.bss` there with `#pragma clang section`;
+  elsewhere `__attribute__((section(".bt_lo_bss")))` under `OPENFW_BT_BENCH_IMAGE`), initialised ones to
+  `.bench_data` (main `.data`). `.bt_lo_bss` comes out of heap_lo, so the 76 KiB total bounds it (`bt_bench_fw.c`
+  capture: 4 KiB). Build `make -C open_fw BT=1 BENCH=1 <BUILD_DIR>/open_fw.elf` after touching bench code.
 
 ---
 

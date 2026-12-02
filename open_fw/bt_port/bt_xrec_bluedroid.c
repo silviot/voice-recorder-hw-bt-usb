@@ -176,16 +176,28 @@ void bt_xrec_set_ssp_auto_accept(int on)
     s_ssp_auto_accept = on ? 1u : 0u;
 }
 #if BENCH_IMAGE
-static volatile uint8_t s_bench_autoconfirm;   /* BENCH ONLY (bt_xrec_set_bench_autoconfirm); outside s: survives start */
-static char s_bench_pin[8];                     /* BENCH ONLY (bt_xrec_set_bench_xrec_pin): "" = DRBG PIN; app task */
+/* The bench statics stay out of this archive's default .bss / .data (.bt_bss / .bt_data, carved from the RTOS heap:
+ * the bench image must keep the release heap, sl6801_firm.ld ratchet): zeroed ones in .bt_lo_bss (RTOS_HEAP_LO),
+ * initialised ones in .bench_data (main SRAM .data). */
+#if defined(__arm__)
+#define BENCH_LO   __attribute__((section(".bt_lo_bss")))
+#define BENCH_DATA __attribute__((section(".bench_data")))
+#else
+#define BENCH_LO
+#define BENCH_DATA
+#endif
+/* BENCH ONLY (bt_xrec_set_bench_autoconfirm); outside s: survives start */
+static volatile uint8_t s_bench_autoconfirm BENCH_LO;
+static char s_bench_pin[8] BENCH_LO;            /* BENCH ONLY (bt_xrec_set_bench_xrec_pin): "" = DRBG PIN; app task */
 /* BENCH ONLY (bt_xrec_set_bench_tput): TX path knobs of the sync-throughput investigation; defaults = release. */
-static bt_xrec_bench_tput_t s_bench_tput = {
+static bt_xrec_bench_tput_t s_bench_tput BENCH_DATA = {
     BT_XREC_WRITE_MAX, BT_XREC_SPP_TX_BUF, BT_XREC_TX_RING, 1u,
 };
-static volatile uint16_t s_bench_poke_hold = BT_XREC_POKE_HOLD_MS;
-static uint32_t (*volatile s_bench_clock_us)(void);   /* BENCH ONLY: xrec_poll timing */
-static volatile uint8_t s_bench_gets;                 /* xrec_proto has a GETS stream running (app task writes) */
-static uint32_t s_bench_xrec_us, s_bench_xrec_n, s_bench_co_waits, s_bench_co_forced, s_bench_wr_wrap;
+static volatile uint16_t s_bench_poke_hold BENCH_DATA = BT_XREC_POKE_HOLD_MS;
+static uint32_t (*volatile s_bench_clock_us)(void) BENCH_LO;   /* BENCH ONLY: xrec_poll timing */
+static volatile uint8_t s_bench_gets BENCH_LO;        /* xrec_proto has a GETS stream running (app task writes) */
+static uint32_t s_bench_xrec_us BENCH_LO, s_bench_xrec_n BENCH_LO, s_bench_co_waits BENCH_LO,
+    s_bench_co_forced BENCH_LO, s_bench_wr_wrap BENCH_LO;
 #define TXSZ ((uint32_t)s_bench_tput.tx_ring)
 #define TX_WR_MAX ((uint32_t)s_bench_tput.wr_max)
 #define TX_COALESCE (s_bench_tput.coalesce != 0u)

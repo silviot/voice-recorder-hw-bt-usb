@@ -20,13 +20,19 @@
 #include "timers.h"
 #include <string.h>
 
-/* Place bench-only scratch/capture buffers in .bt_lo_bss (RTOS_HEAP_LO) on ARM so .bss / .bss_hi keep headroom. */
+/* Every zero-initialised static of this file (bench-only scratch/capture buffers, flags, counters) goes to .bt_lo_bss
+ * (RTOS_HEAP_LO) on ARM, so .bss / .bss_hi keep headroom: libbt_port.a's default .bss is .bt_bss, carved from the
+ * RTOS heap, where the bench image must not take a byte below the release ratchet in sl6801_firm.ld. This file has
+ * no initialised data (it would land in .bt_data, same region). BENCH_HI word-aligns the buffers. */
 #if defined(__arm__)
-#define BENCH_HI           __attribute__((section(".bt_lo_bss"), aligned(4)))
+#pragma clang section bss=".bt_lo_bss"
+#define BENCH_HI           __attribute__((aligned(4)))
 #else
 #define BENCH_HI
 #endif
-#define BENCH_CAP_BYTES    8192u    /* ~100 lines; beyond that the head is kept here, the tail stays in the ring */
+/* ~50 lines; beyond that the head is kept here, the tail stays in the ring. 4 KiB since the RTOS heap ratchet: at
+ * 8 KiB the bench .bt_lo_bss left heap_lo + heap0 below the 76 KiB floor of sl6801_firm.ld (BT=1 BENCH=1 73.7 KiB). */
+#define BENCH_CAP_BYTES    4096u
 
 static char s_cap_buf[BENCH_CAP_BYTES] BENCH_HI;
 static exfat_writer_t s_writer BENCH_HI;
@@ -40,7 +46,9 @@ static uint8_t s_armed;          /* request taken this boot, run not ended yet *
 static uint8_t s_in;             /* between bt_bench_begin() and bt_bench_end() */
 static uint8_t s_why_time;       /* left BT mode because the time was up */
 static volatile uint8_t s_ac_weak;   /* the weak bt_xrec_set_bench_autoconfirm() below was called */
-static bt_xrec_debug_t s_dbg BENCH_HI;   /* bt_xrec_get_debug() scratch, app task only (off the stack) */
+/* bt_xrec_get_debug() scratch, app task only (off the stack), shared by every reader: each one fills it and is done
+ * with it before it calls the next one (log_status -> log_link -> tp_take). */
+static bt_xrec_debug_t s_dbg BENCH_HI;
 
 /* Recording runs (mode=rec; rec=1 in phone mode): the one recording of the run and the user's settings around it. */
 static bt_bench_rec_t s_rec;
@@ -288,7 +296,7 @@ static void log_tasks(const char *tag, const cpu_take_t *c)
  * no scheduler suspension), and its own duration goes into take_us: the measurement must not be a 1 Hz load that
  * only the BT captures carry. About every 2.5 min (every 5th status group at stat_secs=30) and at the end: "BENCH cpu" +
  * "BENCH tasks" over that window (the full uxTaskGetSystemState) and "BENCH meas" (the recording counters, live):
- * the 8 KiB capture keeps the head of the run, so fewer lines leave room for more of it. Whole-recording checks use
+ * the 4 KiB capture keeps the head of the run, so fewer lines leave room for more of it. Whole-recording checks use
  * the counters (BENCH rec, +XREC:DBG), never the log text. */
 #define BENCH_CPU1_MS     1000u
 static cpu_win_t s_win30 BENCH_HI;
@@ -563,8 +571,7 @@ static void log_rom(void)
  * features: f0 bit0/1 = 3/5-slot, f3 bit1/2 = EDR 2/3 Mb/s) and the RFCOMM frame size. */
 static void log_link(void)
 {
-    static bt_xrec_debug_t dbg BENCH_HI;
-    bt_xrec_get_debug(&dbg);
+    bt_xrec_get_debug(&s_dbg);
     for (uint16_t h = 0x80u; h <= 0x86u; h++) {
         bt_ctrl_link_info_t li;
         if (!bt_ctrl_link_info(h, &li) || !li.up) {
@@ -582,7 +589,7 @@ static void log_link(void)
         lkx("f3", li.rmt_feat3);
         lku("sent", li.acl_sent);
         lku("done", li.acl_completed);
-        lku("mtu", dbg.mtu);
+        lku("mtu", s_dbg.mtu);
         lemit();
     }
     log_rom();
@@ -591,9 +598,8 @@ static void log_link(void)
 /* New window: emit the lines for the one that ends now (unless !emit), then take the baselines. */
 static void tp_take(uint32_t now, int emit)
 {
-    static bt_xrec_debug_t d BENCH_HI;
     static bt_ctrl_stats_t c BENCH_HI;
-    bt_xrec_get_debug(&d);
+    bt_xrec_get_debug(&s_dbg);
     bt_ctrl_get_stats(&c);
     bt_xrec_bench_tput_snap_t x;
     bt_xrec_bench_tput_snap(&x);
@@ -603,7 +609,7 @@ static void tp_take(uint32_t now, int emit)
     bt_ctrl_tput_max_reset();
     if (emit && s_tp_prev.ms != 0u) {
         uint32_t ms = now - s_tp_prev.ms;
-        uint32_t wr = d.tx_writes - s_tp_prev.tx_writes, wb = d.tx_bytes - s_tp_prev.tx_bytes;
+        uint32_t wr = s_dbg.tx_writes - s_tp_prev.tx_writes, wb = s_dbg.tx_bytes - s_tp_prev.tx_bytes;
         uint32_t acl = c.acl_to_rom - s_tp_prev.acl, ab = c.acl_tx_bytes - s_tp_prev.acl_bytes;
         uint32_t ln = c.nocp_lat_n - s_tp_prev.lat_n, lsum = c.nocp_lat_sum_us - s_tp_prev.lat_sum;
         lbegin("tp");
@@ -611,11 +617,11 @@ static void tp_take(uint32_t now, int emit)
         lku("Bps", per_s(wb, ms));
         lku("wr", wr);
         lku("wB", wr ? wb / wr : 0u);
-        lku("wev", d.write_evts - s_tp_prev.write_evts);
-        lku("cong", d.cong_evts - s_tp_prev.cong_evts);
-        lku("nomem", d.tx_nomem - s_tp_prev.tx_nomem);
-        lku("busy", d.tx_busy - s_tp_prev.tx_busy);
-        lku("rx", d.rx_frames - s_tp_prev.rx_frames);
+        lku("wev", s_dbg.write_evts - s_tp_prev.write_evts);
+        lku("cong", s_dbg.cong_evts - s_tp_prev.cong_evts);
+        lku("nomem", s_dbg.tx_nomem - s_tp_prev.tx_nomem);
+        lku("busy", s_dbg.tx_busy - s_tp_prev.tx_busy);
+        lku("rx", s_dbg.rx_frames - s_tp_prev.rx_frames);
         lku("acl", acl);
         lku("aB", acl ? ab / acl : 0u);
         lku("nocp", c.nocp_from_rom - s_tp_prev.nocp);
@@ -656,13 +662,13 @@ static void tp_take(uint32_t now, int emit)
         lemit();
     }
     s_tp_prev.ms = now != 0u ? now : 1u;
-    s_tp_prev.tx_writes = d.tx_writes;
-    s_tp_prev.tx_bytes = d.tx_bytes;
-    s_tp_prev.write_evts = d.write_evts;
-    s_tp_prev.cong_evts = d.cong_evts;
-    s_tp_prev.tx_nomem = d.tx_nomem;
-    s_tp_prev.tx_busy = d.tx_busy;
-    s_tp_prev.rx_frames = d.rx_frames;
+    s_tp_prev.tx_writes = s_dbg.tx_writes;
+    s_tp_prev.tx_bytes = s_dbg.tx_bytes;
+    s_tp_prev.write_evts = s_dbg.write_evts;
+    s_tp_prev.cong_evts = s_dbg.cong_evts;
+    s_tp_prev.tx_nomem = s_dbg.tx_nomem;
+    s_tp_prev.tx_busy = s_dbg.tx_busy;
+    s_tp_prev.rx_frames = s_dbg.rx_frames;
     s_tp_prev.acl = c.acl_to_rom;
     s_tp_prev.acl_bytes = c.acl_tx_bytes;
     s_tp_prev.nocp = c.nocp_from_rom;

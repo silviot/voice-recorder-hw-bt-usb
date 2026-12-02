@@ -127,7 +127,13 @@ static void hook_2904_00(void *cs, uint8_t link_id)
 }
 
 #if defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+/* Bench only, in .bench_data (main SRAM .data): this archive's default .data is .bt_data, carved from the RTOS heap
+ * (the bench image keeps the release heap, sl6801_firm.ld ratchet). */
+#if defined(__arm__)
+static volatile uint8_t s_lc24_en __attribute__((section(".bench_data"))) = 1u;
+#else
 static volatile uint8_t s_lc24_en = 1u;
+#endif
 
 void bt_rom_bringup_set_lc24(int en)
 {

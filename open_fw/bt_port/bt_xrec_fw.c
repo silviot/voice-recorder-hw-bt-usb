@@ -163,8 +163,14 @@ uint32_t bt_xrec_plat_irq_count(void) { return s_irq_cache; }
 /* "BT ROM links lc=.. ld=.. rep=..", two hex digits per link 0..6 (bt_rom_real_links): tells a link the ROM still
  * holds (lc 5 / ld 1) from one it dropped without telling the host (rep 0). Always at a fault; in the bench image
  * also when an LC or LD state byte changed (not rep: its meaning is only inferred, and a busy field would log on
- * every poll). The release image does not log on change: the byte meanings come from static analysis only. */
+ * every poll). The release image does not log on change: the byte meanings come from static analysis only. Only the
+ * bench image reads s_links_last (the release build drops it), so it lives in the bench .bt_lo_bss, not in .bt_bss
+ * (RTOS heap, sl6801_firm.ld ratchet). */
+#if defined(__arm__) && defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
+static uint8_t s_links_last[3u * BT_ROM_REAL_LINKS] __attribute__((section(".bt_lo_bss")));
+#else
 static uint8_t s_links_last[3u * BT_ROM_REAL_LINKS];
+#endif
 static void rom_links_log(int force)
 {
     uint8_t v[3u * BT_ROM_REAL_LINKS];

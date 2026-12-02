@@ -161,7 +161,9 @@ static struct {
     uint32_t dlv_fails;
     uint8_t dlv_faulted, dlv_busy, fault_raised;
     uint8_t scratch[BT_CTRL_EVT_MAX_H4];
+#if !(defined(BT_CTRL_HCI_TRACE) && BT_CTRL_HCI_TRACE)
     bt_ctrl_note_t notes[BT_CTRL_NOTES];     /* link notes: bt_ctrl context adds, any task pops (both under enter()) */
+#endif
     uint32_t note_head, note_n;
     uint8_t peer_name_ok, peer_bda[6];       /* newest successful remote name (under enter(), bt_ctrl_peer_name) */
     char peer_name[BT_CTRL_PEER_NAME_MAX];
@@ -189,6 +191,21 @@ static struct {
     uint8_t inq_active;                      /* 0401 CS 0 seen, no Inquiry Complete / 0402 CC since */
     uint32_t inq_results;                    /* inquiry result events of the running inquiry */
 } lv BT_CTRL_HI;
+
+#if defined(BT_CTRL_HCI_TRACE) && BT_CTRL_HCI_TRACE
+/* HP_GATES=1 bench images: the 64-deep trace ring is kept out of `g`. In `g` (.bt_bss, carved from the RTOS heap) its
+ * 48 extra notes would cost 288 B of heap_5 below the release ratchet in sl6801_firm.ld; .bt_lo_bss (RTOS_HEAP_LO,
+ * zeroed at boot) holds the bench-only buffers. Entries are read only below note_n, so bt_ctrl_init() resetting
+ * note_head / note_n with `g` is enough. */
+#if defined(__arm__)
+static bt_ctrl_note_t s_notes[BT_CTRL_NOTES] __attribute__((section(".bt_lo_bss"), aligned(4)));
+#else
+static bt_ctrl_note_t s_notes[BT_CTRL_NOTES];
+#endif
+#define NOTES s_notes
+#else
+#define NOTES g.notes
+#endif
 
 /* ------------------------------------------------------------------------------------------------------------- */
 /* helpers                                                                                                        */
@@ -425,7 +442,7 @@ static void note_add(uint8_t kind, uint16_t handle, uint8_t status, uint8_t reas
 {
     g.p.enter();
     if (g.note_n < BT_CTRL_NOTES) {
-        bt_ctrl_note_t *n = &g.notes[(g.note_head + g.note_n) % BT_CTRL_NOTES];
+        bt_ctrl_note_t *n = &NOTES[(g.note_head + g.note_n) % BT_CTRL_NOTES];
         n->kind = kind;
         n->handle = handle;
         n->status = status;
@@ -2355,7 +2372,7 @@ int bt_ctrl_note_pop(bt_ctrl_note_t *out)
     int got = 0;
     g.p.enter();
     if (g.note_n != 0u) {
-        *out = g.notes[g.note_head];
+        *out = NOTES[g.note_head];
         g.note_head = (g.note_head + 1u) % BT_CTRL_NOTES;
         g.note_n--;
         got = 1;

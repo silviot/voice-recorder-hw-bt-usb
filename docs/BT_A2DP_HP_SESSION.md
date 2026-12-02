@@ -79,7 +79,7 @@ leave 1 block / 32 B (btc's resident profile queue, allocated once), bound 1 blo
     AVCTP's link block) of the dead link kept their fixed_queues (16 heap blocks, ~1.7 KB on the host) until reboot;
     `AVDT_Deregister()` / `AVCT_Deregister()` now free them.
 14. **Bench:** the tone goes through `aout` (Audio output forced to Headphones for the run), -9.5 dBFS; stats every
-    second for 15 s, then every 15 s (the 8 KiB log capture); the player stage plays one file once.
+    second for 15 s, then every 15 s (the 4 KiB log capture); the player stage plays one file once.
 
 ## Review fixes (second review round)
 
