@@ -80,6 +80,8 @@ static int parse_event(const char *spec)
         ev->type = SIM_EV_HP; ev->arg = (uint32_t)atoi(arg);
     } else if (strcmp(cmd, "vbus") == 0) {
         ev->type = SIM_EV_VBUS; ev->arg = (uint32_t)atoi(arg);
+    } else if (strcmp(cmd, "pwr") == 0 && strcmp(arg, "long") == 0) {
+        ev->type = SIM_EV_PWR_LONG;      /* power key held: the firmware powers off 400 ms later */
     } else if (strcmp(cmd, "rec") == 0) {
         ev->type = SIM_EV_REC; ev->arg = (uint32_t)atoi(arg);
     } else if (strcmp(cmd, "sd") == 0) {
@@ -275,7 +277,9 @@ int main(int argc, char **argv)
     print_ms_list("bt_stops", g_fw_sim.bt_sim_stop_ms, g_fw_sim.bt_sim_stops);
     print_ms_list("bt_hard_paths", g_fw_sim.bt_sim_hard_path_ms, g_fw_sim.bt_sim_hard_paths);
     print_ms_list("bt_pokes", g_fw_sim.bt_sim_poke_ms, g_fw_sim.bt_sim_pokes);
-    printf(",\"powered_off\":%d", (g_fw_sim.elapsed_ms < g_fw_sim.end_ms) ? 1 : 0);
+    printf(",\"powered_off\":%d", (g_fw_sim.elapsed_ms < g_fw_sim.end_ms && !g_fw_sim.rebooted) ? 1 : 0);
+    printf(",\"rebooted\":%d,\"reboot_toast\":", g_fw_sim.rebooted ? 1 : 0);
+    print_json_str(g_fw_sim.reboot_toast);
     printf(",\"marks\":[");
     for (int i = 0; i < g_fw_sim.num_read_marks; i++) {
         if (i > 0) putchar(',');

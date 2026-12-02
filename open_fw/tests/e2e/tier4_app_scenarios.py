@@ -943,18 +943,17 @@ def t4_22(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
     # REC 3..9 s on the Home loop; the session faults at 5 s and is parked (silenced, no reboot: the recording first).
     sim = ec.run_fw_sim(
-        img, events=["rec:1@3000", "bt:park:1@5000", "snap:parked@8500", "rec:0@9000", "snap:after@9800"],
+        img, events=["rec:1@3000", "bt:park:1@5000", "snap:parked@8500", "rec:0@9000"],
         end_ms=10000, bt=True,
     )
     snaps = {s["tag"]: s for s in sim["snaps"]}
     hard = sim["bt_hard_paths"]
-    # While the recording runs nothing reboots; the deferred hard path follows the end of the recording at once
-    # (the firmware reboots there, and that boot may start Bluetooth: fault record 0xB3, not 0xB1).
+    # While the recording runs nothing reboots; the deferred hard path follows the end of the recording (the firmware
+    # reboots there, the run ends; that boot may start Bluetooth: fault record 0xB3, not 0xB1).
     ok = (
-        snaps["parked"]["phone_on"] == 0 and len(hard) == 1 and 9000 <= hard[0] <= 9200
-        and snaps["after"]["phone_on"] == 1
+        snaps["parked"]["phone_on"] == 0 and len(hard) == 1 and 9000 <= hard[0] <= 9200 and sim["rebooted"] == 1
     )
-    return ok, f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} after_on={snaps['after']['phone_on']}"
+    return ok, f"hard_paths={hard} parked_on={snaps['parked']['phone_on']} rebooted={sim['rebooted']}"
 
 
 def t4_23(w: Path) -> Tuple[bool, str]:
@@ -1015,6 +1014,52 @@ def t4_24(w: Path) -> Tuple[bool, str]:
     return ok, f"starts={starts} stops={stops}"
 
 
+def _read_sd_file(w: Path, img: Path, sd_path: str, tag: str) -> bytes:
+    out = w / f"{tag}.bin"
+    rr = ec.run_json_cmd([str(ec.PROBES.get_exfat_probe()), "read", str(img), sd_path, str(out)], check=False)
+    return out.read_bytes() if rr.get("rc") == 0 and out.exists() else b""
+
+
+def _wav_intact(raw: bytes, min_sec: float, max_sec: float) -> bool:
+    """A finalised PCM WAV: RIFF and data sizes match the file, and the length fits the recording."""
+    if len(raw) <= 44 or raw[0:4] != b"RIFF" or raw[8:12] != b"WAVE" or raw[36:40] != b"data":
+        return False
+    riff, = struct.unpack_from("<I", raw, 4)
+    ch, rate = struct.unpack_from("<HI", raw, 22)
+    data, = struct.unpack_from("<I", raw, 40)
+    secs = data / float(rate * ch * 2) if rate and ch else 0.0
+    return riff == len(raw) - 8 and data == len(raw) - 44 and min_sec <= secs <= max_sec
+
+
+def t4_25(w: Path) -> Tuple[bool, str]:
+    """Power-off while Bluetooth is parked (a fault during the recording): it powers off, with every save done."""
+    img = w / "t4_25.img"
+    out = w / "t4_25_out.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(1.0))
+    # REC 3 s on; the session faults at 5 s and is parked; the power key is held at 8 s, the recording still running.
+    # Before: bt_shutdown() took the deferred hard path (a reboot) in the middle of the power-off, before the state
+    # save and exfat_sync(): the recorder restarted instead of turning off.
+    sim = ec.run_fw_sim(img, events=["rec:1@3000", "bt:park:1@5000", "pwr:long@8000"], end_ms=12000,
+                        out_img=out, bt=True)
+    wav = _read_sd_file(w, out, "/record/REC_0002.wav", "t4_25_wav")
+    loc = _read_sd_file(w, out, "/cassini/last_loc.bin", "t4_25_loc")
+    ofl2 = ec.parse_ofl2(loc) if len(loc) == 720 else {}
+    rec_lib = ofl2.get("libs", [{}])[0] if ofl2 else {}
+    fs_rc, _, _ = ec.fsck_exfat(out)
+    ok = (
+        sim["powered_off"] == 1 and sim["rebooted"] == 0 and sim["bt_hard_paths"] == []
+        and 8000 <= sim["elapsed_ms"] <= 9500
+        and _wav_intact(wav, 4.0, 5.6)
+        and ofl2.get("crc_ok") is True and rec_lib.get("filename") == "REC_0002.wav"   # the state save ran
+        and fs_rc == 0
+    )
+    return ok, (
+        f"powered_off={sim['powered_off']} rebooted={sim['rebooted']} hard={sim['bt_hard_paths']}"
+        f" t={sim['elapsed_ms']} wav={len(wav)} loc={rec_lib} fsck={fs_rc}"
+    )
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1022,5 +1067,5 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
     ("T4-13", "Workflow", t4_13),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
-    ("T4-24", "PhoneLink", t4_24),
+    ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
 ]

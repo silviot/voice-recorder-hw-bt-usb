@@ -796,6 +796,7 @@ static void dispatch_events_at(uint32_t elapsed_ms)
         case SIM_EV_HP:  fw_sim_set_hp(ev->arg); break;
         case SIM_EV_VBUS: fw_sim_set_vbus(ev->arg); break;
         case SIM_EV_REC: fw_sim_set_rec(ev->arg); break;
+        case SIM_EV_PWR_LONG: g_soc.pmu_regs[0x31u] |= 0x60u; break;   /* PMU on/off key: press + long press */
         case SIM_EV_SD_PRESENT: g_fw_sim.sd_present = (int)ev->arg; break;
         case SIM_EV_SWAP_IMG: {
             FILE *fp = fopen(ev->str, "rb");
@@ -1618,6 +1619,17 @@ static void bt_sim_note(uint32_t *list, uint32_t *n)
     if (*n < SIM_BT_LOG_MAX) list[*n] = g_fw_sim.elapsed_ms;
     (*n)++;
 }
+
+/* bt_xrec_plat_park_poll() on target: fault record 0xB3 + system_reboot(). The boot ends here (the card image is
+ * written out as it is, like a reset would leave it); the toast the user saw last is kept for the test. */
+static void bt_sim_park_hard_path(void)
+{
+    g_fw_sim.bt_sim_parked = 0u;
+    bt_sim_note(g_fw_sim.bt_sim_hard_path_ms, &g_fw_sim.bt_sim_hard_paths);
+    g_fw_sim.rebooted = 1u;
+    snprintf(g_fw_sim.reboot_toast, sizeof(g_fw_sim.reboot_toast), "%s", g_fw_sim.last_model.toast_msg);
+    longjmp(g_fw_sim.exit_jmp, 1);
+}
 int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
 {
     if (sim_hp_active || g_fw_sim.bt_sim_parked) return -1;
@@ -1630,11 +1642,10 @@ int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
 void bt_xrec_poll(void)
 {
     /* Parked (a fault while recording, bt:park): the first poll after the recording ends takes the deferred hard
-     * path. The firmware reboots there (bt_xrec_plat_park_poll); the simulator counts it and lifts the park. */
+     * path. The firmware reboots there (bt_xrec_plat_park_poll), and so does the simulator: the run ends. */
     if (g_fw_sim.bt_sim_parked) {
         if (!recorder_is_active()) {
-            g_fw_sim.bt_sim_parked = 0u;
-            bt_sim_note(g_fw_sim.bt_sim_hard_path_ms, &g_fw_sim.bt_sim_hard_paths);
+            bt_sim_park_hard_path();
         }
         return;
     }
@@ -1648,6 +1659,14 @@ void bt_xrec_poll(void)
 }
 void bt_xrec_stop(void)
 {
+    /* bt_xrec_stop() is bt_shutdown() on target: a parked session (state DEAD) runs the deferred hard path once the
+     * recorder stopped (bt_xrec_bluedroid.c) */
+    if (g_fw_sim.bt_sim_parked) {
+        if (!recorder_is_active()) {
+            bt_sim_park_hard_path();
+        }
+        return;
+    }
     s_bt_sim_vol = NULL;
     if (g_fw_sim.bt_sim_active) bt_sim_note(g_fw_sim.bt_sim_stop_ms, &g_fw_sim.bt_sim_stops);
     g_fw_sim.bt_sim_active = 0u;
@@ -1716,6 +1735,7 @@ uint32_t bt_xrec_ui_sig(void) { return g_fw_sim.bt_sim_cwx_seq + (uint32_t)g_fw_
 int  bt_xrec_ssp_answer(int accept) { (void)accept; return -1; }
 void bt_xrec_set_ssp_auto_accept(int on) { (void)on; }
 int  bt_xrec_plat_start_allowed(void) { return g_fw_sim.bt_sim_parked ? 0 : 1; }
+int  bt_xrec_plat_parked(void) { return g_fw_sim.bt_sim_parked ? 1 : 0; }
 int  bt_xrec_plat_entropy_ready(void) { return 1; }
 int  bt_shutdown(void) { bt_xrec_stop(); return bt_hp_stop(); }
 

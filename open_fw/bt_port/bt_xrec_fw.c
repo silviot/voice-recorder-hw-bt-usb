@@ -1179,6 +1179,8 @@ void bt_xrec_plat_hard_path(uint32_t reason)
 
 int bt_xrec_plat_rec_active(void) { return recorder_is_active(); }
 
+int bt_xrec_plat_parked(void) { return s_park_reason != 0u; }
+
 void bt_xrec_plat_park(uint32_t reason)
 {
     if (reason == 0u) {

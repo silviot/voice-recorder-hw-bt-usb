@@ -345,6 +345,23 @@ static void bt_bg_poll(uint32_t now_ms, int rec_active, int usb_busy, int bench_
 static void copy_cstr(char *dst, int cap, const char *src);
 static void append_str(char *dst, int *pos, int max, const char *src);
 
+#if OPENFW_BT_HP
+/* bt_shutdown() for an exit that must not reboot (power-off, USB disk mode, update mode). A parked session (a fault
+ * during a recording, F8) takes its deferred hard path, a reboot, in bt_shutdown() once the recorder stopped, and that
+ * skipped the rest of the exit: the state save, the auto-resume commit and exfat_sync() at power-off, which then
+ * turned into a restart. Parked, RW-BT is already silenced (hard stop, IRQ 26 masked) and the BT tasks are blocked:
+ * nothing to tear down. After a power cycle the pending recovery is moot; in USB disk mode it waits for the main
+ * loop (bt_bg_poll). */
+static void bt_shutdown_for_exit(void)
+{
+    if (bt_xrec_plat_parked()) {
+        openfw_log_puts("BT parked: shutdown skipped, no deferred reboot on this exit\n");
+        return;
+    }
+    (void)bt_shutdown();
+}
+#endif
+
 static void perform_clean_poweroff(ui_screen_id_t screen)
 {
     int      was_active_po = recorder_is_active();
@@ -362,7 +379,7 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
     if (screen == UI_SCR_PLAYER) {
         aout_stop();                        /* the headset route too (design §3.1 R-14) */
     }
-    (void)bt_shutdown();                    /* phone or headphones mode, whichever runs (design §6.7) */
+    bt_shutdown_for_exit();                 /* phone or headphones mode, whichever runs (design §6.7) */
     bt_log_flush();
 #endif
 
@@ -370,7 +387,11 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
         usb_msc_stop();
 #if OPENFW_BT_PHONE
     } else if (screen == UI_SCR_BT) {
-        bt_xrec_stop();
+#if OPENFW_BT_HP
+        bt_shutdown_for_exit();             /* bt_xrec_stop() is bt_shutdown() */
+#else
+        bt_xrec_stop();                     /* web emulator */
+#endif
 #endif
     } else if (screen == UI_SCR_PLAYER) {
         audio_dac_stop();
@@ -2621,7 +2642,7 @@ static int run_usb_msc_mode(int auto_mode)
     g_ui.bt_bg_syncing = 0u;
     g_ui.bt_bg_state   = UI_BT_BG_OFF;
     g_ui.bt_sync_pending = 0u;
-    (void)bt_shutdown();      /* headphones/phone mode must not flush bonds while the host owns the card (§6.7) */
+    bt_shutdown_for_exit();   /* headphones/phone mode must not flush bonds while the host owns the card (§6.7) */
     bt_log_flush();           /* before the host owns the card: the sessions of this boot are in SD:/cassini/bt.log */
 #endif
     sweep_stale_xrec_temps();
@@ -8382,7 +8403,7 @@ int openfw_main(void)
                         } else if ((int32_t)(t - enter_press_ms) >= 600) {
                             (void)recorder_stop();
 #if OPENFW_BT_HP
-                            (void)bt_shutdown();    /* headphones mode may run in the background (STEP10 A7) */
+                            bt_shutdown_for_exit(); /* headphones mode may run in the background (STEP10 A7) */
 #endif
                             save_persisted_state();
                             (void)sd_flush(&g_sd_card);

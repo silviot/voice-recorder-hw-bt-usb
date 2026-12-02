@@ -39,6 +39,7 @@ typedef enum {
     SIM_EV_MSC_READ_WAV,
     SIM_EV_MSC_WRITE_WAV,
     SIM_EV_BT_STATE,
+    SIM_EV_PWR_LONG,
 } sim_ev_type_t;
 
 typedef struct {
@@ -205,6 +206,9 @@ typedef struct {
     uint32_t  bt_sim_start_ms[SIM_BT_LOG_MAX];
     uint32_t  bt_sim_stop_ms[SIM_BT_LOG_MAX];
     uint32_t  bt_sim_hard_path_ms[SIM_BT_LOG_MAX];
+    /* The deferred hard path reboots the firmware: the run ends there (rebooted = 1), with the toast on screen. */
+    uint8_t   rebooted;
+    char      reboot_toast[40];
 } fw_sim_t;
 
 extern fw_sim_t g_fw_sim;
