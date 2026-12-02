@@ -402,6 +402,13 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_exfat.img
 	$(BUILD_DIR)/test_core --exfat-img $(BUILD_DIR)/test_exfat.img
 	/usr/sbin/fsck.exfat -n $(BUILD_DIR)/test_exfat.img
+	@# VolumeDirty (the boot sector flag a computer reports as "Volume was not properly unmounted") on its own fresh
+	@# image: clear after a clean session and before USB MSC, set during a recording and after a power cut
+	@# (<image>.cut), kept when it was found at mount or a metadata change failed (<image>.fault)
+	dd if=/dev/zero of=$(BUILD_DIR)/test_exfat_dirty.img bs=512 count=4096 status=none
+	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_exfat_dirty.img
+	$(BUILD_DIR)/test_core --exfat-dirty-img $(BUILD_DIR)/test_exfat_dirty.img
+	/usr/sbin/fsck.exfat -n $(BUILD_DIR)/test_exfat_dirty.img
 	@# +XREC PUT REC,<stem>.cwx (transcript sidecar into /record) on its own fresh image
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_xrec_rec.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c -o $(BUILD_DIR)/test_xrec_rec
 	dd if=/dev/zero of=$(BUILD_DIR)/test_xrec_rec.img bs=512 count=4096 status=none

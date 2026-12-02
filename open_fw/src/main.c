@@ -387,6 +387,11 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
     capture_cpu1_crash_if_needed();
     flush_pending_boot_crash();
     flush_cpu1_crash_if_needed();
+    if (g_sd_mounted) {
+        /* VolumeDirty: every writer is closed by now, so the driver already cleared it. This repeats a clear that
+         * failed, and changes nothing when the flag must stay (found set at mount, or a failed metadata change). */
+        (void)exfat_sync(&g_exfat_vol);
+    }
     (void)sd_flush(&g_sd_card);
     pmu_soft_poweroff();
 }
@@ -2583,6 +2588,10 @@ static int run_usb_msc_mode(int auto_mode)
 
     blkdev_t *msc_dev = g_sd_card.initialized ? &g_sd_blkdev : &g_null_blkdev;
     if (g_sd_mounted) {
+        /* The clean unmount of the MSC boundary (AGENTS.md): the recorder is stopped and the settings are saved, so
+         * the driver already cleared VolumeDirty and the host mounts a volume that reads "properly unmounted". This
+         * repeats a clear that failed. A flag that was set at mount (the host left it) is not ours to clear. */
+        (void)exfat_sync(&g_exfat_vol);
         (void)sd_flush(&g_sd_card);
         g_sd_mounted       = 0;
         g_libs_stats_valid = 0u;

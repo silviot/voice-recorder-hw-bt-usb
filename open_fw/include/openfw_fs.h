@@ -55,6 +55,17 @@ typedef struct {
     uint32_t fat_cache_lba;
     uint8_t  fat_cache[512] __attribute__((aligned(4)));
     uint8_t  wr_final;        /* a device write returned BLKDEV_ERR_FINAL during the current exfat_write() */
+    /* VolumeDirty (VolumeFlags bit 1 at offset 106 of the main boot sector), see exfat_sync().
+     * dirty_found: the flag was already set at mount (a computer that was unplugged without eject, or a session of
+     *              ours that was cut). Nothing here repairs a volume, so this driver never clears a flag it found.
+     * dirty_set:   this mount set the flag before its first metadata change and has not cleared it yet.
+     * dirty_stuck: a metadata change failed part-way in this mount: the flag stays set (a card check clears it).
+     * open_writers: files between exfat_create_file() and a finished exfat_close_file() / exfat_abort_writer(). */
+    uint8_t  dirty_found;
+    uint8_t  dirty_set;
+    uint8_t  dirty_stuck;
+    uint8_t  op_wrote;        /* a device write was attempted since the current directory operation began */
+    uint16_t open_writers;
     uint8_t  io_buf[4u * 512u] __attribute__((aligned(4))); /* scratch buffer for cluster/bitmap scans */
 } exfat_vol_t;
 
@@ -124,6 +135,22 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *file,
                     uint64_t offset, void *dst, uint32_t len, uint32_t *bytes_read);
 
 /* Write & maintenance operations (requires dev->write_sectors != NULL and 0x81 Allocation Bitmap) */
+/*
+ * VolumeDirty. A computer reads this flag at mount (Linux: "Volume was not properly unmounted"). The driver keeps it
+ * by itself: the first metadata change after a clean state sets it (one boot sector write), and the end of the last
+ * operation clears it (one more) when no writer is open and nothing failed part-way. An open writer (a recording)
+ * keeps it set from exfat_create_file() to exfat_close_file(): no boot sector write per block, and a power cut leaves
+ * it set, which is then true. File data written in place (exfat_overwrite_sector(), exfat_patch_header() after the
+ * close) changes no metadata and does not touch it.
+ *
+ * exfat_sync() is the explicit check for the points where the card changes hands or power goes (USB mass storage,
+ * power-off). It repeats a clear that failed earlier. Returns 0 when the flag is clear on the card, 1 when it is set
+ * and stays set (found set at mount, a writer still open, or a failed metadata change), -1 on an I/O error or a
+ * volume that is not mounted.
+ */
+int  exfat_sync(exfat_vol_t *vol);
+/* Non-zero when the flag was already set at mount: this driver did not set it and will not clear it. */
+int  exfat_dirty_at_mount(const exfat_vol_t *vol);
 void exfat_set_timestamp(exfat_vol_t *vol, uint32_t dos_timestamp);
 /* free_mb from the volume's free-cluster cache (one bitmap scan after a mount, then none); total_mb from the VBR. */
 int  exfat_stat_fs(exfat_vol_t *vol, uint32_t *free_mb, uint32_t *total_mb);

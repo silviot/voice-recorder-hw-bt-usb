@@ -775,10 +775,17 @@ static void test_recorder(const char *exfat_img_path)
     exfat_vol_t vol;
     assert(exfat_mount(&vol, &dev) == 0);
 
+    /* VolumeDirty (VolumeFlags bit 1, offset 106 of the boot sector; a mkfs.exfat image has it at LBA 0): the flag a
+     * computer reports as "Volume was not properly unmounted". Clear on the fresh image, set on the card for the whole
+     * recording (a power cut then leaves it set), clear again once recorder_stop() closed the file. */
+#define REC_VOL_DIRTY() ((g_soc.sd_buf[0x6Au] & 0x02u) != 0u)
+    assert(vol.part_lba == 0u && !REC_VOL_DIRTY() && exfat_dirty_at_mount(&vol) == 0 && exfat_sync(&vol) == 0);
+
     /* Recording #1: BYPASS bit-exact 3 x 4096 B DMA frames -> /record/REC_0001.wav (12332 B) */
     assert(recorder_is_active() == 0);
     assert(recorder_start(&vol, 0) == -1);
     assert(recorder_is_active() == 0);
+    assert(!REC_VOL_DIRTY());
     recorder_set_gain(20u);
     recorder_set_dsp_profile(AUDIO_DSP_BYPASS);
     recorder_set_channels(1u);
@@ -788,14 +795,17 @@ static void test_recorder(const char *exfat_img_path)
     assert(recorder_is_saving() == 1);
     assert(strcmp(recorder_get_filename(), "REC_0001.wav") == 0);
 
+    assert(REC_VOL_DIRTY());                            /* set before the first metadata change of the recording */
     static int16_t expected_pcm[3u * 2048u];
     for (uint32_t f = 0u; f < 3u; f++) {
         sim_dma_deliver_frame(100 * (int32_t)(f + 1u), 12000, &expected_pcm[f * 2048u]);
         recorder_poll();
+        assert(REC_VOL_DIRTY() && exfat_sync(&vol) == 1);   /* stays set while the file is open */
     }
     assert(recorder_stop() == 0);
     assert(recorder_is_active() == 0);
     assert(recorder_is_saving() == 0);
+    assert(!REC_VOL_DIRTY() && exfat_sync(&vol) == 0);  /* what the next USB mass-storage host reads at mount */
 
     exfat_entry_t ent1;
     assert(exfat_find_path(&vol, "/record/REC_0001.wav", &ent1) == 0);

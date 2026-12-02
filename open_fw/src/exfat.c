@@ -95,11 +95,30 @@ static void mem_copy(void *dst, const void *src, uint32_t n)
     }
 }
 
-/* Every device write goes through here: a BLKDEV_ERR_FINAL (the device already retried and gave up) is remembered
- * for exfat_write(), which reports it to its caller instead of a plain -1, also when it happened in a FAT / bitmap
- * write of a cluster allocation. */
+/* Every device write goes through here or through dev_write_data(): a BLKDEV_ERR_FINAL (the device already retried
+ * and gave up) is remembered for exfat_write(), which reports it to its caller instead of a plain -1, also when it
+ * happened in a FAT / bitmap write of a cluster allocation.
+ * dev_write() is for metadata (FAT, allocation bitmap, directory entries). A metadata write that fails while this
+ * mount holds VolumeDirty can leave the structures half changed (a bitmap bit without an owner, a rollback that did
+ * not reach the card), so the flag then stays set for the rest of the mount (dirty_stuck). */
 static int dev_write(exfat_vol_t *vol, uint32_t lba, uint32_t count, const void *buf)
 {
+    vol->op_wrote = 1u;
+    int rc = vol->dev->write_sectors(vol->dev->ctx, lba, count, buf);
+    if (rc == BLKDEV_ERR_FINAL) {
+        vol->wr_final = 1u;
+    }
+    if (rc != 0 && vol->dirty_set) {
+        vol->dirty_stuck = 1u;
+    }
+    return rc;
+}
+
+/* File data and fresh cluster contents. A failure here changes no file system structure by itself (the callers keep
+ * the data unpublished or roll the allocation back with dev_write()), so it does not hold VolumeDirty. */
+static int dev_write_data(exfat_vol_t *vol, uint32_t lba, uint32_t count, const void *buf)
+{
+    vol->op_wrote = 1u;
     int rc = vol->dev->write_sectors(vol->dev->ctx, lba, count, buf);
     if (rc == BLKDEV_ERR_FINAL) {
         vol->wr_final = 1u;
@@ -107,10 +126,17 @@ static int dev_write(exfat_vol_t *vol, uint32_t lba, uint32_t count, const void 
     return rc;
 }
 
-/* The same for the directory / zeroing helpers that hold a const volume (not on the exfat_write() path). */
-static int dev_write_c(const exfat_vol_t *vol, uint32_t lba, uint32_t count, const void *buf)
+/* dev_write() for the directory helpers that hold a const volume (not on the exfat_write() path; a BLKDEV_ERR_FINAL
+ * is not remembered there). */
+static int dev_write_c(const exfat_vol_t *cvol, uint32_t lba, uint32_t count, const void *buf)
 {
-    return vol->dev->write_sectors(vol->dev->ctx, lba, count, buf);
+    exfat_vol_t *vol = (exfat_vol_t *)(uintptr_t)cvol;
+    vol->op_wrote = 1u;
+    int rc = vol->dev->write_sectors(vol->dev->ctx, lba, count, buf);
+    if (rc != 0 && vol->dirty_set) {
+        vol->dirty_stuck = 1u;
+    }
+    return rc;
 }
 
 static char ascii_lower(char c)
@@ -276,6 +302,108 @@ static int is_exfat_vbr(const uint8_t sec[512])
 static uint32_t cluster_to_lba(const exfat_vol_t *vol, uint32_t cluster)
 {
     return vol->heap_lba + ((cluster - 2u) << vol->spc_shift);
+}
+
+/*
+ * VolumeDirty: VolumeFlags bit 1, a 16-bit field at offset 106 of the main boot sector (exFAT specification 3.1.13).
+ *
+ * The rule of the specification: when the flag is clear at mount, set it before file system metadata changes and
+ * clear it when the volume is consistent again. When it is already set at mount, only an implementation that repaired
+ * the volume may clear it. This driver repairs nothing, so a flag found at mount (dirty_found) is never written.
+ *
+ * When the flag transitions happen:
+ *   set:   vol_dirty_begin(), called by every operation right before its first metadata change (after its read-only
+ *          checks, so a delete of a missing file or a mkdir of an existing directory writes nothing);
+ *   clear: vol_dirty_end(), at the end of an operation, when no writer is open and nothing failed part-way.
+ * A writer keeps the flag set from exfat_create_file() to its close, so a recording costs two boot sector writes in
+ * all, none per block, and a power cut in the middle leaves the flag set, which is then the truth (clusters allocated
+ * past the last checkpoint).
+ *
+ * Only the main boot sector is written. The boot checksum (sector 11) leaves VolumeFlags and PercentInUse out, and the
+ * backup boot region keeps its stale VolumeFlags, both as the specification asks: no checksum update is needed.
+ *
+ * Both helpers use vol->io_buf, so they run only where no scan holds it: at the entry or exit of a public operation,
+ * or between its read-only phase and its first change.
+ */
+#define EXFAT_VBR_VOL_FLAGS 0x6Au
+#define EXFAT_VOL_DIRTY     0x0002u
+
+static int vol_flags_write_dirty(exfat_vol_t *vol, int dirty)
+{
+    uint8_t *sec = vol->io_buf;
+    if (vol->dev->read_sectors(vol->dev->ctx, vol->part_lba, 1u, sec) != 0 || !is_exfat_vbr(sec)) {
+        return -1;
+    }
+    uint16_t flags = le16(sec + EXFAT_VBR_VOL_FLAGS);
+    uint16_t want  = dirty ? (uint16_t)(flags | EXFAT_VOL_DIRTY) : (uint16_t)(flags & (uint16_t)~EXFAT_VOL_DIRTY);
+    if (want == flags) {
+        return 0;
+    }
+    put_le16(sec + EXFAT_VBR_VOL_FLAGS, want);
+    return (vol->dev->write_sectors(vol->dev->ctx, vol->part_lba, 1u, sec) == 0) ? 0 : -1;
+}
+
+/* Before the first metadata change of an operation. Two byte tests when the flag is already set (every exfat_write()
+ * of an open writer). A boot sector that cannot be written fails the operation: nothing changes unflagged. */
+static int vol_dirty_begin(exfat_vol_t *vol)
+{
+    if (vol->dirty_found || vol->dirty_set) {
+        return 0;
+    }
+    if (vol->cluster_count == 0u || vol_flags_write_dirty(vol, 1) != 0) {
+        return -1;
+    }
+    vol->dirty_set = 1u;
+    return 0;
+}
+
+/* 0: the flag is clear on the card. 1: it is set and stays set. -1: the clear did not reach the card (the next
+ * operation end or exfat_sync() tries again). */
+static int vol_dirty_end(exfat_vol_t *vol)
+{
+    if (!vol->dirty_set) {
+        return vol->dirty_found ? 1 : 0;
+    }
+    if (vol->open_writers != 0u || vol->dirty_stuck) {
+        return 1;
+    }
+    if (vol->cluster_count == 0u || vol_flags_write_dirty(vol, 0) != 0) {
+        return -1;
+    }
+    vol->dirty_set = 0u;
+    return 0;
+}
+
+/* The end of a public operation. all_or_nothing: a directory operation (mkdir, create, delete, replace) that fails
+ * after it wrote something may have stopped half-way (an entry gone but its clusters still allocated), so the flag
+ * stays. A writer operation that fails is covered by its writer staying open. */
+static int vol_op_end(exfat_vol_t *vol, int rc, int all_or_nothing)
+{
+    if (all_or_nothing && rc < 0 && vol->op_wrote && vol->dirty_set) {
+        vol->dirty_stuck = 1u;
+    }
+    (void)vol_dirty_end(vol);
+    return rc;
+}
+
+static void vol_writer_closed(exfat_vol_t *vol)
+{
+    if (vol->open_writers > 0u) {
+        vol->open_writers--;
+    }
+}
+
+int exfat_sync(exfat_vol_t *vol)
+{
+    if (!vol || !vol->dev || !vol->dev->read_sectors || vol->cluster_count == 0u) {
+        return -1;
+    }
+    return vol_dirty_end(vol);
+}
+
+int exfat_dirty_at_mount(const exfat_vol_t *vol)
+{
+    return (vol && vol->dirty_found) ? 1 : 0;
 }
 
 static int fat_get_entry(const exfat_vol_t *vol, uint32_t cluster, uint32_t *out_val);
@@ -494,6 +622,7 @@ int exfat_mount(exfat_vol_t *vol, const blkdev_t *dev)
     vol->sectors_per_cluster = 1u << spc_shift;
     vol->cluster_size        = 512u << spc_shift;
     vol->default_timestamp   = EXFAT_DOS_TIMESTAMP_DEFAULT;
+    vol->dirty_found         = (vol_flags & EXFAT_VOL_DIRTY) ? 1u : 0u;
 
     (void)scan_root_bitmap(vol, active_fat);
     return 0;
@@ -1343,7 +1472,7 @@ static int zero_cluster(exfat_vol_t *vol, uint32_t cluster)
         if (chunk > 4u) {
             chunk = 4u;
         }
-        if (dev_write(vol, base_lba + s, chunk, zero) != 0) {
+        if (dev_write_data(vol, base_lba + s, chunk, zero) != 0) {
             return -1;
         }
         s += chunk;
@@ -1774,11 +1903,8 @@ static int dir_alloc_slots(exfat_vol_t *vol, uint32_t dir_cluster, uint8_t *dir_
     return -1;
 }
 
-int exfat_mkdir(exfat_vol_t *vol, const char *name)
+static int mkdir_impl(exfat_vol_t *vol, const char *name)
 {
-    if (!vol || !vol->dev->write_sectors || !name) {
-        return -1;
-    }
     while (*name == '/' || *name == '\\') {
         name++;
     }
@@ -1792,6 +1918,9 @@ int exfat_mkdir(exfat_vol_t *vol, const char *name)
         return existing.is_dir ? 0 : -1;
     }
 
+    if (vol_dirty_begin(vol) != 0) {
+        return -1;
+    }
     uint32_t dir_cls = 0u;
     if (alloc_cluster(vol, 0u, &dir_cls) != 0) {
         return -1;
@@ -1829,11 +1958,17 @@ int exfat_mkdir(exfat_vol_t *vol, const char *name)
     return 0;
 }
 
-int exfat_create_file(exfat_vol_t *vol, const char *dir_path, const char *filename, exfat_writer_t *out)
+int exfat_mkdir(exfat_vol_t *vol, const char *name)
 {
-    if (!vol || !vol->dev->write_sectors || !dir_path || !filename || !out) {
+    if (!vol || !vol->dev->write_sectors || !name) {
         return -1;
     }
+    vol->op_wrote = 0u;
+    return vol_op_end(vol, mkdir_impl(vol, name), 1);
+}
+
+static int create_file_impl(exfat_vol_t *vol, const char *dir_path, const char *filename, exfat_writer_t *out)
+{
     mem_zero(out, sizeof(*out));
 
     uint32_t name_len = ascii_len_checked(filename, 30u);
@@ -1857,6 +1992,9 @@ int exfat_create_file(exfat_vol_t *vol, const char *dir_path, const char *filena
         return -1;
     }
 
+    if (vol_dirty_begin(vol) != 0) {
+        return -1;
+    }
     uint8_t total_ents = (name_len <= 15u) ? 3u : 4u;
     uint32_t slot_lba  = 0u;
     uint8_t  slot_idx  = 0u;
@@ -1880,7 +2018,17 @@ int exfat_create_file(exfat_vol_t *vol, const char *dir_path, const char *filena
     out->dir_slot   = slot_idx;
     out->total_ents = total_ents;
     out->active     = 1u;
+    vol->open_writers++;    /* holds VolumeDirty until this writer is closed or aborted */
     return 0;
+}
+
+int exfat_create_file(exfat_vol_t *vol, const char *dir_path, const char *filename, exfat_writer_t *out)
+{
+    if (!vol || !vol->dev->write_sectors || !dir_path || !filename || !out) {
+        return -1;
+    }
+    vol->op_wrote = 0u;
+    return vol_op_end(vol, create_file_impl(vol, dir_path, filename, out), 1);
 }
 
 static int writer_write_sectors(exfat_writer_t *w, const uint8_t *sec_data, uint32_t count)
@@ -1903,7 +2051,7 @@ static int writer_write_sectors(exfat_writer_t *w, const uint8_t *sec_data, uint
     }
 
     uint32_t lba = cluster_to_lba(w->vol, w->cur_cluster) + w->sec_in_cluster;
-    if (dev_write(w->vol, lba, count, sec_data) != 0) {
+    if (dev_write_data(w->vol, lba, count, sec_data) != 0) {
         if (allocated) {
             /* Unlink and free freshly allocated unused cluster so FAT chain stays fsck-clean.
              * Never clear new_c's allocation bitmap bit if unlinking FAT[prev_cluster] fails. */
@@ -1938,6 +2086,9 @@ int exfat_write(exfat_writer_t *w, const void *data, uint32_t len)
     w->vol->wr_final = 0u;
     if (len == 0u) {
         return 0;
+    }
+    if (vol_dirty_begin(w->vol) != 0) {     /* already set since exfat_create_file(): two byte tests, no I/O */
+        return -1;
     }
 
     const uint8_t *src = (const uint8_t *)data;
@@ -2009,7 +2160,7 @@ int exfat_patch_header(exfat_writer_t *w, const void *hdr, uint32_t len)
         return -1;
     }
     mem_copy(sec, hdr, len);
-    return dev_write(w->vol, lba, 1u, sec);
+    return dev_write_data(w->vol, lba, 1u, sec);
 }
 
 int exfat_checkpoint_file(exfat_writer_t *w, const void *hdr, uint32_t hdr_len)
@@ -2027,6 +2178,9 @@ int exfat_checkpoint_file(exfat_writer_t *w, const void *hdr, uint32_t hdr_len)
         if (hdr_len > 512u || (uint64_t)hdr_len > flushed) {
             return -1;
         }
+    }
+    if (vol_dirty_begin(w->vol) != 0) {
+        return -1;
     }
 
     /*
@@ -2094,14 +2248,14 @@ int exfat_overwrite_sector(exfat_vol_t *vol, const exfat_entry_t *file, uint64_t
         cls = nxt;
     }
     uint32_t sec_in_cls = (uint32_t)((offset & ((uint64_t)vol->cluster_size - 1u)) >> 9);
-    return dev_write(vol, cluster_to_lba(vol, cls) + sec_in_cls, 1u, sec512);
+    return dev_write_data(vol, cluster_to_lba(vol, cls) + sec_in_cls, 1u, sec512);
 }
 
 static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t size, uint8_t no_fat_chain);
 
-int exfat_close_file(exfat_writer_t *w)
+static int close_file_impl(exfat_writer_t *w)
 {
-    if (!w || !w->active) {
+    if (vol_dirty_begin(w->vol) != 0) {
         return -1;
     }
 
@@ -2158,17 +2312,21 @@ int exfat_close_file(exfat_writer_t *w)
     return tail_err;
 }
 
-int exfat_abort_writer(exfat_writer_t *w)
+int exfat_close_file(exfat_writer_t *w)
 {
-    if (!w) {
+    if (!w || !w->active) {
         return -1;
     }
+    exfat_vol_t *vol = w->vol;
+    int rc = close_file_impl(w);
     if (!w->active) {
-        return 0;
+        vol_writer_closed(vol);     /* committed (also when the unflushed tail was dropped: rc < 0) */
     }
-    if (!w->vol || !w->vol->dev || !w->vol->dev->read_sectors || w->dir_slot >= 15u) {
-        return -1;
-    }
+    return vol_op_end(vol, rc, 0);
+}
+
+static int abort_writer_impl(exfat_writer_t *w)
+{
     uint8_t sec[512];
     if (w->vol->dev->read_sectors(w->vol->dev->ctx, w->dir_lba, 1u, sec) != 0) {
         return -1;
@@ -2182,7 +2340,8 @@ int exfat_abort_writer(exfat_writer_t *w)
         return 1; /* Already committed on disk: preserve w->active & file */
     }
     if (w->first_cluster >= 2u) {
-        if (free_file_clusters(w->vol, w->first_cluster, (uint64_t)w->vol->cluster_size, 0u) != 0) {
+        if (vol_dirty_begin(w->vol) != 0 ||
+            free_file_clusters(w->vol, w->first_cluster, (uint64_t)w->vol->cluster_size, 0u) != 0) {
             return -1;
         }
     }
@@ -2193,6 +2352,25 @@ int exfat_abort_writer(exfat_writer_t *w)
     w->bytes_written  = 0u;
     w->active         = 0u;
     return 0;
+}
+
+int exfat_abort_writer(exfat_writer_t *w)
+{
+    if (!w) {
+        return -1;
+    }
+    if (!w->active) {
+        return 0;
+    }
+    if (!w->vol || !w->vol->dev || !w->vol->dev->read_sectors || w->dir_slot >= 15u) {
+        return -1;
+    }
+    exfat_vol_t *vol = w->vol;
+    int rc = abort_writer_impl(w);
+    if (!w->active) {
+        vol_writer_closed(vol);
+    }
+    return vol_op_end(vol, rc, 0);
 }
 
 int exfat_stat_fs(exfat_vol_t *vol, uint32_t *free_mb, uint32_t *total_mb)
@@ -2323,12 +2501,8 @@ static int cluster_ref_cb(const exfat_entry_t *ent, void *user)
     return 0;
 }
 
-int exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filename)
+static int delete_file_impl(exfat_vol_t *vol, const char *dir_path, const char *filename)
 {
-    if (!vol || !vol->dev || !vol->dev->read_sectors || !vol->dev->write_sectors ||
-        !dir_path || !filename) {
-        return -1;
-    }
     uint32_t name_len = utf8_len_checked(filename, EXFAT_MAX_NAME - 1u);
     if (name_len == 0u) {
         return -1;
@@ -2364,6 +2538,10 @@ int exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filena
 
     /* Invalidate read cluster cache for this volume */
     mem_zero(vol->rd_cache, sizeof(vol->rd_cache));
+
+    if (vol_dirty_begin(vol) != 0) {
+        return -1;
+    }
 
     /* Clear bit 7 across all directory entries in the set across sector/cluster boundaries */
     uint8_t  sec[512];
@@ -2417,6 +2595,16 @@ int exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filena
     }
 
     return 0;
+}
+
+int exfat_delete_file(exfat_vol_t *vol, const char *dir_path, const char *filename)
+{
+    if (!vol || !vol->dev || !vol->dev->read_sectors || !vol->dev->write_sectors ||
+        !dir_path || !filename) {
+        return -1;
+    }
+    vol->op_wrote = 0u;
+    return vol_op_end(vol, delete_file_impl(vol, dir_path, filename), 1);
 }
 
 typedef struct {
@@ -2651,12 +2839,8 @@ static int free_file_clusters(exfat_vol_t *vol, uint32_t first_cluster, uint64_t
     return rc;
 }
 
-int exfat_replace_file(exfat_vol_t *vol, const char *dir_path, const char *src_name, const char *dst_name)
+static int replace_file_impl(exfat_vol_t *vol, const char *dir_path, const char *src_name, const char *dst_name)
 {
-    if (!vol || !vol->dev || !vol->dev->read_sectors || !vol->dev->write_sectors ||
-        !dir_path || !src_name || !dst_name) {
-        return -1;
-    }
     uint32_t src_len = ascii_len_checked(src_name, 30u);
     uint32_t dst_len = ascii_len_checked(dst_name, 30u);
     if (src_len == 0u || dst_len == 0u) {
@@ -2698,6 +2882,10 @@ int exfat_replace_file(exfat_vol_t *vol, const char *dir_path, const char *src_n
 
     /* Invalidate read cluster cache before mutating directory / clusters */
     mem_zero(vol->rd_cache, sizeof(vol->rd_cache));
+
+    if (vol_dirty_begin(vol) != 0) {
+        return -1;
+    }
 
     uint8_t  sec[512];
     int      have_old_dst = 0;
@@ -2846,4 +3034,14 @@ int exfat_replace_file(exfat_vol_t *vol, const char *dir_path, const char *src_n
 
     mem_zero(vol->rd_cache, sizeof(vol->rd_cache));
     return 0;
+}
+
+int exfat_replace_file(exfat_vol_t *vol, const char *dir_path, const char *src_name, const char *dst_name)
+{
+    if (!vol || !vol->dev || !vol->dev->read_sectors || !vol->dev->write_sectors ||
+        !dir_path || !src_name || !dst_name) {
+        return -1;
+    }
+    vol->op_wrote = 0u;
+    return vol_op_end(vol, replace_file_impl(vol, dir_path, src_name, dst_name), 1);
 }

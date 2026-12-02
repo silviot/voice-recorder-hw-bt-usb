@@ -592,8 +592,9 @@ static int mem_write_sectors(void *ctx, uint32_t lba, uint32_t count, const void
 }
 
 /* Review STEP10 C1 residual: cluster-heap reads (directory sectors; LBA >= 22 past the FAT at 16..19 and the bitmap
- * at 21) fail once the first write went through (the entry-set clear in exfat_delete_file), so the following "does
- * another entry share these clusters" scan hits an I/O error while FAT / bitmap I/O still works. */
+ * at 21) fail once the first cluster-heap write went through (the entry-set clear in exfat_delete_file; the boot
+ * sector write that sets VolumeDirty before it does not count), so the following "does another entry share these
+ * clusters" scan hits an I/O error while FAT / bitmap I/O still works. */
 static int g_rd_fail_after_write, g_rd_fail_armed;
 static int armed_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf)
 {
@@ -605,7 +606,7 @@ static int armed_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf
 static int armed_write_sectors(void *ctx, uint32_t lba, uint32_t count, const void *buf)
 {
     int r = mem_write_sectors(ctx, lba, count, buf);
-    if (g_rd_fail_after_write) {
+    if (g_rd_fail_after_write && lba >= 22u) {
         g_rd_fail_armed = 1;
     }
     return r;
@@ -1463,6 +1464,9 @@ static void test_exfat_checkpoint_fault_injection(void)
         blkdev_t dchk = { fault_read_sectors, fault_write_sectors, SECS, &fchk };
         exfat_vol_t vchk;
         assert(exfat_mount(&vchk, &dchk) == 0);
+        /* the recording was cut while its file was open: VolumeDirty is set on the card, and the next mount (ours
+         * or a computer's) finds it */
+        assert((work_disk[0x6A] & 0x02u) != 0u && exfat_dirty_at_mount(&vchk) == 1 && exfat_sync(&vchk) == 1);
         exfat_entry_t ent;
         assert(exfat_find_path(&vchk, "/record/REC_0001.wav", &ent) == 0);
         assert(ent.size >= 4096u);
@@ -1509,14 +1513,33 @@ static void test_exfat_replace_fault_injection(void)
     assert(exfat_write(&w, new_data, sizeof(new_data)) == 0);
     assert(exfat_close_file(&w) == 0);
 
-    int saw_old = 0, saw_new = 0;
-    for (int fail_at = 0; fail_at <= 6; fail_at++) {
+    /* Write index 0 is the boot sector write that sets VolumeDirty, the last one is the write that clears it; the
+     * replace itself is the indexes between them (0..6 before the flag was kept). */
+    assert((base_disk[0x6A] & 0x02u) == 0u);
+    int saw_old = 0, saw_new = 0, saw_done = 0, saw_clear_fail = 0;
+    for (int fail_at = 0; fail_at <= 9; fail_at++) {
         memcpy(work_disk, base_disk, sizeof(work_disk));
         fault_disk_t fwork = { work_disk, SECS, fail_at, 0 };
         blkdev_t dwork = { fault_read_sectors, fault_write_sectors, SECS, &fwork };
         exfat_vol_t vwork;
         assert(exfat_mount(&vwork, &dwork) == 0);
-        (void)exfat_replace_file(&vwork, "/cassini", ".tmp.bin", "DEST.bin");
+        int rrc = exfat_replace_file(&vwork, "/cassini", ".tmp.bin", "DEST.bin");
+        int dirty_on_disk = (work_disk[0x6A] & 0x02u) != 0u;
+        if (fail_at == 0) {
+            assert(rrc != 0 && !dirty_on_disk);         /* the flag could not be set: nothing was changed */
+            assert(memcmp(work_disk, base_disk, sizeof(work_disk)) == 0);
+        } else if (rrc != 0) {
+            assert(dirty_on_disk && exfat_sync(&vwork) == 1);   /* stopped half-way: the flag stays set */
+        } else if (!dirty_on_disk) {
+            assert(fwork.write_count <= fail_at && exfat_sync(&vwork) == 0);    /* ran to the end, flag cleared */
+            saw_done = 1;
+        } else {
+            /* the replace is done, but the write that clears the flag was the one that failed */
+            assert(fwork.write_count == fail_at && exfat_sync(&vwork) == -1 && !saw_done);
+            fwork.fail_write_at = -1;
+            assert(exfat_sync(&vwork) == 0 && (work_disk[0x6A] & 0x02u) == 0u);     /* the retry clears it */
+            saw_clear_fail = 1;
+        }
 
         fault_disk_t fchk = { work_disk, SECS, -1, 0 };
         blkdev_t dchk = { fault_read_sectors, fault_write_sectors, SECS, &fchk };
@@ -1546,7 +1569,7 @@ static void test_exfat_replace_fault_injection(void)
             assert(0 && "DEST.bin corrupted during replace fault injection");
         }
     }
-    assert(saw_old && saw_new);
+    assert(saw_old && saw_new && saw_done && saw_clear_fail);
 
     /* Corrupted FAT cycle on root directory must fail cleanly without infinite loop */
     uint8_t loop_disk[SECS * 512u];
@@ -2482,11 +2505,19 @@ static void test_exfat_usb_msc_sha256_parity(void)
     uint8_t sha_written[32];
     openfw_sha256(payload, (uint32_t)sizeof(payload), sha_written);
 
+    /* VolumeDirty (VolumeFlags bit 1 at offset 106 of the boot sector, here LBA 4): set on the card while the local
+     * file is open, clear before the host gets the card (the clean unmount of the MSC boundary, AGENTS.md). */
+    const uint8_t *local_vbr = &g_disk[4u * 512u];
+    assert((local_vbr[0x6A] & 0x02u) == 0u);
     exfat_writer_t wr;
     assert(exfat_create_file(&local_vol, "/record", "REC_PARITY.WAV", &wr) == 0);
+    assert((local_vbr[0x6A] & 0x02u) != 0u && exfat_sync(&local_vol) == 1);
     assert(exfat_write(&wr, payload, (uint32_t)sizeof(payload)) == 0);
     assert(exfat_checkpoint_file(&wr, payload, 44u) == 0);
+    assert((local_vbr[0x6A] & 0x02u) != 0u);
     assert(exfat_close_file(&wr) == 0);
+    assert(exfat_sync(&local_vol) == 0);            /* main.c run_usb_msc_mode(), before usb_msc_start() */
+    assert((local_vbr[0x6A] & 0x02u) == 0u);
 
     /* Expose the same backing store over USB MSC (High-Speed 512 B MPS) */
     usb_msc_state_t msc;
@@ -2494,8 +2525,12 @@ static void test_exfat_usb_msc_sha256_parity(void)
     usb_msc_set_max_packet(&msc, 512u);
 
     blkdev_t msc_dev = { msc_host_read_sectors, NULL, MEM_DISK_SECTORS, &msc };
+    uint8_t host_vbr[512];
+    assert(msc_host_read_sectors(&msc, 4u, 1u, host_vbr) == 0);
+    assert((host_vbr[0x6A] & 0x02u) == 0u);         /* the host's READ(10) of the boot sector: properly unmounted */
     exfat_vol_t host_vol;
     assert(exfat_mount(&host_vol, &msc_dev) == 0);
+    assert(exfat_dirty_at_mount(&host_vol) == 0);
 
     exfat_entry_t ent;
     assert(exfat_find_path(&host_vol, "/record/REC_PARITY.WAV", &ent) == 0);
@@ -3314,6 +3349,301 @@ static void run_exfat_img_test(const char *path)
     test_exfat_free_cache_img(fp, (uint32_t)(sz / 512L));
     fclose(fp);
     printf("  [PASS] exfat-img (%s: 16,428 B multi-cluster WAV + checkpoint + atomic replace + NoFatChain grow + settings.bin verified)\n", path);
+}
+
+/* ---- VolumeDirty on a real mkfs.exfat image (the flag behind the Linux message "exFAT-fs: Volume was not properly
+ * unmounted"). VolumeFlags is the 16-bit field at offset 106 of the main boot sector, VolumeDirty its bit 1. ---- */
+typedef struct {
+    FILE    *fp;
+    uint32_t vbr_lba;
+    uint32_t vbr_writes;        /* writes of the main boot sector */
+    uint32_t other_writes;      /* every other write */
+    int      fail_vbr;          /* != 0: boot sector writes fail */
+    int      fail_other_after;  /* >= 0: this many more other writes succeed, then they fail; < 0: never */
+} vd_dev_t;
+
+static int vd_read(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    return file_read_sectors(((vd_dev_t *)ctx)->fp, lba, count, buf);
+}
+
+static int vd_write(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    vd_dev_t *d = (vd_dev_t *)ctx;
+    if (lba == d->vbr_lba && count == 1u) {
+        if (d->fail_vbr) {
+            return -1;
+        }
+        d->vbr_writes++;
+    } else {
+        if (d->fail_other_after == 0) {
+            return -1;
+        }
+        if (d->fail_other_after > 0) {
+            d->fail_other_after--;
+        }
+        d->other_writes++;
+    }
+    return file_write_sectors(d->fp, lba, count, buf);
+}
+
+static int vd_flag_on_disk(vd_dev_t *d)
+{
+    uint8_t sec[512];
+    assert(file_read_sectors(d->fp, d->vbr_lba, 1u, sec) == 0);
+    return (sec[0x6A] & 0x02u) != 0u;
+}
+
+/* The boot checksum of a boot region (sectors 0..10): VolumeFlags (bytes 106, 107) and PercentInUse (byte 112) of the
+ * boot sector are left out, so a VolumeDirty change needs no checksum update. Sector 11 repeats the 32-bit sum. */
+static void vd_expect_boot_checksum(vd_dev_t *d, uint32_t region_lba)
+{
+    static uint8_t reg[12u * 512u];
+    assert(file_read_sectors(d->fp, region_lba, 12u, reg) == 0);
+    uint32_t sum = 0u;
+    for (uint32_t i = 0u; i < 11u * 512u; i++) {
+        if (i == 106u || i == 107u || i == 112u) {
+            continue;
+        }
+        sum = ((sum & 1u) ? 0x80000000u : 0u) + (sum >> 1) + reg[i];
+    }
+    for (uint32_t i = 0u; i < 512u; i += 4u) {
+        assert(get_le32(&reg[11u * 512u + i]) == sum);
+    }
+}
+
+static void vd_copy_image(FILE *fp, const char *dst_path)
+{
+    assert(fflush(fp) == 0 && fseek(fp, 0L, SEEK_END) == 0);
+    long sz = ftell(fp);
+    assert(sz > 0);
+    uint8_t *img = (uint8_t *)malloc((size_t)sz);
+    assert(img != NULL);
+    assert(fseek(fp, 0L, SEEK_SET) == 0 && fread(img, 1u, (size_t)sz, fp) == (size_t)sz);
+    FILE *out = fopen(dst_path, "wb");
+    assert(out != NULL);
+    assert(fwrite(img, 1u, (size_t)sz, out) == (size_t)sz);
+    assert(fclose(out) == 0);
+    free(img);
+}
+
+static void run_exfat_dirty_img_test(const char *path)
+{
+    FILE *fp = fopen(path, "r+b");
+    assert(fp != NULL);
+    assert(fseek(fp, 0L, SEEK_END) == 0);
+    long sz = ftell(fp);
+    assert(sz >= 24L * 512L);
+    uint32_t sectors = (uint32_t)(sz / 512L);
+
+    vd_dev_t d = { fp, 0u, 0u, 0u, 0, -1 };
+    blkdev_t dev = { vd_read, vd_write, sectors, &d };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+    d.vbr_lba = vol.part_lba;
+
+    /* A fresh volume: flag clear, nothing to do, nothing written */
+    static uint8_t boot0[24u * 512u], boot1[24u * 512u];
+    assert(file_read_sectors(fp, vol.part_lba, 24u, boot0) == 0);   /* main (0..11) + backup (12..23) boot region */
+    assert(!vd_flag_on_disk(&d) && exfat_dirty_at_mount(&vol) == 0 && exfat_sync(&vol) == 0);
+    vd_expect_boot_checksum(&d, vol.part_lba);
+    vd_expect_boot_checksum(&d, vol.part_lba + 12u);
+    assert(d.vbr_writes == 0u && d.other_writes == 0u);
+
+    /* Operations that change nothing write nothing (no boot sector write for a failed lookup) */
+    assert(exfat_delete_file(&vol, "/", "NOPE.BIN") != 0);
+    assert(exfat_replace_file(&vol, "/", "NOPE.TMP", "NOPE.BIN") != 0);
+    assert(d.vbr_writes == 0u && d.other_writes == 0u);
+
+    /* One directory operation: set before the first change, cleared at its end */
+    assert(exfat_mkdir(&vol, "record") == 0);
+    assert(d.vbr_writes == 2u && d.other_writes > 0u && !vd_flag_on_disk(&d));
+    uint32_t ow = d.other_writes;
+    assert(exfat_mkdir(&vol, "record") == 0);                       /* exists already: no write at all */
+    assert(d.vbr_writes == 2u && d.other_writes == ow);
+
+    /* A recording session the way recorder.c runs one: create, header, blocks with a checkpoint every 8 blocks.
+     * The flag goes to the card once, before the first change, and no block or checkpoint writes the boot sector. */
+    exfat_writer_t w;
+    uint8_t hdr[44];
+    static uint8_t blk[4096];
+    for (uint32_t i = 0u; i < sizeof(blk); i++) {
+        blk[i] = (uint8_t)(i * 13u + 7u);
+    }
+    assert(exfat_create_file(&vol, "/record", "REC_0001.wav", &w) == 0);
+    assert(d.vbr_writes == 3u && vd_flag_on_disk(&d));
+    assert(wav_build_header(hdr, 16000u, 1u, 16u, 0u) == 0);
+    assert(exfat_write(&w, hdr, 44u) == 0);
+    char cut_path[512];
+    snprintf(cut_path, sizeof(cut_path), "%s.cut", path);
+    for (uint32_t b = 1u; b <= 48u; b++) {
+        assert(exfat_write(&w, blk, sizeof(blk)) == 0);
+        if ((b % 8u) == 0u) {
+            /* the 44 B header moved the sector grid: the last 44 B stay buffered, b * 4096 B are on the card */
+            assert(wav_build_header(hdr, 16000u, 1u, 16u, b * 4096u - 44u) == 0);
+            assert(exfat_checkpoint_file(&w, hdr, 44u) == 0);
+        }
+        assert(vd_flag_on_disk(&d) && exfat_sync(&vol) == 1);
+        if (b == 44u) {
+            vd_copy_image(fp, cut_path);  /* power cut here: 4 blocks after the checkpoint of block 40 */
+        }
+    }
+    assert(d.vbr_writes == 3u);
+    /* while it is set: the boot sector differs from the fresh one in VolumeFlags only, checksum and backup intact */
+    assert(file_read_sectors(fp, vol.part_lba, 24u, boot1) == 0);
+    assert(boot1[106] == (boot0[106] | 0x02u) && boot1[107] == boot0[107]);
+    boot1[106] = boot0[106];
+    assert(memcmp(boot0, boot1, sizeof(boot0)) == 0);
+    vd_expect_boot_checksum(&d, vol.part_lba);
+    vd_expect_boot_checksum(&d, vol.part_lba + 12u);
+
+    /* The clean stop: final header, close. The flag is cleared, with one boot sector write. */
+    assert(wav_build_header(hdr, 16000u, 1u, 16u, 48u * 4096u) == 0);
+    assert(exfat_patch_header(&w, hdr, 44u) == 0);
+    assert(exfat_close_file(&w) == 0);
+    assert(d.vbr_writes == 4u && !vd_flag_on_disk(&d));
+    /* Before USB mass storage and before power-off (main.c): nothing left to do, and the boot region is byte for
+     * byte the one mkfs wrote, so the host mounts a volume that reads "properly unmounted". */
+    assert(exfat_sync(&vol) == 0 && d.vbr_writes == 4u);
+    assert(file_read_sectors(fp, vol.part_lba, 24u, boot1) == 0);
+    assert(memcmp(boot0, boot1, sizeof(boot0)) == 0);
+
+    /* File data written in place changes no metadata: the boot sector is not touched */
+    exfat_entry_t rec;
+    assert(exfat_find_path(&vol, "/record/REC_0001.wav", &rec) == 0 && rec.size == 44u + 48u * 4096u);
+    static uint8_t sec0[512];
+    uint32_t got = 0u;
+    assert(exfat_read_file(&vol, &rec, 0u, sec0, 512u, &got) == 0 && got == 512u);
+    assert(exfat_overwrite_sector(&vol, &rec, 0u, sec0) == 0);
+    assert(exfat_patch_header(&w, hdr, 44u) == 0);                  /* recorder.c patches the header after the close */
+    assert(d.vbr_writes == 4u && !vd_flag_on_disk(&d));
+
+    /* Two writers at once (a recording and an upload): the flag stays until the last one is closed */
+    {
+        exfat_writer_t w1, w2;
+        assert(exfat_create_file(&vol, "/record", "A.BIN", &w1) == 0);
+        assert(exfat_create_file(&vol, "/record", "B.BIN", &w2) == 0);
+        assert(exfat_write(&w1, blk, 100u) == 0 && exfat_write(&w2, blk, 100u) == 0);
+        assert(exfat_close_file(&w1) == 0);
+        assert(vd_flag_on_disk(&d) && exfat_sync(&vol) == 1);
+        assert(exfat_delete_file(&vol, "/record", "A.BIN") == 0);   /* a directory operation in between */
+        assert(vd_flag_on_disk(&d));
+        assert(exfat_abort_writer(&w2) == 0);                       /* nothing published: aborted, clusters freed */
+        assert(!vd_flag_on_disk(&d) && exfat_sync(&vol) == 0);
+        assert(exfat_delete_file(&vol, "/record", "B.BIN") == 0);
+        assert(d.vbr_writes == 8u && !vd_flag_on_disk(&d));
+    }
+
+    /* A clear that does not reach the card is repeated by exfat_sync() */
+    {
+        exfat_writer_t wf;
+        assert(exfat_create_file(&vol, "/record", "C.BIN", &wf) == 0);
+        assert(exfat_write(&wf, blk, 100u) == 0);
+        d.fail_vbr = 1;
+        assert(exfat_close_file(&wf) == 0);                         /* the file is safe, the flag is still set */
+        assert(vd_flag_on_disk(&d) && exfat_sync(&vol) == -1);
+        d.fail_vbr = 0;
+        assert(exfat_sync(&vol) == 0 && !vd_flag_on_disk(&d));
+        assert(exfat_delete_file(&vol, "/record", "C.BIN") == 0);
+    }
+
+    /* A computer that was unplugged without eject leaves the flag set. This driver repairs nothing, so it must not
+     * clear what it did not set: a whole session writes the boot sector zero times and the flag is still there. */
+    {
+        uint8_t sec[512];
+        assert(file_read_sectors(fp, vol.part_lba, 1u, sec) == 0);
+        sec[0x6A] |= 0x02u;
+        assert(file_write_sectors(fp, vol.part_lba, 1u, sec) == 0);
+        vd_dev_t hd = { fp, vol.part_lba, 0u, 0u, 0, -1 };
+        blkdev_t hdev = { vd_read, vd_write, sectors, &hd };
+        exfat_vol_t hvol;
+        assert(exfat_mount(&hvol, &hdev) == 0);
+        assert(exfat_dirty_at_mount(&hvol) == 1 && exfat_sync(&hvol) == 1);
+        exfat_writer_t hw;
+        assert(exfat_create_file(&hvol, "/record", "H.BIN", &hw) == 0);
+        assert(exfat_write(&hw, blk, sizeof(blk)) == 0);
+        assert(exfat_close_file(&hw) == 0);
+        assert(exfat_delete_file(&hvol, "/record", "H.BIN") == 0);
+        assert(exfat_sync(&hvol) == 1);
+        assert(hd.vbr_writes == 0u && hd.other_writes > 0u && vd_flag_on_disk(&hd));
+        /* a card check on the computer (fsck.exfat -p / -y, chkdsk) clears it; from the next mount on it is ours */
+        sec[0x6A] &= (uint8_t)~0x02u;
+        assert(file_write_sectors(fp, vol.part_lba, 1u, sec) == 0);
+        assert(exfat_mount(&hvol, &hdev) == 0);
+        assert(exfat_dirty_at_mount(&hvol) == 0 && exfat_sync(&hvol) == 0);
+        assert(exfat_mount(&vol, &dev) == 0);
+    }
+
+    /* The power cut: block 44 of the recording, 4 blocks after the last checkpoint. The image has the flag set (the
+     * truth: clusters are allocated past the published length), the next mount finds it and leaves it alone, and the
+     * recording is there up to its last checkpoint (durability is unchanged). */
+    {
+        FILE *cf = fopen(cut_path, "r+b");
+        assert(cf != NULL);
+        vd_dev_t cd = { cf, vol.part_lba, 0u, 0u, 0, -1 };
+        blkdev_t cdev = { vd_read, vd_write, sectors, &cd };
+        exfat_vol_t cvol;
+        assert(vd_flag_on_disk(&cd));
+        assert(exfat_mount(&cvol, &cdev) == 0);
+        assert(exfat_dirty_at_mount(&cvol) == 1 && exfat_sync(&cvol) == 1);
+        exfat_entry_t ce;
+        assert(exfat_find_path(&cvol, "/record/REC_0001.wav", &ce) == 0);
+        assert(ce.size == 40u * 4096u);                                 /* the checkpoint of block 40 */
+        static uint8_t rb[4096];
+        assert(exfat_read_file(&cvol, &ce, 0u, rb, sizeof(rb), &got) == 0 && got == sizeof(rb));
+        wav_info_t wi;
+        assert(wav_parse_header(rb, &wi) == 0 && wi.data_bytes == 40u * 4096u - 44u);
+        assert(memcmp(rb + 44u, blk, sizeof(blk) - 44u) == 0);
+        exfat_writer_t cw;                                              /* the recorder goes on recording on it */
+        assert(exfat_create_file(&cvol, "/record", "REC_0002.wav", &cw) == 0);
+        assert(exfat_write(&cw, blk, sizeof(blk)) == 0);
+        assert(exfat_close_file(&cw) == 0);
+        assert(exfat_sync(&cvol) == 1 && cd.vbr_writes == 0u && vd_flag_on_disk(&cd));
+        assert(fclose(cf) == 0);
+    }
+
+    /* A metadata change that fails part-way (the directory entry is gone, the free of its clusters hits a write
+     * error) keeps the flag for the rest of the mount, also after later operations succeed. On a copy: the leak is
+     * real, and fsck.exfat -n must stay clean on the main image. */
+    {
+        char fault_path[512];
+        snprintf(fault_path, sizeof(fault_path), "%s.fault", path);
+        exfat_writer_t pw;
+        assert(exfat_create_file(&vol, "/record", "LEAK.BIN", &pw) == 0);
+        for (int k = 0; k < 3; k++) {
+            assert(exfat_write(&pw, blk, sizeof(blk)) == 0);
+        }
+        assert(exfat_close_file(&pw) == 0);
+        assert(!vd_flag_on_disk(&d));
+        vd_copy_image(fp, fault_path);
+        assert(exfat_delete_file(&vol, "/record", "LEAK.BIN") == 0);
+
+        FILE *ff = fopen(fault_path, "r+b");
+        assert(ff != NULL);
+        vd_dev_t fd = { ff, vol.part_lba, 0u, 0u, 0, -1 };
+        blkdev_t fdev = { vd_read, vd_write, sectors, &fd };
+        exfat_vol_t fvol;
+        assert(exfat_mount(&fvol, &fdev) == 0 && exfat_dirty_at_mount(&fvol) == 0);
+        fd.fail_other_after = 1;                        /* the entry-set clear passes, the next write fails */
+        assert(exfat_delete_file(&fvol, "/record", "LEAK.BIN") != 0);
+        fd.fail_other_after = -1;
+        assert(fd.vbr_writes == 1u && vd_flag_on_disk(&fd) && exfat_sync(&fvol) == 1);
+        uint32_t free_ok = 0u, free_leak = 0u;          /* the flag tells the truth: clusters without an owner */
+        assert(exfat_count_free_scan(&vol, &free_ok) == 0);
+        assert(exfat_count_free_scan(&fvol, &free_leak) == 0 && free_leak < free_ok);
+        assert(exfat_mkdir(&fvol, "later") == 0);       /* later successes do not clear it */
+        assert(fd.vbr_writes == 1u && vd_flag_on_disk(&fd) && exfat_sync(&fvol) == 1);
+        assert(exfat_mount(&fvol, &fdev) == 0 && exfat_dirty_at_mount(&fvol) == 1);
+        assert(fclose(ff) == 0);
+    }
+
+    /* End state of the main image: flag clear, boot region untouched; the Makefile runs fsck.exfat -n on it */
+    assert(exfat_sync(&vol) == 0 && !vd_flag_on_disk(&d));
+    assert(file_read_sectors(fp, vol.part_lba, 24u, boot1) == 0);
+    assert(memcmp(boot0, boot1, sizeof(boot0)) == 0);
+    fclose(fp);
+    printf("  [PASS] exfat VolumeDirty (%s: clear after a clean session and before USB MSC, set during a recording "
+           "and after a power cut, 2 boot sector writes per session, a flag found at mount is kept)\n", path);
 }
 
 /* XREC protocol session (src/xrec_proto.c) over a simulated phone link. On the device the transport is the Bluedroid
@@ -6290,6 +6620,10 @@ static void test_m6_phase3_regressions(void)
                 .first_cluster = 127u,
                 .cur_cluster   = 129u,
             };
+            /* A boot sector at LBA 0 (part_lba): the free of the clusters sets VolumeDirty there first */
+            memcpy(&fbd.sec[0][3], "EXFAT   ", 8u);
+            fbd.sec[0][510] = 0x55u;
+            fbd.sec[0][511] = 0xAAu;
             fbd.sec[1][0]  = 0x85u;
             fbd.sec[1][32] = 0xC0u;
             put_le32(fbd.sec[2] + (127u * 4u), 128u);
@@ -6538,6 +6872,10 @@ int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
         run_exfat_img_test(argv[2]);
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--exfat-dirty-img") == 0) {
+        run_exfat_dirty_img_test(argv[2]);
         return 0;
     }
 
