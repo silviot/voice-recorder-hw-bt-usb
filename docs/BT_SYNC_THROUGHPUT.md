@@ -115,8 +115,12 @@ controller buffers are used), `rc4` (the ROM holds all ACL credits). The RFCOMM/
 
 Log budget: the capture keeps the first 4 KiB (8 KiB when the runs below were taken; it cannot grow: the bench image
 must keep the release RTOS heap floors of `sl6801_firm.ld`). One group is ~700 B, the BT vbat/mem/stack lines ~270 B
-per 30 s, the cpu/tasks/meas block ~650 B about every 150 s. **Use `secs=100 stat_secs=50`** (two groups) or
-`secs=120 stat_secs=60`, and check `BENCH LOGCAP lost=0`.
+per 30 s, the cpu/tasks/meas block ~650 B at the first status and about every 150 s, plus the boot and connect lines.
+The E0-E6 runs below (`secs=200 stat_secs=50`) filled 8 KiB, so at 4 KiB they keep only the first one or two groups:
+halving `secs` does not halve the log, because the preamble and the first cpu/tasks/meas block are a fixed cost. A
+4 KiB run length is not measured yet: on the first silicon run read `BENCH LOGCAP lost=` (the trailer always
+survives) and take the throughput result from the groups the file holds; the rest of the log is in the 4 KiB SRAM log
+ring (`tools/dev_cycle.py log`) until it wraps or the device reboots.
 
 ### New `SD:/BTBENCH.RUN` keys (phone mode; refused with `mode=hp`)
 

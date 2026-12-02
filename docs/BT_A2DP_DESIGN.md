@@ -940,7 +940,7 @@ tx_lost=N alloc_fail=N nocp_max_ms=N stall=N heap_min=N blk_max=N btc_stack_min=
 After every connect and every Role Change: `BENCH hp linkinfo role=M|S pkt_type=0x.... max_slots=N edr=0|1 mtu=N`.
 Peer addresses are cut to their last 3 bytes.
 
-**Long runs and the 8 KiB log (rev 3, review missing-mode 8).** `SD:/BTBENCH.LOG` keeps only the head of a 4 KiB capture
+**Long runs and the log capture (rev 3, review missing-mode 8).** `SD:/BTBENCH.LOG` keeps only the head of a 4 KiB capture
 (`bt_bench_fw.c`; 8 KiB until the bench image had to keep the release RTOS heap floors); a 600 s or 3600 s run at one
 status line per 30 s overflows it and would lose the final summary. For `secs` > 300 the status interval becomes 300 s,
 the bench job writes a fixed-size `BENCH hp summary` line (all maxima and counters) into space reserved at the end of

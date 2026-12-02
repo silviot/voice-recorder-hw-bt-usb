@@ -1194,7 +1194,10 @@ What the image does:
 Same one-shot file as phone mode (`SD:/BTBENCH.RUN`, read and deleted at boot; strict parser, `bt_port/bt_bench.h`).
 With `mode=hp` the boot opens the headphones screen and the run drives the session for `secs`, then stops BT and
 writes `SD:/BTBENCH.LOG` (4 KiB head of the log since the RTOS heap ratchet; the runs recorded in this file had
-8 KiB, so keep runs shorter than they did: `secs=60..90`). Stages:
+8 KiB). A shorter `secs` does not help here: the head fills during the first 15 s of once-per-second stats (~600 B/s)
+whatever `secs` is. The 8 KiB head filled after ~11 s of play, so 4 KiB holds the connect lines and only a few seconds
+of streaming; the later 15 s stats and `BENCH end` are in the SRAM log ring (`tools/dev_cycle.py log`, until it wraps
+or the device reboots). The trailer (`BENCH LOGCAP`, `BENCH final`) always survives. Stages:
 
 | `hp_stage` | Does | Exp |
 |---|---|---|
