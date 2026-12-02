@@ -3966,7 +3966,9 @@ static void run_bt_hp_screen(int bench)
                     openfw_log_puts(dir);
                     openfw_log_putc('/');
                     openfw_log_puts(name);
-                    openfw_log_putc('\n');
+                    /* a plugged wired jack plays beside the headset in output Headphones (route BOTH): say so, it
+                     * changes how the headset ring behaves during the run */
+                    openfw_log_puts(keys_read_hp_detect() ? " jack 1\n" : " jack 0\n");
                     g_ui_screen = UI_SCR_PLAYER;
                     {
                         uint8_t *z = (uint8_t *)&g_ui.play_file;

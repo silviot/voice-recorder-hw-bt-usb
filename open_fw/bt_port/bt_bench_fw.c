@@ -1404,6 +1404,7 @@ int bt_bench_hp_tick(uint32_t now, char *path, uint32_t cap)
         if (s_cfg.hp_stage == BT_BENCH_HP_TONE) {
             aout_set_mode(AOUT_MODE_HEADPHONES);
             aout_set_src_channels(1u);
+            aout_set_jack(0);   /* the tone measures the headset alone (the stored jack state is the last file's) */
             int r = aout_start(16000u, 24u);
             lbegin("hp tone");
             lku("hz", s_cfg.hp_tone_hz);
