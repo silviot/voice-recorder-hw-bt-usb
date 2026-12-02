@@ -20,7 +20,8 @@
  *       reconnect
  *   S9  headset forgets the key: a reconnect needs pairing, the window is closed -> Just Works refused (0036)
  *   S9b headset holds another key (SD card swap): Authentication Failure 0x05 on two reconnects -> PAIR_AGAIN, no
- *       further page (patch 0051 reports the refused stored key)
+ *       further page (patch 0051 reports the refused stored key); 260 play presses after that all say PAIR_AGAIN
+ *       (the refusal count saturates instead of wrapping)
  *   S10 teardown while STARTED with a frozen headset: < 2 s, no hard path; a second full start/READY/stop works
  *   S11 (STEP10 C3) the Just Works hook reads the RNG latch live (pool ran dry since the last poll: refused);
  *       (A3, patch 0042) a headset bonded with numeric comparison (MITM key) is re-paired by a keyless NoIO peer with its
@@ -1800,6 +1801,21 @@ int bth_headphones_scenario(const char *img_path)
         SCHECK(fake_peer.host_creates == cr0 && !UI().reconnecting && UI().msg == BT_HP_MSG_PAIR_AGAIN,
                "S9b: paged again after PAIR_AGAIN (creates %u -> %u, reconnecting %u, msg %u)", cr0,
                fake_peer.host_creates, UI().reconnecting, UI().msg);
+        /* the key stays after PAIR_AGAIN: each play press (connect without pairing) tries it once more and must say
+         * "Pair headset again" again. The refusal count saturates: before, the 254th press after PAIR_AGAIN wrapped the
+         * uint8_t to 0 and that press ended as "Connection failed" with the reconnects running again. */
+        bth_step_done();
+        bth_step("S9b play presses", 300000u);
+        uint32_t presses = 0u;
+        bool still = true;
+        for (; presses < 260u && still; presses++) {
+            uint32_t af = fake_peer.auth_fail;
+            still = bthx_call_fn(fn_connect_last_nopair, 0u, 2000u) == 0 && WAIT(fake_peer.auth_fail > af, 5000) &&
+                    WAIT(UI().link == BT_HP_LINK_NONE && !fake_peer.connected, 5000) &&
+                    UI().msg == BT_HP_MSG_PAIR_AGAIN && !UI().reconnecting;
+        }
+        SCHECK(still, "S9b: play press %u after PAIR_AGAIN: msg %u (want %u PAIR_AGAIN), reconnecting %u", presses,
+               UI().msg, BT_HP_MSG_PAIR_AGAIN, UI().reconnecting);
         bth_step_done();
         bth_rom_lock();
         fake_peer.mismatch_status = 0u;

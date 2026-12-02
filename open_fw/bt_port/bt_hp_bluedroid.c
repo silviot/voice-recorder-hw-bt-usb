@@ -1616,14 +1616,20 @@ static void on_auth(const ev_t *e)
         if (!win && s_cfg.last_valid && bda_eq(s_cfg.last, e->bda)) {
             if (!bonded(e->bda)) {
                 pair_again("authentication failed, no key");   /* a reconnect (no window) without a key cannot pair */
-            } else if ((e->a == ESP_BT_STATUS_AUTH_FAILURE || e->a == ESP_BT_STATUS_AUTH_REJECTED) &&
-                       ++s_rc_auth_fails >= HP_RC_AUTH_FAILS_MAX) {
-                /* The headset no longer accepts our key (reset, un-paired on its side, or another device with its
-                 * address). Bluedroid keeps the stored key (patch 0042: a failed authentication must not unpair the
-                 * real headset), so the "no key" test above never fires and every reconnect failed the same way, for
-                 * ever, as "Connection failed". Twice in a row (also across the session a play press starts): stop
-                 * and say what helps. The key stays: a play press or the status row still tries it. */
-                pair_again("the headset refused the stored key");
+            } else if (e->a == ESP_BT_STATUS_AUTH_FAILURE || e->a == ESP_BT_STATUS_AUTH_REJECTED) {
+                /* The headset no longer accepts our key (reset, un-paired on its side, holds another key for us:
+                 * Bluedroid patch 0051, or another device with its address). Bluedroid keeps the stored key (patch
+                 * 0042: a failed authentication must not unpair the real headset), so the "no key" test above never
+                 * fires and every reconnect failed the same way, for ever, as "Connection failed". Twice in a row
+                 * (also across the session a play press starts): stop and say what helps. The key stays: a play press
+                 * or the status row still tries it. Saturated: every later press says the same (a wrap to 0 made the
+                 * 254th one "Connection failed" with the reconnects running again). */
+                if (s_rc_auth_fails < HP_RC_AUTH_FAILS_MAX) {
+                    s_rc_auth_fails++;
+                }
+                if (s_rc_auth_fails >= HP_RC_AUTH_FAILS_MAX) {
+                    pair_again("the headset refused the stored key");
+                }
             }
         }
     }
