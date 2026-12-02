@@ -882,7 +882,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
 
         [UI_STR_SET_HSPROBE]       = "Headset-Test",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
-        [UI_STR_HSP_HINT]          = "Headset rein, Taste drücken",
+        [UI_STR_HSP_HINT]          = "Einstecken, Taste drücken",
         [UI_STR_HSP_PRESS_FMT]     = "Taste DRÜCKEN %u/5",
         [UI_STR_HSP_WAIT_FMT]      = "Warten · noch %u s",
         [UI_STR_HSP_PLUG_FMT]      = "Eingesteckt %s · Phase %u/3",
@@ -1381,9 +1381,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Początek listy",
         [UI_STR_TOAST_NO_BT]       = "Wersja bez Bluetooth",
 
-        [UI_STR_SET_HSPROBE]       = "Test słuch.",
+        [UI_STR_SET_HSPROBE]       = "Słuchawki",
         [UI_STR_DESC_HSPROBE]      = "Diagnostyka · HSPROBE.LOG",
-        [UI_STR_HSP_HINT]          = "Podłącz słuchawki i naciśnij",
+        [UI_STR_HSP_HINT]          = "Podłącz i naciśnij przycisk",
         [UI_STR_HSP_PRESS_FMT]     = "NACIŚNIJ przycisk %u/5",
         [UI_STR_HSP_WAIT_FMT]      = "Czekaj · jeszcze %u s",
         [UI_STR_HSP_PLUG_FMT]      = "Podłączone %s · faza %u/3",
@@ -2216,9 +2216,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Začátek seznamu",
         [UI_STR_TOAST_NO_BT]       = "Verze bez Bluetooth",
 
-        [UI_STR_SET_HSPROBE]       = "Test sluch.",
+        [UI_STR_SET_HSPROBE]       = "Sluchátka",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
-        [UI_STR_HSP_HINT]          = "Připoj sluchátka a stiskni",
+        [UI_STR_HSP_HINT]          = "Připoj a stiskni tlačítko",
         [UI_STR_HSP_PRESS_FMT]     = "STISKNI tlačítko %u/5",
         [UI_STR_HSP_WAIT_FMT]      = "Čekej · ještě %u s",
         [UI_STR_HSP_PLUG_FMT]      = "Připojeno %s · fáze %u/3",
@@ -2719,7 +2719,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
 
         [UI_STR_SET_HSPROBE]       = "Тест слуш.",
         [UI_STR_DESC_HSPROBE]      = "Диагностика · HSPROBE.LOG",
-        [UI_STR_HSP_HINT]          = "Включи слушалки, натисни",
+        [UI_STR_HSP_HINT]          = "Включи и натисни бутона",
         [UI_STR_HSP_PRESS_FMT]     = "НАТИСНИ бутона %u/5",
         [UI_STR_HSP_WAIT_FMT]      = "Изчакай · още %u s",
         [UI_STR_HSP_PLUG_FMT]      = "Включени %s · фаза %u/3",
@@ -2893,7 +2893,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_FOOTER]        = "BACK Oprește și salvează",
         [UI_STR_HSP_SAVED]         = "Salvat HSPROBE.LOG",
         [UI_STR_HSP_NO_SD]         = "Fără card SD · nesalvat",
-        [UI_STR_HSP_BUSY]          = "Oprește întâi înregistr.",
+        [UI_STR_HSP_BUSY]          = "Oprește întâi înreg.",
         [UI_STR_HSP_PLUG_YES]      = "DA",
         [UI_STR_HSP_PLUG_NO]       = "nu",
 
@@ -3053,7 +3053,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
 
         [UI_STR_SET_HSPROBE]       = "Тест наушн.",
         [UI_STR_DESC_HSPROBE]      = "Диагностика · HSPROBE.LOG",
-        [UI_STR_HSP_HINT]          = "Вставьте наушники, жмите",
+        [UI_STR_HSP_HINT]          = "Вставьте, нажмите кнопку",
         [UI_STR_HSP_PRESS_FMT]     = "НАЖМИТЕ кнопку %u/5",
         [UI_STR_HSP_WAIT_FMT]      = "Ждите · ещё %u s",
         [UI_STR_HSP_PLUG_FMT]      = "Подключены %s · фаза %u/3",
