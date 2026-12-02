@@ -16,7 +16,8 @@
  * position) when the headset comes or goes (docs/BT_A2DP_HP_SESSION.md "Output follows the headset"). */
 typedef enum {
     AOUT_MODE_SPEAKER = 0,   /* DAC: speaker or wired headphones, as today */
-    AOUT_MODE_HEADPHONES,    /* Bluetooth headset; the DAC (wired jack if plugged, else speaker) only as the fallback a
+    AOUT_MODE_HEADPHONES,    /* Bluetooth headset, plus the wired jack whenever one is plugged (aout_set_jack: route
+                              * BOTH, or the jack alone once the headset is gone); the speaker only as the fallback a
                               * play press allowed (aout_set_fallback_ok): never by itself */
     AOUT_MODE_BOTH,          /* DAC and headset together; the DAC is delayed by the headset's latency estimate */
 } aout_mode_t;
@@ -52,6 +53,26 @@ int          aout_fallback_ok(void);
  * headset): the player moves it to the headset when the stream becomes ready. */
 int          aout_bt_missing(void);
 
+/* ---- the wired jack in mode HEADPHONES (user request 2026-12-02; docs/BT_A2DP_DESIGN.md §3.1 R-14) ----
+ * A plugged jack is an output of its own: a file on the headset also plays on the jack (route BOTH, the ring's tap
+ * feeding the DAC as in mode BOTH, same volume policy), and the jack alone keeps the file going when the headset goes.
+ * The speaker is never part of it: the privacy rule above is about the loudspeaker. The player reports the debounced
+ * jack state; other modes only store it. */
+void         aout_set_jack(int plugged);   /* stored for aout_start() / aout_jack_follow(); never changes the route */
+/* Mode HEADPHONES, a file on the headset: bring the route in line with the stored jack state WITHOUT restarting the
+ * headset stream (no START / SUSPEND, no flush of the ring): BT + jack -> BOTH (the DAC started at dac_vol, the tap
+ * begins at the newest ring frame, so pump_dac holds the jack back until the headset reaches that frame: it joins in
+ * step); BOTH + no jack -> BT (the DAC stopped, the tap off; the headset reader is untouched). 1 = the route changed,
+ * 0 = nothing to do (other modes / routes), -1 = the jack cannot be added (ring in the DAC buffer, DAC start failed). */
+int          aout_jack_follow(uint8_t dac_vol);
+/* Mode HEADPHONES, the current file plays on the DAC for the jack alone (no headset stream, no play press behind it):
+ * it must stop when the jack goes (the player pauses), and the speaker amp never comes on for it. */
+int          aout_jack_only(void);
+/* The speaker amp may come on for the current route: never on the headset alone; in mode HEADPHONES only on the
+ * fallback a play press allowed, never for the jack's DAC (route BOTH, aout_jack_only) or with no route. Modes SPEAKER
+ * and BOTH: every route but the headset alone, as before. */
+int          aout_spk_ok(void);
+
 /* ---- headset binding (the BT headphones session, bt_hp, milestone H5) ---- */
 typedef struct {
     int  (*stream_ready)(void);    /* A2DP stream OPEN, STARTED or SUSPENDED */
@@ -68,6 +89,8 @@ typedef struct {
     uint32_t both_degraded, start_no_bt, ch_expand, dac_pump_frames, dac_pump_calls;
     uint32_t dac_resync_frames;   /* BOTH: tap frames dropped after the DAC ran dry (pump_dac) */
     uint32_t fallback_starts;     /* HEADPHONES: starts on the DAC that a play press allowed (no headset stream) */
+    uint32_t jack_adds, jack_drops;   /* HEADPHONES: the jack joined / left a headset file in place (aout_jack_follow) */
+    uint32_t jack_starts;         /* HEADPHONES: starts on the DAC for the jack alone (no headset stream, no press) */
 } aout_stats_t;
 void aout_get_stats(aout_stats_t *out);
 

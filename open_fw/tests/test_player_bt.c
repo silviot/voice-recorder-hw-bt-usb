@@ -100,6 +100,18 @@ static int dac_running;
 static int dac_restart;
 static unsigned dac_restart_at = ~0u, dac_starts;
 
+/* The wired jack (PB11, keys_read_hp_detect): jack_raw is the pin; jack_on_at / jack_off_at switch it at that
+ * virtual ms (a blip shorter than the player's 30 ms debounce must change nothing). The speaker amp: every switch-on
+ * is counted, and also those while the jack is in or the route is the headset alone. */
+static int jack_raw;
+static unsigned jack_on_at = ~0u, jack_off_at = ~0u;
+static unsigned pa_on_calls, pa_on_jack, pa_on_bt;
+/* audio_dac_start: silicon busy-waits ~50 ms in it on the app task (mdelay) while the BTC consumer keeps pulling;
+ * dac_start_cost_ms models that. Where (now, ring write index, headset reader) the last start happened. */
+static unsigned dac_start_cost_ms, dac_start_ms, dac_start_wr, dac_start_src;
+/* the jack added mid-file: it must never run ahead of what the headset already took from the ring */
+static unsigned jack_skew_from = ~0u, jack_ahead_max;
+
 static int16_t sample(unsigned frame, unsigned ch) { return (int16_t)((int)(frame % 30000) * (ch ? -1 : 1)); }
 
 static void advance(unsigned ms)
@@ -107,6 +119,8 @@ static void advance(unsigned ms)
     for (unsigned i = 0; i < ms; i++) {
         now_ms++;
         assert(now_ms < time_limit_ms);
+        if (now_ms == jack_on_at) jack_raw = 1;
+        if (now_ms == jack_off_at) jack_raw = 0;
         btc_run_ms();
         unsigned frames = RATE / 1000;
         if (dac_running && dac_next && dac_next < FRAMES && !dac_count) {
@@ -127,6 +141,11 @@ static void advance(unsigned ms)
             unsigned skew = dac_consumed > src_consumed ? dac_consumed - src_consumed : 0u;
             if (skew > max_skew) max_skew = skew;
         }
+        if (jack_skew_from != ~0u && dac_restart_at != ~0u && dac_consumed > jack_skew_from) {
+            unsigned heard = dac_restart_at + (dac_consumed - jack_skew_from);   /* the jack's current frame */
+            unsigned ahead = heard > src_consumed ? heard - src_consumed : 0u;
+            if (ahead > jack_ahead_max) jack_ahead_max = ahead;
+        }
     }
 }
 
@@ -137,6 +156,12 @@ int audio_dac_start(uint32_t rate, uint8_t level)
     dac_running = 1;
     dac_restart = 1;
     dac_starts++;
+    dac_start_ms = now_ms;
+    dac_start_wr = sink.wr;
+    dac_start_src = src_consumed;
+    if (dac_start_cost_ms) {
+        advance(dac_start_cost_ms);
+    }
     return 0;
 }
 int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
@@ -185,7 +210,14 @@ static int seen_dac_muted = 0;
 void audio_dac_set_mute(int m) { seen_dac_muted = m; }
 void audio_dac_set_volume(uint8_t v, uint16_t d) { (void)d; dac_level = v; }
 void audio_dac_stop(void) { dac_running = 0; dac_count = 0; }
-void audio_pa_set(int on) { (void)on; }
+void audio_pa_set(int on)
+{
+    if (on) {
+        pa_on_calls++;
+        pa_on_jack += jack_raw != 0;
+        pa_on_bt += aout_route() == AOUT_ROUTE_BT;
+    }
+}
 
 /* ---- headphones session: configurable keys, events & mute tracking ---- */
 void bt_hp_poll(void) { }
@@ -233,6 +265,8 @@ static int toast_spk_only;   /* a render showed the "speaker only" toast */
 static int toast_connected;  /* a render showed "Headset connected" (the file moved to the headset) */
 static int saw_pause;        /* a render showed the file paused */
 static int toast_pair_again; /* a render showed "Pair headset again" */
+static int toast_jack_paused;   /* a render showed "Headphones out · paused" (the jack unplug pause) */
+static int toast_disconnected;  /* a render showed "Headset disconnected" */
 
 /* ---- file, UI, keys, board ---- */
 int exfat_find_path(const exfat_vol_t *vol, const char *path, exfat_entry_t *ent)
@@ -268,6 +302,8 @@ void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
     if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_SPK_ONLY)) == 0) toast_spk_only = 1;
     if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_CONNECTED)) == 0) toast_connected = 1;
     if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_PAIR_AGAIN)) == 0) toast_pair_again = 1;
+    if (strcmp(m->toast_msg, ui_tr_lang(m->cfg.lang, UI_STR_TOAST_HP_PAUSED)) == 0) toast_jack_paused = 1;
+    if (strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_DISCONNECTED)) == 0) toast_disconnected = 1;
     if (m->play_state == 1u) saw_pause = 1;
     if (bt_tick_hook) bt_tick_hook(m);
     advance(2);
@@ -284,7 +320,7 @@ uint32_t millis(void) { return now_ms; }
 void wdt_feed(void) { }
 void mdelay(uint32_t ms) { advance(ms); }
 int keys_read_rec_switch(void) { return exit_on_eof ? ended : 0; }
-int keys_read_hp_detect(void) { return 0; }
+int keys_read_hp_detect(void) { return jack_raw; }
 uint16_t keys_read_adc(void) { return 0; }
 key_id_t keys_decode(uint16_t raw) { (void)raw; return KEY_NONE; }
 int keys_event_pending(void) { return dev_q.head != dev_q.tail; }
@@ -788,7 +824,305 @@ static int run_file(ui_model_t *m, aout_mode_t mode, int ready, int fallback_ok)
     aout_set_mode(mode);
     aout_set_fallback_ok(fallback_ok);
     bt_ready = ready;
+    pa_on_calls = pa_on_jack = pa_on_bt = 0;
+    toast_jack_paused = toast_disconnected = 0;
+    jack_skew_from = ~0u;
+    jack_ahead_max = 0;
     return openfw_play_file_ui(&vol, "/record", "test.wav", m);
+}
+
+/* ---- output Headphones and the wired jack (user request 2026-12-02) ---- */
+static void jack_cleanup(void)
+{
+    jack_raw = 0;
+    jack_on_at = jack_off_at = ~0u;
+    dac_start_cost_ms = 0;
+    bt_tick_hook = NULL;
+    exit_on_eof = 1;
+    bt_ready = 1;
+    abs_vol = 0;
+    bt_vol31 = 18u;
+    aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+    aout_set_src_channels(2u);
+}
+
+/* 1. The headset streams, a jack is plugged at 1 s: after the 30 ms debounce the jack joins in place (one DAC start,
+ * no flush of the headset ring, no pause) and never runs ahead of the headset; a 10 ms blip earlier changes nothing. */
+static int jp_stage;
+static unsigned jp_gen, jp_t0;
+static void jack_plug_hook(const ui_model_t *m)
+{
+    switch (jp_stage) {
+    case 0:
+        assert(aout_route() == AOUT_ROUTE_BT && dac_starts == 0u);   /* also across the blip at 500 ms */
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            jp_gen = HP_LD(&sink.flush_gen);
+            jack_raw = 1;
+            jp_t0 = now_ms;
+            jack_skew_from = dac_consumed;                           /* 0: the DAC never ran in this file */
+            jp_stage = 1;
+        }
+        break;
+    case 1:
+        if (aout_route() == AOUT_ROUTE_BOTH) {
+            assert(dac_starts == 1u && dac_start_ms >= jp_t0 + 30u && dac_start_ms <= jp_t0 + 200u);
+            jp_stage = 2;
+        } else {
+            assert(aout_route() == AOUT_ROUTE_BT && now_ms - jp_t0 < 300u);
+        }
+        break;
+    default:
+        assert(aout_route() == AOUT_ROUTE_BOTH && dac_starts == 1u && m->play_state != 1u);
+        assert(HP_LD(&sink.flush_gen) == jp_gen);                    /* the headset ring was never flushed */
+        break;
+    }
+}
+
+/* 3. Headset + jack, the jack pulled at 1 s: the jack stops, the headset plays on (no pause, no toast, no flush). */
+static int ju_stage;
+static unsigned ju_gen, ju_t0;
+static void jack_unplug_hook(const ui_model_t *m)
+{
+    switch (ju_stage) {
+    case 0:
+        assert(aout_route() == AOUT_ROUTE_BOTH);
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            ju_gen = HP_LD(&sink.flush_gen);
+            jack_raw = 0;
+            ju_t0 = now_ms;
+            ju_stage = 1;
+        }
+        break;
+    case 1:
+        if (aout_route() == AOUT_ROUTE_BT) {
+            assert(!dac_running && now_ms - ju_t0 >= 30u);
+            ju_stage = 2;
+        } else {
+            assert(aout_route() == AOUT_ROUTE_BOTH && now_ms - ju_t0 < 300u);
+        }
+        break;
+    default:
+        assert(aout_route() == AOUT_ROUTE_BT && m->play_state != 1u && !dac_running);
+        assert(HP_LD(&sink.flush_gen) == ju_gen);
+        break;
+    }
+}
+
+/* 4. Headset + jack, the headset goes at 1 s (link lost, or the session stops: aout_bt_attach(NULL)): the jack goes on
+ * alone at the heard position, never the speaker. back: the headset returns at 2 s and joins again. unplug: the jack
+ * is pulled at 2 s: pause, the route dropped, nothing (no speaker) for 2 s without a key. */
+static int jl_stage, jl_detach, jl_back;
+static unsigned jl_t0;
+static void jack_hs_lost_hook(const ui_model_t *m)
+{
+    switch (jl_stage) {
+    case 0:
+        assert(aout_route() == AOUT_ROUTE_BOTH);
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            bt_ready = 0;
+            if (jl_detach) {
+                aout_bt_attach(NULL, NULL, NULL, 0);
+            } else {
+                pending_bt_pev = BT_HP_PEV_LINK_LOST;
+            }
+            jl_stage = 1;
+        }
+        break;
+    case 1:
+        assert(m->play_state == 0u && aout_route() == AOUT_ROUTE_DAC && aout_jack_only() && m->play_bt_audio == 0u);
+        assert(toast_disconnected && !toast_spk_only);
+        assert(dac_level == 12u);                                    /* the level the jack had with the headset */
+        if (m->play_pos_ms >= 2000u) {
+            if (jl_back) {
+                bt_ready = 1;
+            } else {
+                jack_raw = 0;
+            }
+            jl_t0 = now_ms;
+            jl_stage = 2;
+        }
+        break;
+    case 2:
+        if (jl_back) {
+            if (aout_route() == AOUT_ROUTE_BOTH) {
+                assert(m->play_state == 0u && toast_connected);
+                jl_stage = 3;
+            }
+        } else if (m->play_state == 1u) {
+            assert(aout_route() == AOUT_ROUTE_NONE && !dac_running && toast_jack_paused);
+            jl_t0 = now_ms;
+            jl_stage = 3;
+        }
+        assert(now_ms - jl_t0 < 300u || jl_stage == 3);
+        break;
+    case 3:
+        if (!jl_back) {
+            assert(m->play_state == 1u && aout_route() == AOUT_ROUTE_NONE && !dac_running);
+            if (now_ms - jl_t0 >= 2000u) {
+                bt_push_dev_key(KEY_BACK, 1u);
+                bt_push_dev_key(KEY_BACK, 0u);
+                jl_stage = 4;
+            }
+        } else {
+            assert(aout_route() == AOUT_ROUTE_BOTH);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* Output Both is unchanged: pulling the jack pauses both (the speaker would come on otherwise). */
+static int jb_stage;
+static void both_jack_unplug_hook(const ui_model_t *m)
+{
+    if (jb_stage == 0) {
+        assert(aout_route() == AOUT_ROUTE_BOTH);
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            jack_raw = 0;
+            jb_stage = 1;
+        }
+    } else if (jb_stage == 1 && m->play_state == 1u) {
+        assert(toast_jack_paused && aout_route() == AOUT_ROUTE_BOTH);
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        jb_stage = 2;
+    }
+}
+
+static void test_headphones_jack(void)
+{
+    /* 1 + 5: plug mid-play, in place; mono and stereo rings; the jack at min(shared volume, hp_vol): a headset at 18
+     * with hp_vol 12 comes down to 12 (one volume), a headset at 18 with hp_vol 25 keeps 18 (absolute volume: the
+     * headset's gain stays at unity). audio_dac_start costs 55 ms of app time, as on silicon. */
+    for (int v = 0; v < 4; v++) {
+        static ui_model_t m;
+        unsigned ch = 1u + (unsigned)(v & 1);
+        int high_hp = v >= 2;
+        make_file(ch);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = high_hp ? 25 : 12;
+        bt_vol31 = 18u;
+        abs_vol = high_hp;
+        jp_stage = 0;
+        jack_on_at = 500u;                   /* a 10 ms blip: below the 30 ms debounce */
+        jack_off_at = 510u;
+        dac_start_cost_ms = 55u;
+        bt_tick_hook = jack_plug_hook;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+        advance(50);
+        printf("headphones + jack plugged (%s, hp_vol %u): headset %u/%u pads %u, jack from %u (ring wr %u at the "
+               "plug) to %u, ahead max %u, level %u, bt_vol %u, gain %u\n", ch == 1 ? "mono" : "stereo",
+               (unsigned)m.cfg.hp_vol, src_consumed, (unsigned)FRAMES, mid_pads(), dac_restart_at, dac_start_wr,
+               dac_next, jack_ahead_max, dac_level, (unsigned)bt_vol31, (unsigned)seen_gain);
+        assert(jp_stage == 2 && ended && !saw_pause && !toast_jack_paused);
+        assert(src_consumed == FRAMES && mid_pads() == 0u);   /* the headset never starved, got every frame */
+        assert(dac_starts == 1u && dac_restart_at == dac_start_wr && dac_next == FRAMES && dac_skipped == 0u);
+        assert(jack_ahead_max == 0u);
+        assert(pa_on_calls == 0u);                             /* the speaker amp never came on */
+        if (!high_hp) {
+            assert(dac_level == 12u && bt_vol31 == 12u && m.play_bt_vol == 12u && seen_gain == 990u);
+        } else {
+            assert(dac_level == 18u && bt_vol31 == 18u && m.play_bt_vol == 18u && seen_gain == 32768u);
+        }
+        jack_cleanup();
+    }
+    puts("[OK] Headphones, jack plugged mid-play: after the 30 ms debounce the jack joins in place (no headset gap, no "
+         "flush, no pause), from the newest frame, never ahead; volume min(headset, hp_vol); speaker amp never on");
+
+    /* 2: the jack already in at the start, the resume of the next file and an autoplay next file: headset + jack */
+    {
+        static ui_model_t m;
+        make_file(2);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        m.play_autoplay = 1u;
+        m.play_has_next = 1u;
+        jack_raw = 1;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == PLAYER_RC_AUTO_NEXT);
+        advance(50);
+        assert(seen_route == AOUT_ROUTE_BOTH && dac_starts == 1u && dac_restart_at == 0u);
+        assert(src_consumed == FRAMES && mid_pads() == 0u && dac_submitted == FRAMES && dac_next == FRAMES);
+        assert(dac_level == 12u && bt_vol31 == 12u && pa_on_calls == 0u);
+        m.play_file.resume_sec = 1u;                           /* the next one resumes at 0:01 */
+        m.play_autoplay = 0u;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+        assert(seen_route == AOUT_ROUTE_BOTH && dac_starts == 1u && dac_restart_at == (unsigned)RATE);
+        assert(dac_next == FRAMES && pa_on_calls == 0u);
+        jack_cleanup();
+    }
+    puts("[OK] Headphones, jack in at the start / resume / autoplay next file: headset + jack, speaker amp never on");
+
+    /* 3: unplug while headset + jack play */
+    for (unsigned ch = 1; ch <= 2; ch++) {
+        static ui_model_t m;
+        make_file(ch);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        jack_raw = 1;
+        ju_stage = 0;
+        bt_tick_hook = jack_unplug_hook;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+        advance(50);
+        assert(ju_stage == 2 && ended && !saw_pause && !toast_jack_paused && !toast_spk_only);
+        assert(src_consumed == FRAMES && mid_pads() == 0u && dac_next < FRAMES);
+        assert(pa_on_calls == 0u && dac_starts == 1u);
+        jack_cleanup();
+    }
+    puts("[OK] Headphones, jack pulled while headset + jack play: the jack stops, the headset plays on (no pause, no "
+         "toast, no flush), speaker amp never on");
+
+    /* 4: the headset goes while headset + jack play: the jack goes on alone; back -> both again; unplug -> paused */
+    for (int c = 0; c < 4; c++) {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        jack_raw = 1;
+        jl_stage = 0;
+        jl_detach = c & 1;
+        jl_back = c < 2 && !jl_detach;
+        if (c == 1) {
+            continue;                                          /* the session stopped: nothing to come back to */
+        }
+        bt_tick_hook = jack_hs_lost_hook;
+        exit_on_eof = jl_back;
+        int rc = run_file(&m, AOUT_MODE_HEADPHONES, 1, 0);
+        printf("headphones + jack, headset lost (%s%s): stage %d, jack to %u, level %u, speaker amp on %u\n",
+               jl_detach ? "session stop" : "link lost", jl_back ? ", back" : ", jack pulled", jl_stage, dac_next,
+               dac_level, pa_on_calls);
+        if (jl_back) {
+            assert(rc == 2 && ended && jl_stage == 3 && !saw_pause && dac_next == FRAMES);
+            assert(dac_level == 12u);                          /* the jack kept its level throughout */
+        } else {
+            assert(rc == 0 && jl_stage == 4 && m.play_state == 1u && toast_jack_paused && !dac_running);
+        }
+        assert(pa_on_calls == 0u);
+        jack_cleanup();
+    }
+    puts("[OK] Headphones, headset lost (link or session) while headset + jack play: the jack goes on alone at the "
+         "level it had; the headset back -> both again; the jack then pulled -> paused, no speaker without a key");
+
+    /* Output Both unchanged: jack pulled -> paused */
+    {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        jack_raw = 1;
+        jb_stage = 0;
+        bt_tick_hook = both_jack_unplug_hook;
+        exit_on_eof = 0;
+        assert(run_file(&m, AOUT_MODE_BOTH, 1, 0) == 0);
+        assert(jb_stage == 2 && m.play_state == 1u && pa_on_calls == 0u);
+        jack_cleanup();
+    }
+    puts("[OK] Both unchanged: pulling the jack pauses both outputs");
 }
 
 static int susp_prev_stage = 0;
@@ -1371,5 +1705,7 @@ int main(void)
     }
     puts("[OK] Headphones, rounding headset: VOL+ steps 60 -> 70 -> 80 -> 90 -> 100 % from the level sent, the "
          "headset's echo is not a change, a volume the user sets on the headset is still followed");
+
+    test_headphones_jack();
     return 0;
 }

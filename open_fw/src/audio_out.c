@@ -8,6 +8,13 @@
  * reader by (q_bt - ring) - q_dac. That trail is capped at half the ring so the headset never starves on a full ring:
  * with the default 150 ms latency estimate a 32 KiB ring covers it for every source up to 48 kHz stereo (8192 frames,
  * 85 ms per half at 48 kHz: there the DAC runs early by the rest; best effort, docs/BT_A2DP_DESIGN.md live log).
+ *
+ * Mode HEADPHONES with a wired jack (user request 2026-12-02): the same BOTH route, entered at aout_start() when the
+ * jack is plugged, or in place while the headset already streams (aout_jack_follow: the DAC starts and the tap opens
+ * at the newest ring frame; the headset's reader, the ring contents and the stream state are not touched, so the
+ * headset hears no gap). The tap then trails the headset reader exactly as above, so the jack joins in step. An
+ * unplug closes the tap and stops the DAC in place (back to BT). The speaker never plays in this mode without a play
+ * press (aout_spk_ok).
  * SPDX-License-Identifier: MIT */
 #include "audio_out.h"
 #include <string.h>
@@ -50,6 +57,9 @@ static struct {
     uint8_t               ring_is_dac_buf;
     uint8_t               next_ch;
     uint8_t               fallback_ok;   /* aout_set_fallback_ok: a play press allows the DAC in mode HEADPHONES */
+    uint8_t               jack;          /* aout_set_jack: the wired jack is plugged (debounced by the player) */
+    uint8_t               dac_spk;       /* route DAC may use the speaker: 0 = mode HEADPHONES, the jack alone */
+    uint8_t               muted;         /* aout_set_mute since the last start (a DAC joining in place follows it) */
     uint32_t              lost_tap;      /* BOTH -> DAC by a detach: tap frames the DAC never got (still unheard on
                                           * the speaker): counted as queued until the next start / flush / stop */
     int16_t              *tap_buf;
@@ -91,6 +101,27 @@ int aout_bt_missing(void)
     return g_ao.mode != AOUT_MODE_SPEAKER && g_ao.route == AOUT_ROUTE_DAC;
 }
 
+void aout_set_jack(int plugged)
+{
+    g_ao.jack = plugged ? 1u : 0u;
+}
+
+int aout_jack_only(void)
+{
+    return g_ao.mode == AOUT_MODE_HEADPHONES && g_ao.route == AOUT_ROUTE_DAC && !g_ao.dac_spk;
+}
+
+int aout_spk_ok(void)
+{
+    if (g_ao.route == AOUT_ROUTE_BT) {
+        return 0;
+    }
+    if (g_ao.mode == AOUT_MODE_HEADPHONES) {
+        return g_ao.route == AOUT_ROUTE_DAC && g_ao.dac_spk;   /* the fallback a play press allowed, nothing else */
+    }
+    return 1;
+}
+
 void aout_bt_attach(void *tx, void *sink, const aout_bt_link_t *link, int ring_is_dac_buf)
 {
     if (link == NULL || tx == NULL || sink == NULL) {
@@ -104,6 +135,9 @@ void aout_bt_attach(void *tx, void *sink, const aout_bt_link_t *link, int ring_i
              * in aout_queued_frames) so the speaker does not jump ahead; the BTC tick is stopped before this */
             g_ao.lost_tap = hp_sink_tap_avail(g_ao.sink);
             g_ao.route = AOUT_ROUTE_DAC;
+            if (g_ao.mode == AOUT_MODE_HEADPHONES) {
+                g_ao.dac_spk = 0u;   /* that DAC was the wired jack's: still never the speaker */
+            }
         }
         g_ao.tx = NULL;
         g_ao.sink = NULL;
@@ -126,40 +160,53 @@ static int bt_usable(void)
     return g_ao.link && g_ao.tx && g_ao.sink && g_ao.link->stream_ready && g_ao.link->stream_ready();
 }
 
+/* BOTH can run: the ring has its own storage and the tap's DAC chunk buffer exists. Counts both_degraded if not. */
+static int tap_ready(void)
+{
+    if (g_ao.ring_is_dac_buf) {
+        g_ao.st.both_degraded++;   /* the ring lives in the DAC's buffer: the DAC cannot run */
+        return 0;
+    }
+    if (g_ao.tap_buf == NULL) {
+#ifndef AOUT_HOST_TEST
+        g_ao.tap_buf = s_tap_buf;
+#else
+        g_ao.tap_buf = (int16_t *)aout_alloc(AOUT_TAP_FRAMES * 2u * sizeof(int16_t));
+        if (g_ao.tap_buf == NULL) {
+            g_ao.st.both_degraded++;
+            return 0;
+        }
+#endif
+    }
+    return 1;
+}
+
 int aout_start(uint32_t src_rate, uint8_t vol)
 {
     aout_route_t r = AOUT_ROUTE_DAC;
     g_ao.lost_tap = 0u;
+    g_ao.muted = 0u;
+    g_ao.dac_spk = 1u;
     if (src_rate < 8000u || src_rate > 192000u) {
         g_ao.route = AOUT_ROUTE_NONE;
         return -1;
     }
     if (g_ao.mode == AOUT_MODE_HEADPHONES) {
         if (bt_usable()) {
-            r = AOUT_ROUTE_BT;
+            r = (g_ao.jack && tap_ready()) ? AOUT_ROUTE_BOTH : AOUT_ROUTE_BT;   /* plus the wired jack if plugged */
         } else if (g_ao.fallback_ok) {
             g_ao.st.fallback_starts++;   /* a play press allowed the DAC: wired jack if plugged, else the speaker */
+        } else if (g_ao.jack) {
+            g_ao.dac_spk = 0u;           /* the wired jack alone (no headset, no press): wired headphones, never the
+                                          * speaker; it stops when the jack goes (aout_jack_only, player.c) */
+            g_ao.st.jack_starts++;
         } else {
             g_ao.st.start_no_bt++;
             g_ao.route = AOUT_ROUTE_NONE;
             return -1;   /* no stream and no play press behind this start: never the speaker by itself */
         }
     } else if (g_ao.mode == AOUT_MODE_BOTH && bt_usable()) {
-        r = AOUT_ROUTE_BOTH;
-        if (g_ao.ring_is_dac_buf) {
-            r = AOUT_ROUTE_BT;   /* the ring lives in the DAC's buffer: the DAC cannot run */
-            g_ao.st.both_degraded++;
-        } else if (g_ao.tap_buf == NULL) {
-#ifndef AOUT_HOST_TEST
-            g_ao.tap_buf = s_tap_buf;
-#else
-            g_ao.tap_buf = (int16_t *)aout_alloc(AOUT_TAP_FRAMES * 2u * sizeof(int16_t));
-            if (g_ao.tap_buf == NULL) {
-                r = AOUT_ROUTE_BT;
-                g_ao.st.both_degraded++;
-            }
-#endif
-        }
+        r = tap_ready() ? AOUT_ROUTE_BOTH : AOUT_ROUTE_BT;
     }
     if (r == AOUT_ROUTE_DAC || r == AOUT_ROUTE_BOTH) {
         if (audio_dac_start(src_rate, vol) != 0) {
@@ -176,6 +223,35 @@ int aout_start(uint32_t src_rate, uint8_t vol)
         g_ao.fallback_ok = 0u;   /* audio reached the headset: only a new play press may bring it to the speaker */
     }
     g_ao.route = r;
+    return 0;
+}
+
+int aout_jack_follow(uint8_t dac_vol)
+{
+    if (g_ao.mode != AOUT_MODE_HEADPHONES || g_ao.sink == NULL) {
+        return 0;
+    }
+    if (g_ao.jack && g_ao.route == AOUT_ROUTE_BT) {
+        /* the headset keeps streaming: only the DAC starts (about 50 ms of mdelay on the app task, which the ring
+         * covers: the BTC tick, priority 4, preempts it and keeps draining) and the tap opens at wr */
+        if (!tap_ready() || audio_dac_start(hp_sink_src_rate(g_ao.sink), dac_vol) != 0) {
+            return -1;
+        }
+        audio_dac_set_mute(g_ao.muted);
+        hp_sink_tap_enable(g_ao.sink, 1);
+        g_ao.route = AOUT_ROUTE_BOTH;
+        g_ao.st.jack_adds++;
+        return 1;
+    }
+    if (!g_ao.jack && g_ao.route == AOUT_ROUTE_BOTH) {
+        /* what the tap still held for the jack is dropped with it (nobody listens there any more); the headset's
+         * reader, its ring frames and the stream are untouched */
+        hp_sink_tap_enable(g_ao.sink, 0);
+        audio_dac_stop();
+        g_ao.route = AOUT_ROUTE_BT;
+        g_ao.st.jack_drops++;
+        return 1;
+    }
     return 0;
 }
 
@@ -308,6 +384,7 @@ uint32_t aout_queued_frames(void)
 
 void aout_set_mute(int muted)
 {
+    g_ao.muted = muted ? 1u : 0u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_set_mute(muted);
     }
