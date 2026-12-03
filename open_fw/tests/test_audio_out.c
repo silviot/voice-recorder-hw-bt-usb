@@ -752,6 +752,103 @@ static void test_jack_refill_gate(void)
     aout_set_jack(0);
 }
 
+/* Lockstep R1/R2 and dac_dry reset:
+ * - R1 (fast DAC clock in lockstep): 16 kHz mono on 16 KiB ring, DAC 0.5 % fast (-5000 ppm) for 8 s: hysteresis keeps
+ *   2 slots queued instead of stuttering at q_dac == 0 (at most a couple of clean re-alignments, alignment stays <= 40 ms).
+ * - R2 (slow DAC clock in lockstep): 16 kHz mono on 16 KiB ring, DAC 2 % slow (+20000 ppm) for 20 s: when the DAC
+ *   queue fills, lockstep trims the tap trail so the headset never starves (pad_pcm == 0).
+ * - dac_dry counter: intentional aout_flush() and in-place unplug+replug (aout_jack_follow) never count as a dry gap. */
+static void test_lockstep_drift_and_dry(void)
+{
+    /* R1: fast DAC clock in lockstep */
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_fallback_ok(0);
+    aout_set_jack(1);
+    aout_set_src_channels(1);
+    g_jch = 1;
+    g_ready = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    CHECK(aout_start(16000, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "R1 start");
+    write_some(1);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    aout_stats_t s0, s1;
+    aout_get_stats(&s0);
+    uint32_t pad0 = T.st.pad_pcm;
+    g_dac_dry_ms = 0;
+    g_dac_slow_ppm = -5000;   /* DAC 0.5 % fast: 80 frames/s */
+    int32_t worst = 0;
+    for (int ms = 0; ms < 8000; ms++) {
+        run_ms(1, 1);
+        if (ms % 10 == 0) {
+            double bt_heard = g_acked_sbc * 128.0 / 3.0 - 150 * 16;
+            int32_t diff = (int32_t)((double)D.played - bt_heard);
+            if (abs(diff) > worst) worst = abs(diff);
+        }
+    }
+    g_dac_slow_ppm = 0;
+    aout_get_stats(&s1);
+    printf("  lockstep R1 (16 kHz mono, DAC 0.5 %% fast, 8 s): dry edges %u (%u ms), worst offset %.1f ms, pads %u\n",
+           s1.dac_dry - s0.dac_dry, g_dac_dry_ms, worst / 16.0, T.st.pad_pcm - pad0);
+    CHECK(s1.dac_dry - s0.dac_dry <= 4u, "R1: too many dry edges (%u; stutter without hysteresis)",
+          s1.dac_dry - s0.dac_dry);
+    CHECK(worst <= 16 * 40, "R1: alignment worst %d frames (> 40 ms)", worst);
+    CHECK(T.st.pad_pcm == pad0, "R1: headset starved (%u)", T.st.pad_pcm - pad0);
+
+    /* dac_dry reset on aout_flush() and aout_jack_follow() unplug+replug */
+    run_ms(500, 1);
+    aout_get_stats(&s0);
+    aout_flush();
+    run_ms(500, 1);
+    aout_get_stats(&s1);
+    CHECK(s1.dac_dry == s0.dac_dry, "aout_flush falsely incremented dac_dry (%u)", s1.dac_dry - s0.dac_dry);
+    aout_set_jack(0);
+    CHECK(aout_jack_follow(20, 0) == 1 && aout_route() == AOUT_ROUTE_BT, "unplug");
+    aout_set_jack(1);
+    CHECK(aout_jack_follow(20, 1) == 1 && aout_route() == AOUT_ROUTE_BOTH, "replug");
+    run_ms(500, 1);
+    aout_get_stats(&s0);
+    CHECK(s0.dac_dry == s1.dac_dry, "jack replug falsely incremented dac_dry (%u)", s0.dac_dry - s1.dac_dry);
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+
+    /* R2: slow DAC clock in lockstep (early == 0) must trim trail and never starve the headset */
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_jack(1);
+    aout_set_src_channels(1);
+    g_jch = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    CHECK(aout_start(16000, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "R2 start");
+    write_some(1);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    aout_get_stats(&s0);
+    pad0 = T.st.pad_pcm;
+    g_min_ring = ~0u;
+    g_dac_slow_ppm = 20000;   /* DAC 2 % slow: 320 frames/s -> 6400 frames over 20 s (> half of 8192-frame ring) */
+    run_ms(20000, 1);
+    g_dac_slow_ppm = 0;
+    aout_get_stats(&s1);
+    printf("  lockstep R2 (16 kHz mono, DAC 2 %% slow, 20 s): early %u, headset pads %u, min ring %u, resync %u\n",
+           s1.last_early, T.st.pad_pcm - pad0, g_min_ring, s1.dac_resync_frames - s0.dac_resync_frames);
+    CHECK(s1.last_early == 0u, "R2: stayed in lockstep (early %u)", s1.last_early);
+    CHECK(T.st.pad_pcm == pad0, "R2: lockstep slow DAC starved headset (%u pad frames)", T.st.pad_pcm - pad0);
+    CHECK(s1.dac_resync_frames > s0.dac_resync_frames, "R2: lockstep trimmed trail");
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    aout_set_jack(0);
+    aout_set_src_channels(2);
+    g_jch = 2;
+}
+
 int main(void)
 {
     test_routes();
@@ -766,6 +863,7 @@ int main(void)
     test_jack_drift();
     test_jack_bad_rate();
     test_jack_refill_gate();
+    test_lockstep_drift_and_dry();
     aout_set_mode(AOUT_MODE_SPEAKER);
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

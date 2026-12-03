@@ -38,10 +38,13 @@
 #define AOUT_TAP_FRAMES    512u   /* BOTH: DAC feed chunk */
 /* BOTH: a backlog beyond what the DAC queue takes at once (4 slots of one tap chunk), found with the DAC dry, is
  * dropped instead of played late (pump_dac) */
-#define AOUT_RESYNC_FRAMES (AUDIO_DAC_QUEUE_SLOTS * AOUT_TAP_FRAMES)
+#define AOUT_RESYNC_FRAMES    (AUDIO_DAC_QUEUE_SLOTS * AOUT_TAP_FRAMES)
+/* BOTH: lockstep hysteresis (frames the DAC may drift ahead of the headset while staying topped up to 2 slots;
+ * beyond this, feeding pauses so a fast DAC re-aligns cleanly in one step instead of stuttering at q_dac == 0) */
+#define AOUT_LOCK_HYST_FRAMES (AOUT_TAP_FRAMES / 2u)
 /* Mode HEADPHONES + jack: the tap trails the headset's ring reader (to keep the jack in step) only while the headset
  * keeps this much of the ring plus one tap chunk (pump_dac, hp_trail_max) */
-#define AOUT_HP_KEEP_MS    80u
+#define AOUT_HP_KEEP_MS       80u
 
 #ifndef AOUT_HOST_TEST
 static int16_t s_tap_buf[AOUT_TAP_FRAMES * 2u] OPENFW_SRAM_HI;
@@ -260,6 +263,7 @@ int aout_jack_follow(uint8_t dac_vol, int force)
         if (audio_dac_start(hp_sink_src_rate(g_ao.sink), dac_vol) != 0) {
             return -1;
         }
+        s_dac_was_dry = 1u;
         audio_dac_set_mute(g_ao.muted);
         hp_sink_tap_enable(g_ao.sink, 1);
         g_ao.route = AOUT_ROUTE_BOTH;
@@ -322,39 +326,64 @@ static void pump_dac(void)
             g_ao.st.last_early = (uint8_t)early;
             g_ao.st.early_flips++;
         }
+        uint32_t trail = lag > q_ring ? lag - q_ring : 0u;
         g_ao.st.last_behind = behind;
-        g_ao.st.last_trail  = lag > q_ring ? lag - q_ring : 0u;
+        g_ao.st.last_trail  = trail;
         if (q_dac == 0u && !g_ao.muted && !s_dac_was_dry) {
             g_ao.st.dac_dry++;
         }
         s_dac_was_dry = q_dac == 0u;
-        if (lag <= hold) {
-            return;
-        }
-        uint32_t n = lag - hold;
-        if (!early && q_dac == 0u && n > AOUT_RESYNC_FRAMES) {
-            /* The DAC ran dry (the app task was out longer than its 4 slots last: silicon 300-480 ms) while the
-             * headset kept reading. Played now, the backlog would leave the speaker late for good and keep the ring
-             * occupied behind the tap, so the headset starves after a few such gaps: drop it (the speaker already
-             * had its gap) and restart in step with the headset. */
-            hp_sink_tap_advance(s, n);
-            g_ao.st.dac_resync_frames += n;
-            return;
-        }
-        if (q_dac > 0u && q_ring > 0u && n < AOUT_TAP_FRAMES) {
-            return;   /* coalesce into full 512-frame chunks so the 4 DMA slots are not fragmented */
-        }
-        n = hp_sink_tap_peek(s, g_ao.tap_buf, n < AOUT_TAP_FRAMES ? n : AOUT_TAP_FRAMES);
-        int took = audio_dac_write_stereo(g_ao.tap_buf, n);
-        if (took <= 0) {
-            if (early) {
-                /* DAC queue full, the tap still behind the headset's reader by more than the headset can spare (a
-                 * gap longer than the DAC's slots, clock drift): the jack skips that, the headset keeps its share */
-                uint32_t most = hp_trail_max(s), trail = lag > q_ring ? lag - q_ring : 0u;
-                if (trail > most + AOUT_TAP_FRAMES) {
-                    hp_sink_tap_advance(s, trail - most);
-                    g_ao.st.dac_resync_frames += trail - most;
+        uint32_t want;
+        if (lag > hold) {
+            uint32_t n = lag - hold;
+            if (!early && q_dac == 0u && n > AOUT_RESYNC_FRAMES) {
+                /* The DAC ran dry (the app task was out longer than its 4 slots last: silicon 300-480 ms) while the
+                 * headset kept reading. Played now, the backlog would leave the speaker late for good and keep the
+                 * ring occupied behind the tap, so the headset starves after a few such gaps: drop it (the speaker
+                 * already had its gap) and restart in step with the headset. */
+                hp_sink_tap_advance(s, n);
+                g_ao.st.dac_resync_frames += n;
+                return;
+            }
+            if (!early && q_dac == 0u) {
+                /* Starting from dry in step (R1): feed up to a full chunk from trail (never past the headset's
+                 * reader) instead of a tiny excess n, so slot 0 does not immediately underrun; the next pass then
+                 * tops up slot 1 via the branch below. */
+                want = trail < AOUT_TAP_FRAMES ? trail : AOUT_TAP_FRAMES;
+            } else if (q_dac > 0u && q_ring > 0u && n < AOUT_TAP_FRAMES) {
+                if (!early && q_dac <= AOUT_TAP_FRAMES && trail >= AOUT_TAP_FRAMES) {
+                    /* Down to the active slot (R1): keep 2 full slots queued from trail (moving frames from tap to
+                     * DAC preserves trail + q_dac, i.e. alignment, and never overtakes the headset's reader). */
+                    want = AOUT_TAP_FRAMES;
+                } else {
+                    return;   /* coalesce into full 512-frame chunks so the 4 DMA slots are not fragmented */
                 }
+            } else {
+                want = n < AOUT_TAP_FRAMES ? n : AOUT_TAP_FRAMES;
+            }
+        } else if (!early && q_dac > 0u && q_dac <= AOUT_TAP_FRAMES && trail >= AOUT_TAP_FRAMES) {
+            /* Lockstep top-up with hysteresis (R1): moving a full chunk from tap to DAC leaves trail + q_dac
+             * (alignment) unchanged and keeps 2 slots queued so a slightly fast DAC clock does not repeatedly run
+             * dry at q_dac == 0; capped by behind so the tap never overtakes the headset reader. Beyond the
+             * hysteresis, feeding pauses until the DAC re-aligns cleanly. */
+            uint32_t hyst = behind < AOUT_LOCK_HYST_FRAMES ? behind : AOUT_LOCK_HYST_FRAMES;
+            if (lag + hyst < hold) {
+                return;
+            }
+            want = AOUT_TAP_FRAMES;
+        } else {
+            return;
+        }
+        uint32_t got = hp_sink_tap_peek(s, g_ao.tap_buf, want);
+        int took = audio_dac_write_stereo(g_ao.tap_buf, got);
+        if (took <= 0) {
+            /* DAC queue full (R2: both early and lockstep modes): if the tap has drifted behind the headset's reader
+             * by more than the headset can spare (slow DAC clock, repeated app stalls), drop the excess so the
+             * headset never starves. */
+            uint32_t most = (g_ao.mode == AOUT_MODE_HEADPHONES) ? hp_trail_max(s) : s->cap / 2u;
+            if (trail > most + AOUT_TAP_FRAMES) {
+                hp_sink_tap_advance(s, trail - most);
+                g_ao.st.dac_resync_frames += trail - most;
             }
             return;   /* DAC queue full */
         }
@@ -416,6 +445,7 @@ int aout_is_busy(void)
 void aout_flush(void)
 {
     g_ao.lost_tap = 0u;
+    s_dac_was_dry = 1u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_flush();
     }
@@ -477,6 +507,7 @@ void aout_set_volume(uint8_t vol, uint16_t dig)
 void aout_stop(void)
 {
     g_ao.lost_tap = 0u;
+    s_dac_was_dry = 1u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_stop();
     }

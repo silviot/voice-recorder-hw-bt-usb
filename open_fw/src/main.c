@@ -897,7 +897,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" nocp=");  openfw_log_u32(t->st.nocp_gap_max_ms);
     openfw_log_puts(" lat=");   openfw_log_u32(t->lat_ms);
     openfw_log_puts(" q=");     openfw_log_u32(t->sink ? hp_sink_queued(t->sink) : 0u);
-    openfw_log_putc('/');       openfw_log_u32(hp_tx_app_queued_frames(t));
+    openfw_log_putc('/');       openfw_log_u32(t->sink ? hp_tx_app_queued_frames(t) : 0u);
     openfw_log_puts(" e=");     openfw_log_u32(a.last_early);
     openfw_log_puts(" bh=");    openfw_log_u32(a.last_behind);
     openfw_log_puts(" tr=");    openfw_log_u32(a.last_trail);

@@ -1706,22 +1706,22 @@ static void on_auth(const ev_t *e)
  * bt_hp_set_vol31(), once. */
 static void on_tg_key(const ev_t *e)
 {
+    if (e->b != 0u) {                 /* press edges only; release lines wrap the 4 KiB log ring */
+        return;
+    }
     uint8_t k = BT_HP_KEY_NONE;
-    if (e->b == 0u) {                 /* press edges only */
-        switch (e->a) {
-        case ESP_AVRC_PT_CMD_PLAY:     k = g->tg_ps_known ? BT_HP_KEY_RESUME : BT_HP_KEY_PLAY; break;
-        case ESP_AVRC_PT_CMD_PAUSE:
-        case ESP_AVRC_PT_CMD_STOP:     k = BT_HP_KEY_PAUSE; break;
-        case ESP_AVRC_PT_CMD_FORWARD:  k = BT_HP_KEY_NEXT; break;
-        case ESP_AVRC_PT_CMD_BACKWARD: k = BT_HP_KEY_PREV; break;
-        case ESP_AVRC_PT_CMD_VOL_UP:   k = BT_HP_KEY_VOL_UP; break;
-        case ESP_AVRC_PT_CMD_VOL_DOWN: k = BT_HP_KEY_VOL_DOWN; break;
-        default: break;
-        }
+    switch (e->a) {
+    case ESP_AVRC_PT_CMD_PLAY:     k = g->tg_ps_known ? BT_HP_KEY_RESUME : BT_HP_KEY_PLAY; break;
+    case ESP_AVRC_PT_CMD_PAUSE:
+    case ESP_AVRC_PT_CMD_STOP:     k = BT_HP_KEY_PAUSE; break;
+    case ESP_AVRC_PT_CMD_FORWARD:  k = BT_HP_KEY_NEXT; break;
+    case ESP_AVRC_PT_CMD_BACKWARD: k = BT_HP_KEY_PREV; break;
+    case ESP_AVRC_PT_CMD_VOL_UP:   k = BT_HP_KEY_VOL_UP; break;
+    case ESP_AVRC_PT_CMD_VOL_DOWN: k = BT_HP_KEY_VOL_DOWN; break;
+    default: break;
     }
     lbegin("avrcp key");
     lkx("code", e->a, 2);
-    lku("rel", e->b);
     lku("key", k);
     lend();
     if (k != BT_HP_KEY_NONE) {
@@ -2074,7 +2074,7 @@ static void on_event(const ev_t *e)
     case EV_TG_CONN:
         g->tg_ps_reg = 0u;
         g->tg_ps_known = 0u;           /* a new (or no) AVRCP connection: a headset that never registers toggles */
-        g->tg_hdl = e->h;
+        g->tg_hdl = e->a ? e->h : ESP_A2D_INVALID_CONN_HDL;
         lbegin("avrcp tg");
         lku("conn", e->a);
         lend();
