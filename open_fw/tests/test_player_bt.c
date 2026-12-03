@@ -1093,6 +1093,85 @@ static void jack_hs_lost_tick(uint32_t now)
     }
 }
 
+/* 6 (review 2026-12-03 (2) #1 + #2): the headset alone plays, its link is lost (the file pauses, the route stays the
+ * headset's), the jack is plugged (it joins at once: the file is paused, muted), then OK on the device: ja_dark on the
+ * dark display (pocket lock), else with the display on. The file plays on the jack alone (aout_jack_only, never
+ * speaker-capable, no fallback permission), the speaker amp never comes on. The pin reads 0 for the pass of the press (a
+ * contact glitch, hidden by the debounce): the jack still starts at hp_vol, never at the higher spk_vol. */
+static int ja_stage, ja_dark;
+static unsigned ja_t0;
+static void jack_alone_press_hook(const ui_model_t *m)
+{
+    switch (ja_stage) {
+    case 0:
+        assert(aout_route() == AOUT_ROUTE_BT);
+        if (m->play_state == 0u && m->play_pos_ms >= 1000u) {
+            bt_ready = 0;
+            pending_bt_pev = BT_HP_PEV_LINK_LOST;
+            ja_stage = 1;
+        }
+        break;
+    case 1:
+        if (m->play_state == 1u) {
+            assert(aout_route() == AOUT_ROUTE_BT && toast_disconnected && dac_starts == 0u);
+            jack_raw = 1;
+            ja_t0 = now_ms;
+            ja_stage = 2;
+        }
+        break;
+    case 2:
+        if (aout_route() == AOUT_ROUTE_BOTH) {                       /* paused: no wait for a refilled ring */
+            assert(m->play_state == 1u && dac_starts == 1u && now_ms - ja_t0 < 100u);
+            ja_t0 = now_ms;
+            if (ja_dark) {
+                screen_off = 1;                                      /* OK once dark (going dark flushes keys) */
+            }
+            ja_stage = 3;
+        } else {
+            assert(now_ms - ja_t0 < 100u);
+        }
+        break;
+    case 3:
+        if (now_ms - ja_t0 >= 100u) {
+            assert(m->play_state == 1u);
+            bt_push_dev_key(KEY_ENTER, 1u);
+            bt_push_dev_key(KEY_ENTER, 0u);
+            jack_glitch_until = now_ms + 5u;                         /* every read of the next pass(es) */
+            ja_t0 = now_ms;
+            ja_stage = 4;
+        }
+        break;
+    case 4:
+        if (m->play_state == 0u) {
+            assert(aout_route() == AOUT_ROUTE_DAC && aout_jack_only() && !aout_spk_ok() && !aout_fallback_ok());
+            assert(dac_starts == 2u && dac_start_lvl == 12u && dac_level == 12u && !seen_dac_muted);
+            assert(pa_on_calls == 0u);
+            if (now_ms - ja_t0 >= 400u) {
+                screen_off = 0;                                      /* BACK needs the display on */
+                ja_stage = 98;
+            }
+        } else {
+            assert(now_ms - ja_t0 < 300u);
+        }
+        break;
+    case 98:
+        bt_push_dev_key(KEY_BACK, 1u);
+        bt_push_dev_key(KEY_BACK, 0u);
+        ja_stage = 99;
+        break;
+    default:
+        break;
+    }
+}
+static const ui_model_t *ja_m;
+static void jack_alone_press_tick(uint32_t now)
+{
+    (void)now;
+    if (screen_off) {
+        jack_alone_press_hook(ja_m);
+    }
+}
+
 /* Output Both is unchanged: pulling the jack pauses both (the speaker would come on otherwise). */
 static int jb_stage;
 static void both_jack_unplug_hook(const ui_model_t *m)
@@ -1265,6 +1344,34 @@ static void test_headphones_jack(void)
     puts("[OK] Headphones + jack volume: the jack at min(headset, hp_vol); the headset's level never lowered or saved "
          "by the jack; a VOL key moves the headset, the jack follows below hp_vol; the next file keeps the headset's "
          "level");
+
+    /* 6: the headset's link lost, the jack plugged, OK on the device (dark display / display on): the jack alone at
+     * hp_vol (a glitched pin read at the press changes nothing), never the speaker */
+    for (int dark = 1; dark >= 0; dark--) {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 20;                                    /* above hp_vol: a raw 0 at the press would show */
+        m.cfg.hp_vol = 12;
+        ja_stage = 0;
+        ja_dark = dark;
+        seen_dac_muted = 0;
+        bt_tick_hook = jack_alone_press_hook;
+        ja_m = &m;
+        m.play_tick_cb = jack_alone_press_tick;
+        exit_on_eof = 0;
+        int rc = run_file(&m, AOUT_MODE_HEADPHONES, 1, 0);
+        m.play_tick_cb = NULL;
+        printf("headphones, headset link lost, jack plugged, OK (%s): stage %d, jack to %u, start level %u, level %u, "
+               "speaker amp on %u\n", dark ? "dark display" : "display on", ja_stage, dac_next, dac_start_lvl,
+               dac_level, pa_on_calls);
+        assert(rc == 0 && ja_stage == 99);
+        assert(pa_on_calls == 0u && bt_set_vol_calls == 0u && !aout_fallback_ok());
+        jack_cleanup();
+    }
+    puts("[OK] Headphones, headset link lost then the jack plugged: OK on the dark display or with the display on plays "
+         "the jack alone (not speaker-capable, no fallback permission) at hp_vol, also with a glitched pin read at the "
+         "press; speaker amp never on");
 
     /* Output Both unchanged: jack pulled -> paused */
     {
