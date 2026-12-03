@@ -106,8 +106,10 @@ static unsigned dac_restart_at = ~0u, dac_starts;
  * is counted, and also those while the jack is in or the route is the headset alone. */
 static int jack_raw;
 static unsigned jack_on_at = ~0u, jack_off_at = ~0u;
-/* jack_glitch_until: the pin reads 0 before that virtual ms (a contact glitch the 30 ms debounce must hide). */
-static unsigned jack_glitch_until;
+/* jack_glitch_until: the pin reads 0 before that virtual ms (a contact glitch the 30 ms debounce must hide).
+ * jack_on_queued: the jack plugs once the headset's ring holds no more than that (after 1 s: the file's tail, which
+ * nobody refills any more); jack_plug_ms is when. */
+static unsigned jack_glitch_until, jack_on_queued, jack_plug_ms;
 static unsigned pa_on_calls, pa_on_jack, pa_on_bt;
 /* audio_dac_start: silicon busy-waits ~50 ms in it on the app task (mdelay) while the BTC consumer keeps pulling;
  * dac_start_cost_ms models that. Where (now, ring write index, headset reader) the last start happened. */
@@ -124,6 +126,11 @@ static void advance(unsigned ms)
         assert(now_ms < time_limit_ms);
         if (now_ms == jack_on_at) jack_raw = 1;
         if (now_ms == jack_off_at) jack_raw = 0;
+        if (jack_on_queued && now_ms > 1000u && hp_sink_queued(&sink) <= jack_on_queued) {
+            jack_raw = 1;
+            jack_plug_ms = now_ms;
+            jack_on_queued = 0;
+        }
         btc_run_ms();
         unsigned frames = RATE / 1000;
         if (dac_running && dac_next && dac_next < FRAMES && !dac_count) {
@@ -843,7 +850,7 @@ static void jack_cleanup(void)
 {
     jack_raw = 0;
     jack_on_at = jack_off_at = ~0u;
-    jack_glitch_until = 0;
+    jack_glitch_until = jack_on_queued = 0;
     dac_start_cost_ms = 0;
     bt_tick_hook = NULL;
     exit_on_eof = 1;
@@ -1172,6 +1179,27 @@ static void jack_alone_press_tick(uint32_t now)
     }
 }
 
+/* 7 (review 2026-12-03 (2) #3): the headset streams the file's tail, which nobody refills any more (the file is read
+ * to its end), and the jack is plugged with ~400 ms left in the ring: the ring never gets back above 7/8, so the jack
+ * waits past the 30 ms debounce and joins when the plug is 330 ms old (forced), not before. */
+static int jf_stage;
+static void jack_force_hook(const ui_model_t *m)
+{
+    (void)m;
+    if (jf_stage == 0 && jack_raw) {
+        jf_stage = 1;
+    }
+    if (jf_stage == 1) {
+        if (aout_route() == AOUT_ROUTE_BOTH) {
+            jf_stage = 2;
+        } else {
+            assert(aout_route() == AOUT_ROUTE_BT && dac_starts == 0u);
+            assert(hp_sink_free(&sink) > sink.cap / 8u);             /* the gate never opened by a refill */
+            assert(now_ms - jack_plug_ms < 345u);
+        }
+    }
+}
+
 /* Output Both is unchanged: pulling the jack pauses both (the speaker would come on otherwise). */
 static int jb_stage;
 static void both_jack_unplug_hook(const ui_model_t *m)
@@ -1372,6 +1400,30 @@ static void test_headphones_jack(void)
     puts("[OK] Headphones, headset link lost then the jack plugged: OK on the dark display or with the display on plays "
          "the jack alone (not speaker-capable, no fallback permission) at hp_vol, also with a glitched pin read at the "
          "press; speaker amp never on");
+
+    /* 7: the ring not refilled (the file's tail): the jack joins by force 330 ms after the plug. Mono: the ring holds
+     * 512 ms of 16 kHz (stereo 256 ms, which ends before 330 ms); the plug with 400 ms left (6400 frames, 78 %) */
+    {
+        static ui_model_t m;
+        make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10;
+        m.cfg.hp_vol = 12;
+        jf_stage = 0;
+        jack_plug_ms = 0;
+        jack_on_queued = 6400u;
+        bt_tick_hook = jack_force_hook;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+        advance(50);
+        printf("headphones + jack plugged on the file's tail: plug at %u ms, jack start at %u ms (+%u), stage %d\n",
+               jack_plug_ms, dac_start_ms, dac_start_ms - jack_plug_ms, jf_stage);
+        assert(jack_plug_ms != 0u && ended && !saw_pause && jf_stage == 2 && dac_starts == 1u);
+        assert(dac_start_ms >= jack_plug_ms + 330u && dac_start_ms < jack_plug_ms + 345u);
+        assert(pa_on_calls == 0u && src_consumed == FRAMES);
+        jack_cleanup();
+    }
+    puts("[OK] Headphones, jack plugged on a ring nobody refills (the file's tail): no join on the debounce alone, "
+         "forced 330 ms after the plug; speaker amp never on");
 
     /* Output Both unchanged: jack pulled -> paused */
     {
