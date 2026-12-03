@@ -145,14 +145,19 @@ int  bt_hp_user_disconnected(void);   /* 1 when the user explicitly disconnected
 
 /* ---- player integration (src/player.c, BT=1) ---- */
 #define BT_HP_KEY_NONE      0
-#define BT_HP_KEY_PLAY      1         /* AVRCP PLAY press: resume if paused or at the end; while playing a toggle
-                                         (pauses: one-button headsets that always send PLAY can still pause) */
+#define BT_HP_KEY_PLAY      1         /* AVRCP PLAY press from a headset that never registered our playback status
+                                         on this connection: resume if paused or at the end; while playing a toggle
+                                         (pauses: a one-button headset that always sends PLAY can still pause) */
 #define BT_HP_KEY_PAUSE     2         /* AVRCP PAUSE or STOP press: pause if playing, else nothing (never resumes:
                                          a wear sensor's take-off PAUSE must not start a paused file) */
 #define BT_HP_KEY_NEXT      3         /* AVRCP FORWARD press */
 #define BT_HP_KEY_PREV      4         /* AVRCP BACKWARD press */
 #define BT_HP_KEY_VOL_UP    5         /* passthrough volume without absolute volume */
 #define BT_HP_KEY_VOL_DOWN  6
+#define BT_HP_KEY_RESUME    7         /* AVRCP PLAY press from a headset that registered our playback status on this
+                                         connection (it knows we play): resume if paused or at the end; at another
+                                         speed back to 1x; playing at 1x nothing (a wear sensor's put-on PLAY after
+                                         the user resumed on the device must not pause) */
 int  bt_hp_take_key(void);            /* next AVRCP key (BT_HP_KEY_*), BT_HP_KEY_NONE when none */
 /* The player's state for the headset (AVRCP TG playback status, design §6.6): a PLAY_STATUS_CHANGE notification the
  * headset registered and GET_PLAY_STATUS (Bluedroid patch 0052) report it, so the headset sends PLAY or PAUSE from

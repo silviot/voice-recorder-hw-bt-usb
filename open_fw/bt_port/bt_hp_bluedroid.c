@@ -152,8 +152,9 @@ typedef struct {
     uint8_t  ct_conn, abs_vol, ct_tl;
     uint16_t ct_hdl;                   /* the AVRCP CT connection's handle (AVCTP may open before A2DP CONNECTED) */
     /* our TG's playback status (design §6.6, patch 0052): the headset registered PLAY_STATUS_CHANGE and got the
-     * INTERIM with tg_ps_sent; the next change of s_play_st goes out as its CHANGED (one-shot: it registers again) */
-    uint8_t  tg_ps_reg, tg_ps_sent;
+     * INTERIM with tg_ps_sent; the next change of s_play_st goes out as its CHANGED (one-shot: it registers again).
+     * tg_ps_known: an INTERIM went out on this AVRCP connection (the headset follows our state: PLAY -> RESUME key) */
+    uint8_t  tg_ps_reg, tg_ps_sent, tg_ps_known;
     uint16_t tg_hdl;                   /* the registration's A2DP handle (ESP_A2D_INVALID_CONN_HDL: unknown) */
     uint8_t  orphan;                   /* a connect we gave up on (timeout) may still complete in Bluedroid */
     uint8_t  orphan_bda[6];
@@ -1698,16 +1699,17 @@ static void on_auth(const ev_t *e)
 /* Passthrough presses -> player keys (design §6.6). PAUSE and STOP only ever pause: a headset with a wear sensor sends
  * PAUSE when taken off and PLAY when put on, and a PAUSE taken as a toggle started a paused file "on its own" once the
  * headset's view and ours had parted (field log 2026-12-03: two PAUSEs in a row, the second resumed; from then on
- * every take-off played and every put-on paused). PLAY resumes; while playing the player takes it as a toggle (a
- * one-button headset that always sends PLAY can still pause). The headset knows our state from the playback status
- * (tg_ps_*). VOL+/- passthrough (headsets without absolute volume) is one player key; the player changes bt_vol through
+ * every take-off played and every put-on paused). PLAY from a headset that registered our playback status on this
+ * connection (tg_ps_known: it knows our state) is RESUME, never a pause: a wear sensor's put-on PLAY after the user
+ * resumed on the device must not pause. From a headset that never registered it is PLAY, which the player takes as a
+ * toggle while playing (a one-button headset that always sends PLAY can still pause). VOL+/- passthrough (headsets without absolute volume) is one player key; the player changes bt_vol through
  * bt_hp_set_vol31(), once. */
 static void on_tg_key(const ev_t *e)
 {
     uint8_t k = BT_HP_KEY_NONE;
     if (e->b == 0u) {                 /* press edges only */
         switch (e->a) {
-        case ESP_AVRC_PT_CMD_PLAY:     k = BT_HP_KEY_PLAY; break;
+        case ESP_AVRC_PT_CMD_PLAY:     k = g->tg_ps_known ? BT_HP_KEY_RESUME : BT_HP_KEY_PLAY; break;
         case ESP_AVRC_PT_CMD_PAUSE:
         case ESP_AVRC_PT_CMD_STOP:     k = BT_HP_KEY_PAUSE; break;
         case ESP_AVRC_PT_CMD_FORWARD:  k = BT_HP_KEY_NEXT; break;
@@ -1779,8 +1781,18 @@ static void tg_ps_send(int changed)
     uint16_t h = g->tg_hdl != ESP_A2D_INVALID_CONN_HDL ? g->tg_hdl : g->conn_hdl;
     esp_err_t r = esp_avrc_tg_send_rn_rsp_by_handle(h, ESP_AVRC_RN_PLAY_STATUS_CHANGE,
                                                     changed ? ESP_AVRC_RN_RSP_CHANGED : ESP_AVRC_RN_RSP_INTERIM, &prm);
+    /* the re-registration after each CHANGED repeats the state just sent: no line (wear-sensor flapping would
+     * otherwise write two status lines per toggle into the 4 KiB ring); the first one per connection, a new state or
+     * a failure is logged */
+    int quiet = !changed && r == ESP_OK && g->tg_ps_known && st == g->tg_ps_sent;
     g->tg_ps_sent = st;
     g->tg_ps_reg = (!changed && r == ESP_OK) ? 1u : 0u;
+    if (!changed && r == ESP_OK) {
+        g->tg_ps_known = 1u;
+    }
+    if (quiet) {
+        return;
+    }
     lbegin(changed ? "avrcp play status changed" : "avrcp play status registered");
     lks("st", ps_name(st));
     if (r != ESP_OK) {
@@ -2061,6 +2073,7 @@ static void on_event(const ev_t *e)
     }
     case EV_TG_CONN:
         g->tg_ps_reg = 0u;
+        g->tg_ps_known = 0u;           /* a new (or no) AVRCP connection: a headset that never registers toggles */
         g->tg_hdl = e->h;
         lbegin("avrcp tg");
         lku("conn", e->a);

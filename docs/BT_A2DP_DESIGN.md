@@ -722,7 +722,8 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
 
 | AVRCP (headset → us) | Player action |
 |---|---|
-| PLAY (press edge) | `BT_HP_KEY_PLAY` → `PLAYER_ACT_PLAY_PAUSE`: resumes a paused file (at EOF: plays it again from the start); while playing it pauses, as OK does, so a one-button headset that always sends PLAY can still pause. In the speed dial it is OK: back to 1x, playing. |
+| PLAY (press edge), headset never registered our playback status on this AVRCP connection | `BT_HP_KEY_PLAY` → `PLAYER_ACT_PLAY_PAUSE`: resumes a paused file (at EOF: plays it again from the start); while playing it pauses, as OK does, so a one-button headset that always sends PLAY can still pause. In the speed dial it is OK: back to 1x, playing. |
+| PLAY (press edge), headset registered `PLAY_STATUS_CHANGE` on this connection (an `INTERIM` went out) | `BT_HP_KEY_RESUME`: as PLAY, except that playing at 1x it does nothing. The headset knows we play, so a PLAY then is not a pause request: a wear sensor sends PLAY when put on even after the user resumed on the device while it was off (it remembers that it paused). In the speed dial: back to 1x, playing. The flag (`tg_ps_known`) clears with the AVRCP connection. |
 | PAUSE, STOP (press edge) | `BT_HP_KEY_PAUSE`: `PLAYER_ACT_PLAY_PAUSE` only while playing (in the speed dial: stop it at the heard position, then pause); paused or at EOF nothing. **Never a resume** (field log 2026-12-03: a headset with a wear sensor sends PAUSE when taken off and PLAY when put on; with PAUSE as a toggle, two PAUSEs in a row resumed the file and from then on every take-off played it). |
 | FORWARD / BACKWARD (**press edge only**) | next / previous file, or per `skip_mode` what a tap on RIGHT / LEFT does: a 10 s jump at 1x, one step in the speed dial. Repeated presses from a held key are ignored until a release. |
 | FAST_FORWARD / REWIND press … release | scrub start / end via a virtual "held" bit. A held key arrives as repeated presses: each one re-arms the 2 s scrub watchdog. |
@@ -749,7 +750,9 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
   goes through the event ring like every BTC callback; `bt_hp_poll` answers it with an `INTERIM` carrying the state
   now, and sends the `CHANGED` when the state moves (only after that `INTERIM`, so it never overtakes it; one per
   registration: the headset registers again, btc deregisters on `CHANGED`). Log lines `BT hp avrcp play status
-  registered st=…` / `… changed st=…`. `GET_ELEMENT_ATTR` and `TRACK_CHANGE` stay unanswered. There is no "absolute
+  registered st=…` / `… changed st=…`; the re-registration that repeats the state just sent in a `CHANGED` logs
+  nothing (wear-sensor flapping would write two status lines per toggle into the 4 KiB log ring), only the first
+  registration per connection, a new state or a failure. `GET_ELEMENT_ATTR` and `TRACK_CHANGE` stay unanswered. There is no "absolute
   volume reply" to send either: as source we are the volume **CT** (we send `SetAbsoluteVolume`); a
   `SetAbsoluteVolume` arriving at our TG is answered by `btc_rc_upstreams_evt` itself before the app callback.
 - **Absolute volume.** On CONNECTED the CT asks for capabilities. If `EVT_VOLUME_CHANGE` is supported: register,

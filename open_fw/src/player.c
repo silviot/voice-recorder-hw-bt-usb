@@ -1837,10 +1837,19 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 int hs_key = bt_hp_take_key();
                 act_from_hs = hs_key != BT_HP_KEY_NONE;
                 switch (hs_key) {
-                /* PLAY resumes (paused, or at the end: from the start); while playing it pauses, as OK does (a
-                 * one-button headset that always sends PLAY can still pause). In the speed dial it is OK: back to
-                 * 1x, playing. The headset knows our state (AVRCP playback status), so it sends PLAY to resume. */
+                /* PLAY from a headset that never registered our playback status resumes (paused, or at the end:
+                 * from the start); while playing it pauses, as OK does (a one-button headset that always sends PLAY
+                 * can still pause). In the speed dial it is OK: back to 1x, playing. */
                 case BT_HP_KEY_PLAY:     act = PLAYER_ACT_PLAY_PAUSE; break;
+                /* PLAY from a headset that registered our playback status (it knows we play): the same, except
+                 * playing at 1x it does nothing. A wear sensor sends PLAY when put on even after the user resumed on
+                 * the device meanwhile; that must not pause. */
+                case BT_HP_KEY_RESUME:
+                    if (!paused && !eof_reached && !(scrub.speed && scrub.target != 1)) {
+                        break;
+                    }
+                    act = PLAYER_ACT_PLAY_PAUSE;
+                    break;
                 case BT_HP_KEY_PAUSE:
                     /* PAUSE / STOP only ever pause (a wear sensor's take-off; never a resume, field log 2026-12-03:
                      * a PAUSE taken as a toggle started the paused file when the headphones came off) */

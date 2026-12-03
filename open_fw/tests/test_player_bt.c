@@ -831,12 +831,16 @@ static void both_detach_hook(const ui_model_t *m)
 
 /* AVRCP PLAY / PAUSE semantics (field log 2026-12-03: a headset with a wear sensor sends PAUSE when taken off and
  * PLAY when put on; PAUSE taken as a toggle resumed a paused file "on its own"). PAUSE only pauses (twice in a row:
- * the second does nothing), PLAY resumes a paused file and pauses a playing one (one-button headsets). The player
+ * the second does nothing), PLAY resumes a paused file and pauses a playing one (one-button headsets). A headset that
+ * registered our playback status sends RESUME for PLAY (bt_hp): it resumes too, but playing at 1x it does nothing,
+ * also after the user resumed on the device while the headset was off (its put-on PLAY must not pause). The player
  * tells the headset its state (bt_hp_set_play_state): playing / paused, stopped once the file is left. Each stage
  * waits for the state the key before it made, then sends the next key. */
 static int ws_stage;
 static unsigned ws_pos, ws_t0;
 static int ws_both;                      /* the jack in, output Headphones: route BOTH throughout */
+static int ws_reg;                       /* the headset registered our playback status: PLAY arrives as RESUME */
+#define WS_PLAY (ws_reg ? BT_HP_KEY_RESUME : BT_HP_KEY_PLAY)
 static void ws_next(int key, int stage)
 {
     pending_bt_key = key;
@@ -877,7 +881,7 @@ static void wear_sensor_hook(const ui_model_t *m)
         assert(m->play_state == 1u && s_play_st == BT_HP_PLAY_PAUSED);
         if (now_ms - ws_t0 >= 300u) {
             assert(m->play_pos_ms == ws_pos && pending_bt_key == BT_HP_KEY_NONE);
-            ws_next(BT_HP_KEY_PLAY, 3);                      /* put on */
+            ws_next(WS_PLAY, 3);                             /* put on */
         }
         break;
     case 3:
@@ -889,11 +893,17 @@ static void wear_sensor_hook(const ui_model_t *m)
         assert(m->play_state == 0u);
         if (now_ms - ws_t0 >= 300u) {
             assert(m->play_pos_ms > ws_pos);                 /* resumed from where it paused */
-            ws_next(BT_HP_KEY_PLAY, 5);                      /* PLAY while playing: a one-button headset pauses */
+            ws_next(WS_PLAY, 5);                             /* PLAY while playing: a one-button headset pauses */
         }
         break;
     case 5:
-        if (ws_at(m, 1u, BT_HP_PLAY_PAUSED)) {
+        if (ws_reg) {
+            /* RESUME while playing: nothing (still playing 300 ms later) */
+            assert(m->play_state == 0u && s_play_st == BT_HP_PLAY_PLAYING);
+            if (now_ms - ws_t0 >= 300u) {
+                ws_next(BT_HP_KEY_PAUSE, 9);                 /* taken off */
+            }
+        } else if (ws_at(m, 1u, BT_HP_PLAY_PAUSED)) {
             ws_next(BT_HP_KEY_PLAY, 6);                      /* PLAY while paused resumes */
         }
         break;
@@ -909,6 +919,24 @@ static void wear_sensor_hook(const ui_model_t *m)
             ws_stage = 8;
         }
         break;
+    case 9:
+        if (ws_at(m, 1u, BT_HP_PLAY_PAUSED)) {
+            bt_push_dev_key(KEY_ENTER, 1u);                  /* the user resumes on the device, headset off */
+            bt_push_dev_key(KEY_ENTER, 0u);
+            ws_next(BT_HP_KEY_NONE, 10);
+        }
+        break;
+    case 10:
+        if (ws_at(m, 0u, BT_HP_PLAY_PLAYING)) {
+            ws_next(BT_HP_KEY_RESUME, 11);                   /* put on: the sensor's PLAY although we play */
+        }
+        break;
+    case 11:
+        assert(m->play_state == 0u && s_play_st == BT_HP_PLAY_PLAYING);
+        if (now_ms - ws_t0 >= 300u) {
+            ws_next(BT_HP_KEY_PAUSE, 7);
+        }
+        break;
     default:
         break;
     }
@@ -918,7 +946,8 @@ static int run_file(ui_model_t *m, aout_mode_t mode, int ready, int fallback_ok)
 static void jack_cleanup(void);
 static void test_headset_play_pause(void)
 {
-    for (int both = 0; both <= 1; both++) {
+    for (int run = 0; run < 4; run++) {
+        int both = run & 1;
         static ui_model_t m;
         make_file(1);
         memset(&m, 0, sizeof(m));
@@ -926,6 +955,7 @@ static void test_headset_play_pause(void)
         m.cfg.hp_vol = 12;
         jack_raw = both;
         ws_both = both;
+        ws_reg = run >> 1;
         ws_stage = 0;
         s_play_st = 0xFFu;
         s_health_idle = s_health_idle_playing = 0u;
@@ -939,8 +969,9 @@ static void test_headset_play_pause(void)
         jack_cleanup();
     }
     puts("[OK] Headset PLAY / PAUSE (wear sensor: off PAUSE, on PLAY; headset alone and with the jack, route BOTH): "
-         "PAUSE only pauses (a second PAUSE does nothing), PLAY resumes a paused file and pauses a playing one; the "
-         "headset is told playing / paused / stopped; paused passes print no HH line");
+         "PAUSE only pauses (a second PAUSE does nothing), PLAY resumes a paused file and pauses a playing one, RESUME "
+         "(a headset that knows our state) never pauses, also after a resume on the device; the headset is told "
+         "playing / paused / stopped; paused passes print no HH line");
 }
 
 /* One file, all state reset; returns openfw_play_file_ui's result. */
@@ -1905,13 +1936,13 @@ int main(void)
     /* privacy, headset keys: after a link loss in Headphones mode, the headset's PLAY / PAUSE never starts the
      * speaker (PLAY gets the old "not connected" refusal, PAUSE does nothing on a paused file); only a key on the
      * device does */
-    for (int k = 0; k <= 1; k++) {
+    for (int k = 0; k <= 2; k++) {
         static ui_model_t m;
         make_file(1);
         memset(&m, 0, sizeof(m));
         m.cfg.spk_vol = 10;
         hs_stage = 0;
-        hs_key = k ? BT_HP_KEY_PLAY : BT_HP_KEY_PAUSE;
+        hs_key = k == 2 ? BT_HP_KEY_RESUME : k ? BT_HP_KEY_PLAY : BT_HP_KEY_PAUSE;
         bt_tick_hook = hs_key_hook;
         exit_on_eof = 0;
         assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 1) == 0);
@@ -1921,7 +1952,7 @@ int main(void)
         bt_ready = 1;
         aout_set_src_channels(2u);
     }
-    puts("[OK] Privacy: a headset PLAY / PAUSE after a link loss (resume on connect, a press during a stall) never "
+    puts("[OK] Privacy: a headset PLAY / RESUME / PAUSE after a link loss (resume on connect, a press during a stall) never "
          "starts the speaker");
 
     test_headset_play_pause();

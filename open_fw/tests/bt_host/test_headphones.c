@@ -38,7 +38,9 @@
  *       2026-12-03); VOL passthrough is one player key (bt_vol changes only through the player); S6b keys and player
  *       events from before a file are dropped by bt_hp_player_begin(); S6c the headset learns our playback status
  *       (patch 0052): GetCapabilities lists PLAY_STATUS_CHANGE, RegisterNotification gets an INTERIM with the player's
- *       state, a change its one CHANGED (none before the next registration), GetPlayStatus answers the state
+ *       state, a change its one CHANGED (none before the next registration), GetPlayStatus answers the state; the
+ *       re-registration that repeats the state just sent logs nothing; S6d once registered, PLAY is the RESUME key
+ *       (playing it does not pause)
  *   S8b credit stall without a Disconnection Complete: the escalation restarts headphones mode, which reconnects
  *   S10 (A6) the frozen stop with BTU_TASK's BT_HDR-sized allocations failing still confirms the A2DP deinit (0039's
  *       local close is allocation-free, patch 0043); with AVCTP up, the frozen teardowns leave no AVDTP/AVCTP blocks
@@ -1766,6 +1768,25 @@ int bth_headphones_scenario(const char *img_path)
         SCHECK(bthx_call_fn(fn_play_state, BT_HP_PLAY_STOPPED, 1000u) == 0, "S6c: set stopped");
         SCHECK(WAIT(H.tg_rsp > n, 2000) && H.tg_ctype == 0x0Du && H.tg_prm[1] == BT_HP_PLAY_STOPPED,
                "S6c: CHANGED to stopped ctype 0x%02x status %u", H.tg_ctype, H.tg_prm[1]);
+        /* the re-registration after a CHANGED repeats its state: INTERIM sent, no log line (the 4 KiB ring) */
+        (void)WAIT(0, 100);
+        uint32_t lines = bthx_ps_lines_logged();
+        n = H.tg_rsp;
+        avrc_tg_cmd(0x03u, 0x31u, reg_ps, 5u);
+        SCHECK(WAIT(H.tg_rsp > n, 2000) && H.tg_ctype == 0x0Fu && H.tg_prm[1] == BT_HP_PLAY_STOPPED,
+               "S6c: third INTERIM ctype 0x%02x status %u (want stopped)", H.tg_ctype, H.tg_prm[1]);
+        (void)WAIT(0, 100);
+        SCHECK(bthx_ps_lines_logged() == lines, "S6c: the re-registration with the state just sent logged %u lines",
+               bthx_ps_lines_logged() - lines);
+    }
+    /* S6d: the headset registered our playback status, so its PLAY is RESUME (playing it does not pause: a wear
+     * sensor's put-on PLAY after a resume on the device) */
+    {
+        memset((void *)s_keys, 0, sizeof(s_keys));
+        avrc_key(0x44u);                                     /* PLAY */
+        SCHECK(WAIT(s_keys[BT_HP_KEY_RESUME] == 1u, 2000) && s_keys[BT_HP_KEY_PLAY] == 0u,
+               "S6d: PLAY after a registration: RESUME %u PLAY %u (want RESUME)", s_keys[BT_HP_KEY_RESUME],
+               s_keys[BT_HP_KEY_PLAY]);
     }
 
     /* ---- S7 ---- */
@@ -1790,9 +1811,9 @@ int bth_headphones_scenario(const char *img_path)
     SCHECK(WAIT((bt_hp_get_debug(&k1), k1.disconnects > k0.disconnects), 3000), "S7: link drop not seen");
     s_hold = 0;
     SCHECK(WAIT(s_pev & BT_HP_PEV_LINK_LOST, 3000), "no LINK_LOST (0x%x)", s_pev);
-    SCHECK(s_keys[BT_HP_KEY_PLAY] == 0u && s_keys[BT_HP_KEY_PAUSE] == 0u,
-           "S7: a key queued before the link loss reached the player after it (PLAY %u PAUSE %u)",
-           s_keys[BT_HP_KEY_PLAY], s_keys[BT_HP_KEY_PAUSE]);
+    SCHECK(s_keys[BT_HP_KEY_PLAY] == 0u && s_keys[BT_HP_KEY_RESUME] == 0u && s_keys[BT_HP_KEY_PAUSE] == 0u,
+           "S7: a key queued before the link loss reached the player after it (PLAY %u RESUME %u PAUSE %u)",
+           s_keys[BT_HP_KEY_PLAY], s_keys[BT_HP_KEY_RESUME], s_keys[BT_HP_KEY_PAUSE]);
     bth_step("S7 reconnect", 30000u);
     SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "no reconnect (link %u)", UI().link);
     bth_step_done();

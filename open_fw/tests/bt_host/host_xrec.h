@@ -59,6 +59,7 @@ int  bthx_btc_held(void);
 uint32_t bthx_down_spp_checked(void);    /* down jobs that have made the SPP-deinit decision */
 uint32_t bthx_down_spp_deinit(void);     /* ... of which decided to call esp_spp_deinit() */
 uint32_t bthx_ssp_value_logged(void);    /* value of the last "numeric comparison accepted" log line */
+uint32_t bthx_ps_lines_logged(void);     /* "BT hp avrcp play status ..." log lines so far */
 /* Read a root file of the RAM SD card (test task, only while the session is OFF or idle). Returns bytes or -1. */
 int  bthx_read_root_file(const char *name, uint8_t *buf, uint32_t cap);
 

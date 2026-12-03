@@ -147,7 +147,15 @@ void bt_xrec_plat_notify_app(void)
     }
 }
 
-void bt_xrec_plat_log(const char *msg) { bth_log("    [xrec] %s\n", msg); }
+static volatile uint32_t s_ps_lines;
+void bt_xrec_plat_log(const char *msg)
+{
+    if (strstr(msg, "avrcp play status") != NULL) {
+        s_ps_lines++;
+    }
+    bth_log("    [xrec] %s\n", msg);
+}
+uint32_t bthx_ps_lines_logged(void) { return s_ps_lines; }
 static volatile uint32_t s_ssp_logged = 0xFFFFFFFFu;
 void bt_xrec_plat_log_u32(const char *msg, uint32_t v)
 {
