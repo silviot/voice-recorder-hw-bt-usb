@@ -106,10 +106,12 @@ static unsigned dac_restart_at = ~0u, dac_starts;
  * is counted, and also those while the jack is in or the route is the headset alone. */
 static int jack_raw;
 static unsigned jack_on_at = ~0u, jack_off_at = ~0u;
+/* jack_glitch_until: the pin reads 0 before that virtual ms (a contact glitch the 30 ms debounce must hide). */
+static unsigned jack_glitch_until;
 static unsigned pa_on_calls, pa_on_jack, pa_on_bt;
 /* audio_dac_start: silicon busy-waits ~50 ms in it on the app task (mdelay) while the BTC consumer keeps pulling;
  * dac_start_cost_ms models that. Where (now, ring write index, headset reader) the last start happened. */
-static unsigned dac_start_cost_ms, dac_start_ms, dac_start_wr, dac_start_src;
+static unsigned dac_start_cost_ms, dac_start_ms, dac_start_wr, dac_start_src, dac_start_lvl;
 /* the jack added mid-file: it must never run ahead of what the headset already took from the ring */
 static unsigned jack_skew_from = ~0u, jack_ahead_max;
 
@@ -154,6 +156,7 @@ int audio_dac_start(uint32_t rate, uint8_t level)
 {
     assert(rate == RATE);
     dac_level = level;
+    dac_start_lvl = level;
     dac_running = 1;
     dac_restart = 1;
     dac_starts++;
@@ -323,7 +326,7 @@ uint32_t millis(void) { return now_ms; }
 void wdt_feed(void) { }
 void mdelay(uint32_t ms) { advance(ms); }
 int keys_read_rec_switch(void) { return exit_on_eof ? ended : 0; }
-int keys_read_hp_detect(void) { return jack_raw; }
+int keys_read_hp_detect(void) { return now_ms < jack_glitch_until ? 0 : jack_raw; }
 uint16_t keys_read_adc(void) { return 0; }
 key_id_t keys_decode(uint16_t raw) { (void)raw; return KEY_NONE; }
 int keys_event_pending(void) { return dev_q.head != dev_q.tail; }
@@ -840,6 +843,7 @@ static void jack_cleanup(void)
 {
     jack_raw = 0;
     jack_on_at = jack_off_at = ~0u;
+    jack_glitch_until = 0;
     dac_start_cost_ms = 0;
     bt_tick_hook = NULL;
     exit_on_eof = 1;
@@ -947,9 +951,11 @@ static void jack_unplug_hook(const ui_model_t *m)
  * is pulled at 2 s: pause (the route kept, muted), nothing (no speaker) for 2 s without a key, then jl_after:
  * JL_REPLUG the jack plugged again and OK on the dark display resumes it (review 2026-12-03 (1) #3: the jack alone
  * needs no permission); JL_HS_BACK the headset comes back and takes the paused file; JL_PRESS OK on the dark display
- * with no jack: refused ("Headset not connected"), never the speaker. */
+ * with no jack: refused ("Headset not connected"), never the speaker. jl_glitch (review 2026-12-03 (2) #1): back, and
+ * the pin reads 0 for the pass the headset returns in (a contact glitch, hidden by the debounce): the jack restarts
+ * beside it at hp_vol, never at the higher spk_vol. */
 enum { JL_REPLUG = 0, JL_HS_BACK, JL_PRESS };
-static int jl_stage, jl_detach, jl_back, jl_after;
+static int jl_stage, jl_detach, jl_back, jl_after, jl_glitch;
 static unsigned jl_t0;
 static void jl_back_key(void)   /* BACK needs the display on (pocket lock); its first pass flushes the keys */
 {
@@ -978,6 +984,9 @@ static void jack_hs_lost_hook(const ui_model_t *m)
         if (m->play_pos_ms >= 2000u) {
             if (jl_back) {
                 bt_ready = 1;
+                if (jl_glitch) {
+                    jack_glitch_until = now_ms + 5u;                 /* every read of the next pass(es) */
+                }
             } else {
                 jack_raw = 0;
             }
@@ -989,6 +998,7 @@ static void jack_hs_lost_hook(const ui_model_t *m)
         if (jl_back) {
             if (aout_route() == AOUT_ROUTE_BOTH) {
                 assert(m->play_state == 0u && toast_connected);
+                assert(dac_start_lvl <= 12u);                        /* the jack restarts at hp_vol at most */
                 jl_stage = 3;
             }
         } else if (m->play_state == 1u) {
@@ -1193,16 +1203,17 @@ static void test_headphones_jack(void)
      * then the jack again + OK in the pocket -> the jack alone; the headset back -> it takes the paused file; OK in
      * the pocket without a jack -> refused */
     static const char *const after_name[] = { "jack again + pocket OK", "headset back", "pocket OK, no jack" };
-    for (int c = 0; c < 4; c++) {
+    for (int c = 0; c < 5; c++) {
         static ui_model_t m;
         make_file(1);
         memset(&m, 0, sizeof(m));
-        m.cfg.spk_vol = 10;
+        m.cfg.spk_vol = c == 4 ? 20 : 10;                     /* 4: the headset back with a glitched pin read */
         m.cfg.hp_vol = 12;
         jack_raw = 1;
         jl_stage = 0;
         jl_detach = c == 1;
-        jl_back = c == 0;
+        jl_back = c == 0 || c == 4;
+        jl_glitch = c == 4;
         jl_after = c == 1 ? JL_REPLUG : c == 2 ? JL_HS_BACK : JL_PRESS;
         bt_tick_hook = jack_hs_lost_hook;
         jl_m = &m;
@@ -1211,7 +1222,8 @@ static void test_headphones_jack(void)
         int rc = run_file(&m, AOUT_MODE_HEADPHONES, 1, 0);
         m.play_tick_cb = NULL;
         printf("headphones + jack, headset lost (%s, %s): stage %d, jack to %u, level %u, speaker amp on %u\n",
-               jl_detach ? "session stop" : "link lost", jl_back ? "back" : after_name[jl_after], jl_stage, dac_next,
+               jl_detach ? "session stop" : "link lost",
+               jl_glitch ? "back, glitched pin read" : jl_back ? "back" : after_name[jl_after], jl_stage, dac_next,
                dac_level, pa_on_calls);
         if (jl_back) {
             assert(rc == 2 && ended && jl_stage == 3 && !saw_pause && dac_next == FRAMES);

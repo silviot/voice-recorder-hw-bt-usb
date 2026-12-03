@@ -1051,8 +1051,25 @@ static uint8_t player_kept_dac_vol(const ui_model_t *m, uint8_t volume)
     return player_dac_vol(m, keys_read_hp_detect());
 }
 
+/* The DAC volume for a restart that output Headphones routes by the debounced jack (hp_in, which audio_out holds
+ * through aout_set_jack): with the jack in, that DAC is the wired jack's, so it starts at the wired level whatever a raw
+ * read says now (a contact glitch to 0 would start the jack at spk_vol). Otherwise, and in modes Speaker and Both, a
+ * fresh read as before. */
+static uint8_t player_restart_vol(const ui_model_t *m, int hp_in)
+{
+    if (aout_get_mode() == AOUT_MODE_HEADPHONES && hp_in) {
+        return player_dac_vol(m, 1);
+    }
+    return player_dac_vol(m, keys_read_hp_detect());
+}
+
 /* After player_reroute(): the per-route state of the loop. The jack is read again (a fresh read, not an edge; audio_out
- * gets it too), so the fallback goes to the jack when something is plugged, else to the speaker. */
+ * gets it too), so the fallback goes to the jack when something is plugged, else to the speaker. Output Headphones, a
+ * route that carries the jack (the jack alone, or beside the headset) was chosen by the debounced jack (hp_in, held by
+ * audio_out through aout_set_jack): that state stays and its debounce runs on. A raw 0 now is a contact glitch (a fresh
+ * read would start the jack alone at spk_vol, or drop it beside the headset), or an unplug the debounce reports 30 ms
+ * later (the jack then pauses or drops as on any unplug). The caller fills hp_in / hp_cand / hp_cand_since with the
+ * loop's debounce state. */
 typedef struct {
     int      bt_only, bt_route, abs_on, hp_in, hp_cand;
     uint32_t hp_cand_since;
@@ -1063,9 +1080,12 @@ static void player_route_vars(player_route_vars_t *v, const ui_model_t *m, uint3
 {
     v->bt_only       = aout_route() == AOUT_ROUTE_BT;
     v->bt_route      = aout_is_bt();
-    v->hp_in         = keys_read_hp_detect();
-    v->hp_cand       = v->hp_in;
-    v->hp_cand_since = now;
+    if (!(aout_get_mode() == AOUT_MODE_HEADPHONES && v->hp_in &&
+          (aout_jack_only() || aout_route() == AOUT_ROUTE_BOTH))) {
+        v->hp_in         = keys_read_hp_detect();
+        v->hp_cand       = v->hp_in;
+        v->hp_cand_since = now;
+    }
     aout_set_jack(v->hp_in);
     if (v->bt_route) {
         bt_hp_player_begin();                    /* keys / headset events from before the switch do not apply */
@@ -1563,6 +1583,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
 #define PLAYER_TAKE_ROUTE_VARS()                                                                                      \
         do {                                                                                                          \
             player_route_vars_t rv_;                                                                                  \
+            rv_.hp_in = hp_in; rv_.hp_cand = hp_cand; rv_.hp_cand_since = hp_cand_since;                              \
             player_route_vars(&rv_, m, now);                                                                          \
             bt_only = rv_.bt_only; bt_route = rv_.bt_route; abs_on = rv_.abs_on; volume = rv_.volume;                 \
             hp_in = rv_.hp_in; hp_cand = rv_.hp_cand; hp_cand_since = rv_.hp_cand_since;                              \
@@ -1690,7 +1711,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             /* The headset is there (connected after the fallback started, or back in output Both): the file moves to
              * it at the heard position, playing or paused as it was. This direction needs no key press (the privacy
              * rule only forbids headset -> speaker by itself). */
-            if (player_reroute(&winfo, &scrub, paused, eof_reached, player_dac_vol(m, keys_read_hp_detect()),
+            if (player_reroute(&winfo, &scrub, paused, eof_reached, player_restart_vol(m, hp_in),
                                &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0) {
                 PLAYER_TAKE_ROUTE_VARS();
                 PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
@@ -1870,7 +1891,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     if (!jack_alone) {
                         aout_set_fallback_ok(1);
                     }
-                    if (player_reroute(&winfo, &scrub, 1, eof_reached, player_dac_vol(m, keys_read_hp_detect()),
+                    if (player_reroute(&winfo, &scrub, 1, eof_reached, player_restart_vol(m, hp_in),
                                        &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) == 0) {
                         rerouted = 1;
                         bt_move_block = 0;
