@@ -93,6 +93,11 @@ typedef struct {
     uint32_t fallback_starts;     /* HEADPHONES: starts on the DAC that a play press allowed (no headset stream) */
     uint32_t jack_adds, jack_drops;   /* HEADPHONES: the jack joined / left a headset file in place (aout_jack_follow) */
     uint32_t jack_starts;         /* HEADPHONES: starts on the DAC for the jack alone (no headset stream, no press) */
+    /* BOTH, field diagnostics (main.c "HH" line): the DAC found empty by pump_dac while unmuted (a gap on the jack),
+     * lockstep <-> early switches, and the last pass's tap position (frames the DAC trails the headset by, frames
+     * the tap holds behind the headset's reader) */
+    uint32_t dac_dry, early_flips, last_behind, last_trail;
+    uint8_t  last_early;
 } aout_stats_t;
 void aout_get_stats(aout_stats_t *out);
 

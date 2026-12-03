@@ -72,6 +72,7 @@ static struct {
     int16_t              *tap_buf;
     aout_stats_t          st;
 } g_ao = { .next_ch = 2u };
+static uint8_t s_dac_was_dry = 1u;   /* pump_dac saw the DAC empty last pass (dac_dry counts the edges) */
 
 void aout_set_mode(aout_mode_t mode)
 {
@@ -193,6 +194,7 @@ int aout_start(uint32_t src_rate, uint8_t vol)
     aout_route_t r = AOUT_ROUTE_DAC;
     g_ao.lost_tap = 0u;
     g_ao.muted = 0u;
+    s_dac_was_dry = 1u;
     g_ao.dac_spk = 1u;
     if (src_rate < 8000u || src_rate > 192000u) {
         g_ao.route = AOUT_ROUTE_NONE;
@@ -316,6 +318,16 @@ static void pump_dac(void)
             }
             hold = q_ring + behind;
         }
+        if ((uint8_t)early != g_ao.st.last_early) {
+            g_ao.st.last_early = (uint8_t)early;
+            g_ao.st.early_flips++;
+        }
+        g_ao.st.last_behind = behind;
+        g_ao.st.last_trail  = lag > q_ring ? lag - q_ring : 0u;
+        if (q_dac == 0u && !g_ao.muted && !s_dac_was_dry) {
+            g_ao.st.dac_dry++;
+        }
+        s_dac_was_dry = q_dac == 0u;
         if (lag <= hold) {
             return;
         }

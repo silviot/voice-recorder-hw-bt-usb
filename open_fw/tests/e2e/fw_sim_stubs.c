@@ -31,6 +31,7 @@
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
 #include "../bt_port/bt_xrec_bluedroid.h"
 #include "../bt_port/bt_hp.h"
+#include "../bt_port/hp_tx_bd.h"
 #include "audio_out.h"
 #endif
 
@@ -1811,6 +1812,11 @@ int  bt_hp_stream_ready(void) { return sim_hp_active && sim_hp_connected; }
 void bt_hp_suspend(void) { }
 uint16_t bt_hp_acl_handle(void) { return 0xFFFFu; }
 int  bt_hp_streaming(void) { return 0; }
+/* main.c bt_hp_health (HH log line): a quiet transmit path */
+static hp_tx_t s_sim_hp_tx;
+hp_tx_t *hp_tx_bd(void) { return &s_sim_hp_tx; }
+uint32_t hp_sink_queued(const hp_sink_t *s) { (void)s; return 0u; }
+uint32_t hp_tx_app_queued_frames(const hp_tx_t *t) { (void)t; return 0u; }
 int  bt_hp_user_disconnected(void) { return 0; }
 int  bt_hp_take_key(void) { return BT_HP_KEY_NONE; }
 uint32_t bt_hp_take_player_events(void) { return 0u; }

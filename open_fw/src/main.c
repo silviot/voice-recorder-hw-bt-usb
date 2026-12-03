@@ -785,6 +785,8 @@ static int ui_poll_toast_expire(uint32_t now_ms)
  * every 0.5 s (also called by player.c); bt_lowbatt_refuse_now() decides a start from one fresh sample. */
 static bt_lowbatt_t g_bt_lowbatt;
 static uint32_t     g_bt_lowbatt_at, g_bt_vbat_log_at, g_bt_vbat_min;
+static uint32_t     g_bt_vbat_said_at, g_bt_vbat_said_mv;   /* last vbat line printed (time, last mV) */
+static int          g_bt_vbat_said_vbus = -1;
 
 int bt_lowbatt_poll(uint32_t now)
 {
@@ -802,6 +804,17 @@ int bt_lowbatt_poll(uint32_t now)
         }
         if (g_bt_vbat_log_at == 0u || (uint32_t)(now - g_bt_vbat_log_at) >= 30000u) {
             g_bt_vbat_log_at = now ? now : 1u;
+            /* only when it moved (28 mV, two ADC steps), VBUS changed or every 10 min: identical lines every 30 s
+             * wrapped a long playback's log away (2026-12-03) */
+            uint32_t dmv = g_bt_lowbatt.last_mv > g_bt_vbat_said_mv ? g_bt_lowbatt.last_mv - g_bt_vbat_said_mv
+                                                                     : g_bt_vbat_said_mv - g_bt_lowbatt.last_mv;
+            if (g_bt_vbat_said_at != 0u && dmv < 28u && vbus == g_bt_vbat_said_vbus &&
+                (uint32_t)(now - g_bt_vbat_said_at) < 600000u) {
+                return g_bt_lowbatt.latched;   /* the min keeps accumulating for the next line */
+            }
+            g_bt_vbat_said_at   = now ? now : 1u;
+            g_bt_vbat_said_mv   = g_bt_lowbatt.last_mv;
+            g_bt_vbat_said_vbus = vbus;
             openfw_log_puts("BT vbat mV last ");
             openfw_log_u32(g_bt_lowbatt.last_mv);
             openfw_log_puts(" min ");
@@ -813,6 +826,83 @@ int bt_lowbatt_poll(uint32_t now)
         }
     }
     return g_bt_lowbatt.latched;
+}
+
+/* Headset session health (field diagnostics, 2026-12-03: a stutter after a pause/resume left no trace). One "HH"
+ * line in the log ring: at every player pause / resume (ev, and whether the key came from the headset), and on the
+ * player's loop every 10 s while the counters that mean an audible gap moved, else every 5 min while streaming.
+ * Deltas since the last line: pk packets sent, pad silence packets (the ring ran dry: the headset hears a gap), late
+ * ticks, cs refused sends, lost frames never aired, dry DAC-empty edges (a gap on the wired jack), rs tap frames
+ * dropped (pump_dac resync / skip), fl lockstep <-> early switches. Then the state now: nocp longest ack gap ms, lat
+ * the headset's latency ms, q ring / headset-queued frames, e early, bh frames the jack trails by, tr tap frames
+ * held behind the headset's reader. App task only (the player's loop); the hp_tx reads race the BTC tick, harmless
+ * for a log line. */
+#include "../bt_port/hp_tx_bd.h"
+static struct {
+    uint32_t at, hb_at;
+    uint32_t pkts, pads, late, cs, lost, dry, rs, fl;
+} g_hh;
+
+void bt_hp_health(uint32_t now, int ev, int hs)
+{
+    if (!bt_hp_active()) {
+        return;
+    }
+    if (ev == 0 && g_hh.at != 0u && (uint32_t)(now - g_hh.at) < 10000u) {
+        return;
+    }
+    hp_tx_t *t = hp_tx_bd();
+    aout_stats_t a;
+    aout_get_stats(&a);
+    if (t->st.pkts < g_hh.pkts || t->st.pad_pkts < g_hh.pads || t->st.tick_late < g_hh.late ||
+        t->st.can_send_no < g_hh.cs || t->st.tx_lost_sbc < g_hh.lost) {
+        g_hh.pkts = g_hh.pads = g_hh.late = g_hh.cs = g_hh.lost = 0u;   /* a new session reset hp_tx's counters */
+    }
+    uint32_t d_pk = t->st.pkts - g_hh.pkts, d_pad = t->st.pad_pkts - g_hh.pads, d_late = t->st.tick_late - g_hh.late;
+    uint32_t d_cs = t->st.can_send_no - g_hh.cs, d_lost = t->st.tx_lost_sbc - g_hh.lost;
+    uint32_t d_dry = a.dac_dry - g_hh.dry, d_rs = a.dac_resync_frames - g_hh.rs, d_fl = a.early_flips - g_hh.fl;
+    if (ev == 0) {
+        g_hh.at = now ? now : 1u;
+        int trouble = (d_pad | d_late | d_cs | d_lost | d_dry | d_rs | d_fl) != 0u;
+        int beat = bt_hp_streaming() && (g_hh.hb_at == 0u || (uint32_t)(now - g_hh.hb_at) >= 300000u);
+        if (!trouble && !beat) {
+            g_hh.pkts = t->st.pkts;   /* quiet stretch: the next line counts from here */
+            return;
+        }
+    }
+    g_hh.hb_at = now ? now : 1u;
+    openfw_log_puts("HH t=");
+    openfw_log_u32(now / 1000u);
+    openfw_log_puts(ev == 1 ? " pause" : ev == 2 ? " play" : " tick");
+    if (ev != 0) {
+        openfw_log_puts(hs ? " hs" : " key");
+    }
+    openfw_log_puts(" rt=");
+    openfw_log_u32((uint32_t)aout_route());
+    openfw_log_puts(" pk=");    openfw_log_u32(d_pk);
+    openfw_log_puts(" pad=");   openfw_log_u32(d_pad);
+    openfw_log_puts(" late=");  openfw_log_u32(d_late);
+    openfw_log_puts(" cs=");    openfw_log_u32(d_cs);
+    openfw_log_puts(" lost=");  openfw_log_u32(d_lost);
+    openfw_log_puts(" dry=");   openfw_log_u32(d_dry);
+    openfw_log_puts(" rs=");    openfw_log_u32(d_rs);
+    openfw_log_puts(" fl=");    openfw_log_u32(d_fl);
+    openfw_log_puts(" nocp=");  openfw_log_u32(t->st.nocp_gap_max_ms);
+    openfw_log_puts(" lat=");   openfw_log_u32(t->lat_ms);
+    openfw_log_puts(" q=");     openfw_log_u32(t->sink ? hp_sink_queued(t->sink) : 0u);
+    openfw_log_putc('/');       openfw_log_u32(hp_tx_app_queued_frames(t));
+    openfw_log_puts(" e=");     openfw_log_u32(a.last_early);
+    openfw_log_puts(" bh=");    openfw_log_u32(a.last_behind);
+    openfw_log_puts(" tr=");    openfw_log_u32(a.last_trail);
+    openfw_log_putc('\n');
+    g_hh.pkts = t->st.pkts;
+    g_hh.pads = t->st.pad_pkts;
+    g_hh.late = t->st.tick_late;
+    g_hh.cs   = t->st.can_send_no;
+    g_hh.lost = t->st.tx_lost_sbc;
+    g_hh.dry  = a.dac_dry;
+    g_hh.rs   = a.dac_resync_frames;
+    g_hh.fl   = a.early_flips;
 }
 
 static int bt_lowbatt_refuse_now(uint32_t now)

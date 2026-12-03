@@ -19,6 +19,10 @@
 #include "../bt_port/bt_hp.h"
 #include "openfw_i18n_bt.h"
 int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = battery low, BT must stop */
+/* src/main.c: headset session health ("HH" log line, field diagnostics): ev 0 = loop pass (rate-limited there),
+ * 1 = paused, 2 = playing again; hs = the key came from the headset (AVRCP), else from the device */
+void bt_hp_health(uint32_t now, int ev, int hs);
+#define PLAYER_HEALTH(now, ev, hs) bt_hp_health((now), (ev), (hs))
 #define PLAYER_BT 1
 /* aout_spk_ok(): never on the headset alone, and in output Headphones never but on the fallback a play press allowed
  * (not for the jack's DAC); modes Speaker and Both: as before (route != BT). */
@@ -30,6 +34,7 @@ int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = b
     aout_set_volume_split(player_jack_vol(m, (v)), (aout_is_bt() && bt_hp_abs_vol()) ? 31u : (v), 0x1FFu)
 #else
 #define PLAYER_BT 0
+#define PLAYER_HEALTH(now, ev, hs) do { } while (0)
 #define PA_SET(on) audio_pa_set(on)
 #define PLAYER_SET_VOL(v) aout_set_volume((v), 0x1FFu)
 #endif
@@ -1551,6 +1556,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             cur_hp = hp_in;                      /* output Both degraded to the headset (no tap): as before */
         }
         bt_hp_poll();
+        PLAYER_HEALTH(now, 0, 0);
         if (bt_hp_active() && bt_lowbatt_poll(now)) {
             (void)bt_hp_stop();                  /* plan step 8: low battery stops headphones mode (bt_lowbatt.h) */
             lowbatt_stop = 1;
@@ -1940,6 +1946,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             paused = 0;
             aout_set_mute(0);
             PA_SET((!hp_in && !eof_reached) ? 1 : 0);
+            PLAYER_HEALTH(now, 2, act_from_hs);
             ui_dirty = 1;
         } else if (act == PLAYER_ACT_PLAY_PAUSE) {
             if (scrub.speed) {
@@ -1971,6 +1978,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             }
             aout_set_mute(paused);
             PA_SET((!hp_in && !paused && !eof_reached) ? 1 : 0);
+            PLAYER_HEALTH(now, paused ? 1 : 2, act_from_hs);
             ui_dirty = 1;
         } else if (act == PLAYER_ACT_VOL_UP || act == PLAYER_ACT_VOL_DOWN) {
             /* 10 steps (0 %..100 %) on the 32 levels; a press always moves the percent shown (ui_vol_step) */

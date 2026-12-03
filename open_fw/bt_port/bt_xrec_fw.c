@@ -117,6 +117,10 @@ static const char *const k_mem_tasks[BT_MEM_NTASKS] = {
 };
 static uint32_t s_mem_wm[BT_MEM_NTASKS];   /* lowest stack high-water mark this session, words; UINT32_MAX = unseen */
 static uint32_t s_mem_sample_at, s_mem_log_at;
+/* "run" lines only when a value moved or every BT_MEM_QUIET_MS (a long playback filled the 4 KiB log ring with
+ * identical lines and wrapped away what the session did, 2026-12-03) */
+#define BT_MEM_QUIET_MS 600000u
+static uint32_t s_mem_sig BT_HI_STATIC, s_mem_print_at BT_HI_STATIC;
 extern volatile uint32_t g_rtos_malloc_failures;    /* src/rtos/rtos_port.c (BT=1: failures are counted, not fatal) */
 static volatile uint8_t s_store_flush_req;
 static uint8_t s_bond_fails;             /* consecutive failed bond-file writes (store kept dirty) */
@@ -840,6 +844,7 @@ static void mem_reset(void)
         s_mem_wm[i] = UINT32_MAX;
     }
     s_mem_sample_at = s_mem_log_at = millis();
+    s_mem_sig = 0u;
 }
 
 static void mem_sample(void)
@@ -853,6 +858,24 @@ static void mem_sample(void)
             }
         }
     }
+}
+
+/* What a "run" line would print, folded (mem_log): equal = nothing changed since the last line. */
+static uint32_t mem_sig(void)
+{
+    HeapStats_t hs;
+    memset(&hs, 0, sizeof(hs));
+    vPortGetHeapStats(&hs);
+    uint32_t h = 2166136261u;
+    uint32_t v[4] = { (uint32_t)hs.xAvailableHeapSpaceInBytes, (uint32_t)xPortGetMinimumEverFreeHeapSize(),
+                      (uint32_t)hs.xSizeOfLargestFreeBlockInBytes, g_rtos_malloc_failures };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        h = (h ^ v[i]) * 16777619u;
+    }
+    for (uint32_t i = 0u; i < BT_MEM_NTASKS; i++) {
+        h = (h ^ s_mem_wm[i]) * 16777619u;
+    }
+    return h | 1u;   /* never 0: the first line of a session always prints */
 }
 
 /* "BT mem <when> heap free F min M largest L mallocfail N" and "BT stack free words BTU_TASK=w ... app=w" (- = the
@@ -1350,7 +1373,12 @@ uint32_t bt_xrec_plat_poll(void)
         mem_sample();
         if (now - s_mem_log_at >= BT_MEM_LOG_MS) {
             s_mem_log_at = now;
-            mem_log("run");
+            uint32_t sig = mem_sig();
+            if (sig != s_mem_sig || now - s_mem_print_at >= BT_MEM_QUIET_MS) {
+                s_mem_sig = sig;
+                s_mem_print_at = now;
+                mem_log("run");
+            }
         }
     }
     if (now - s_last_check < BT_FAULT_CHECK_MS) {

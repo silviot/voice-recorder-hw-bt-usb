@@ -262,6 +262,17 @@ static unsigned bt_set_vol_calls;   /* the player wrote the headset's (saved) vo
 void bt_hp_set_vol31(uint8_t v) { bt_vol31 = v; bt_set_vol_calls++; }
 int bt_hp_abs_vol(void) { return abs_vol; }
 int bt_lowbatt_poll(uint32_t now) { (void)now; return 0; }
+static uint32_t s_health_pause, s_health_play, s_health_play_hs;
+void bt_hp_health(uint32_t now, int ev, int hs)   /* src/main.c: the HH log line; counted here */
+{
+    (void)now;
+    if (ev == 1) {
+        s_health_pause++;
+    } else if (ev == 2) {
+        s_health_play++;
+        s_health_play_hs += hs ? 1u : 0u;
+    }
+}
 static char s_tr[UI_BT_STR_COUNT][8];
 const char *ui_tr_bt_lang(uint8_t lang, ui_bt_str_id_t id)   /* "BT<id>": the toasts below are checked by id */
 {
@@ -2025,5 +2036,9 @@ int main(void)
          "headset's echo is not a change, a volume the user sets on the headset is still followed");
 
     test_headphones_jack();
+    /* every play / pause the player made reached the HH log hook (main.c bt_hp_health) */
+    assert(s_health_pause > 0u && s_health_play > 0u && s_health_play_hs <= s_health_play);
+    printf("[OK] HH hook: %u pauses, %u resumes (%u from the headset)\n", (unsigned)s_health_pause,
+           (unsigned)s_health_play, (unsigned)s_health_play_hs);
     return 0;
 }
