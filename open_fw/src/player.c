@@ -20,9 +20,12 @@
 #include "openfw_i18n_bt.h"
 int bt_lowbatt_poll(uint32_t now);   /* src/main.c (bt_port/bt_lowbatt.h): 1 = battery low, BT must stop */
 /* src/main.c: headset session health ("HH" log line, field diagnostics): ev 0 = loop pass (rate-limited there),
- * 1 = paused, 2 = playing again; hs = the key came from the headset (AVRCP), else from the device */
+ * 1 = paused, 2 = playing again, 3 = loop pass while paused or at the end (no line: the stream's silence pads are by
+ * design then); hs = the key came from the headset (AVRCP), else from the device */
 void bt_hp_health(uint32_t now, int ev, int hs);
 #define PLAYER_HEALTH(now, ev, hs) bt_hp_health((now), (ev), (hs))
+/* the player's state for the headset's AVRCP playback status (bt_hp_set_play_state, BT_HP_PLAY_*) */
+#define PLAYER_PLAY_STATE(st) bt_hp_set_play_state(st)
 #define PLAYER_BT 1
 /* aout_spk_ok(): never on the headset alone, and in output Headphones never but on the fallback a play press allowed
  * (not for the jack's DAC); modes Speaker and Both: as before (route != BT). */
@@ -35,6 +38,7 @@ void bt_hp_health(uint32_t now, int ev, int hs);
 #else
 #define PLAYER_BT 0
 #define PLAYER_HEALTH(now, ev, hs) do { } while (0)
+#define PLAYER_PLAY_STATE(st) do { } while (0)
 #define PA_SET(on) audio_pa_set(on)
 #define PLAYER_SET_VOL(v) aout_set_volume((v), 0x1FFu)
 #endif
@@ -1555,8 +1559,10 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         if (bt_only && aout_get_mode() != AOUT_MODE_HEADPHONES) {
             cur_hp = hp_in;                      /* output Both degraded to the headset (no tap): as before */
         }
+        /* what the headset is told (AVRCP playback status, design §6.6): sent by bt_hp_poll when it changed */
+        PLAYER_PLAY_STATE(eof_reached ? BT_HP_PLAY_STOPPED : paused ? BT_HP_PLAY_PAUSED : BT_HP_PLAY_PLAYING);
         bt_hp_poll();
-        PLAYER_HEALTH(now, 0, 0);
+        PLAYER_HEALTH(now, (paused || eof_reached) ? 3 : 0, 0);
         if (bt_hp_active() && bt_lowbatt_poll(now)) {
             (void)bt_hp_stop();                  /* plan step 8: low battery stops headphones mode (bt_lowbatt.h) */
             lowbatt_stop = 1;
@@ -1831,16 +1837,24 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 int hs_key = bt_hp_take_key();
                 act_from_hs = hs_key != BT_HP_KEY_NONE;
                 switch (hs_key) {
-                case BT_HP_KEY_PLAY:     act = (paused || eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE; break;
+                /* PLAY resumes (paused, or at the end: from the start); while playing it pauses, as OK does (a
+                 * one-button headset that always sends PLAY can still pause). In the speed dial it is OK: back to
+                 * 1x, playing. The headset knows our state (AVRCP playback status), so it sends PLAY to resume. */
+                case BT_HP_KEY_PLAY:     act = PLAYER_ACT_PLAY_PAUSE; break;
                 case BT_HP_KEY_PAUSE:
+                    /* PAUSE / STOP only ever pause (a wear sensor's take-off; never a resume, field log 2026-12-03:
+                     * a PAUSE taken as a toggle started the paused file when the headphones came off) */
+                    if (paused || eof_reached) {
+                        break;
+                    }
                     if (scrub.speed) {
-                        /* STOP during the speed dial: leave it at the heard position, then pause as at 1x (OK on the
+                        /* during the speed dial: leave it at the heard position, then pause as at 1x (OK on the
                          * device would only return to 1x) */
                         scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames);
                     }
-                    act = (!paused && !eof_reached) ? PLAYER_ACT_PLAY_PAUSE : PLAYER_ACT_NONE;
+                    ok_from_scrub = 0u;              /* a pause, not the OK that snaps a seek back to 1x playing */
+                    act = PLAYER_ACT_PLAY_PAUSE;
                     break;
-                case BT_HP_KEY_TOGGLE:   act = PLAYER_ACT_PLAY_PAUSE; break;   /* = OK: at another speed, back to 1x */
                 /* FORWARD / BACKWARD = track skip when track_first, otherwise what a tap on RIGHT / LEFT does:
                  * a jump at 1x, a step in the speed dial */
                 case BT_HP_KEY_NEXT:
@@ -2433,6 +2447,7 @@ playback_done:
         m->play_pos_sec = frames_to_ms(heard, winfo.sample_rate) / 1000u;
     }
     aout_stop();
+    PLAYER_PLAY_STATE(BT_HP_PLAY_STOPPED);   /* no file plays: the headset's PLAY / PAUSE have nothing to act on */
     m->play_text_hold = 0u;
     m->play_jump      = 0;
     if (!any_audio_decoded || !any_audio_submitted) {

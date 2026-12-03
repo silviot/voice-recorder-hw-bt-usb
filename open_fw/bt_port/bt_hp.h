@@ -145,14 +145,23 @@ int  bt_hp_user_disconnected(void);   /* 1 when the user explicitly disconnected
 
 /* ---- player integration (src/player.c, BT=1) ---- */
 #define BT_HP_KEY_NONE      0
-#define BT_HP_KEY_PLAY      1         /* resume if paused (not produced by AVRCP: PLAY presses are toggles) */
-#define BT_HP_KEY_PAUSE     2         /* AVRCP STOP press: pause if playing */
+#define BT_HP_KEY_PLAY      1         /* AVRCP PLAY press: resume if paused or at the end; while playing a toggle
+                                         (pauses: one-button headsets that always send PLAY can still pause) */
+#define BT_HP_KEY_PAUSE     2         /* AVRCP PAUSE or STOP press: pause if playing, else nothing (never resumes:
+                                         a wear sensor's take-off PAUSE must not start a paused file) */
 #define BT_HP_KEY_NEXT      3         /* AVRCP FORWARD press */
 #define BT_HP_KEY_PREV      4         /* AVRCP BACKWARD press */
 #define BT_HP_KEY_VOL_UP    5         /* passthrough volume without absolute volume */
 #define BT_HP_KEY_VOL_DOWN  6
-#define BT_HP_KEY_TOGGLE    7         /* AVRCP PLAY or PAUSE press: one-button headsets guess which to send */
 int  bt_hp_take_key(void);            /* next AVRCP key (BT_HP_KEY_*), BT_HP_KEY_NONE when none */
+/* The player's state for the headset (AVRCP TG playback status, design §6.6): a PLAY_STATUS_CHANGE notification the
+ * headset registered and GET_PLAY_STATUS (Bluedroid patch 0052) report it, so the headset sends PLAY or PAUSE from
+ * our real state. App task; cheap (a byte store; bt_hp_poll sends a CHANGED when it differs from what the headset
+ * was told). Values are the AVRCP ones. Nothing plays (no file, menu, end of file): STOPPED. */
+#define BT_HP_PLAY_STOPPED  0u
+#define BT_HP_PLAY_PLAYING  1u
+#define BT_HP_PLAY_PAUSED   2u
+void bt_hp_set_play_state(uint8_t st);
 /* Events that pause the player (design §6.7): link lost, credit stall, remote suspend, START failed for good.
  * Returns the bits seen since the last call (BT_HP_PEV_*). */
 #define BT_HP_PEV_LINK_LOST      0x1u
@@ -192,6 +201,8 @@ void bt_hp_set_bench_tun(const bt_hp_bench_tun_t *t);
 
 /* ---- Bluedroid patch 0036 hook (btc_dm.c, BTC task) ---- */
 int openfw_just_works_allowed(const uint8_t bda[6]);
+/* ---- Bluedroid patch 0052 hook (btc_avrc.c, BTC task): GET_PLAY_STATUS answer (BT_HP_PLAY_*) ---- */
+uint8_t openfw_avrc_tg_play_status(void);
 
 /* ======================================== platform seam ====================================================== */
 /* Firmware: bt_xrec_fw.c (SD files) + src/audio_out.c binding; host: tests/bt_host/host_xrec.c. */

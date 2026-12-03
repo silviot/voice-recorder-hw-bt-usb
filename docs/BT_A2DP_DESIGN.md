@@ -722,8 +722,8 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
 
 | AVRCP (headset → us) | Player action |
 |---|---|
-| PLAY, PAUSE (press edge) | `PLAYER_ACT_PLAY_PAUSE` only if it changes the state (PLAY while paused or at EOF, PAUSE while playing); otherwise ignored. The player has only the toggle (`include/openfw_player.h`). |
-| STOP | as PAUSE |
+| PLAY (press edge) | `BT_HP_KEY_PLAY` → `PLAYER_ACT_PLAY_PAUSE`: resumes a paused file (at EOF: plays it again from the start); while playing it pauses, as OK does, so a one-button headset that always sends PLAY can still pause. In the speed dial it is OK: back to 1x, playing. |
+| PAUSE, STOP (press edge) | `BT_HP_KEY_PAUSE`: `PLAYER_ACT_PLAY_PAUSE` only while playing (in the speed dial: stop it at the heard position, then pause); paused or at EOF nothing. **Never a resume** (field log 2026-12-03: a headset with a wear sensor sends PAUSE when taken off and PLAY when put on; with PAUSE as a toggle, two PAUSEs in a row resumed the file and from then on every take-off played it). |
 | FORWARD / BACKWARD (**press edge only**) | next / previous file, or per `skip_mode` what a tap on RIGHT / LEFT does: a 10 s jump at 1x, one step in the speed dial. Repeated presses from a held key are ignored until a release. |
 | FAST_FORWARD / REWIND press … release | scrub start / end via a virtual "held" bit. A held key arrives as repeated presses: each one re-arms the 2 s scrub watchdog. |
 | VOL_UP / VOL_DOWN | `PLAYER_ACT_VOL_UP` / `PLAYER_ACT_VOL_DOWN`: one 10 % step per press on the `bt_vol` grid `0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31` (`ui_vol_step()`, `include/openfw_ui.h`). The step starts from the percent shown, so a level off the grid moves to the next percent in the direction of the key (`18`, shown as 60 %, goes to `22` = 70 % or `16` = 50 %). The level goes out through `bt_hp_set_vol31()` (AVRCP absolute volume when the headset has it), and the volume overlay shows for 1.5 s. A headset that rounds absolute volume to its own steps reports a nearby level back (`22` goes out as 90 and comes back as 88 = `21`): the player treats a report with the same percent as the level sent (or, as the first report within 1.5 s of the key, the percent next to it) as the echo of the key and keeps stepping from the level sent (`player_bt_vol_echo()`, `include/openfw_player.h`). Any other report is the user's own change on the headset: the player follows it and shows it. |
@@ -737,14 +737,20 @@ The TG receives passthrough commands in BTC. bt_hp posts them to its ring; `bt_h
   file, as ENTER does with `home_focus` 0), whatever the current focus (the default focus is Recordings); with no last
   file it shows the "nothing played" toast. Other keys are ignored and counted. This avoids surprise playback from a
   stray FORWARD.
-- **No TG notifications in v1 (rev 3, R-2).** rev 2 registered `PLAY_STATUS_CHANGE`/`TRACK_CHANGE` and answered them
-  from the BTC callback. The vendored TG cannot: `cs_rn_allowed_evt` in `btc_avrc.c` is `VOLUME_CHANGE` only, so
-  `esp_avrc_tg_set_rn_evt_cap` rejects the others; `btc_avrc_tg_send_rn_rsp` handles only `VOLUME_CHANGE`
-  ("todo: implement other event notifications") and drops the rest; and `btc_rc_upstreams_evt` rejects
-  `GET_PLAY_STATUS`/`GET_ELEMENT_ATTR` with `AVRC_STS_BAD_CMD` although `bta_av_cfg.c` advertises TG category 1.
-  Headphones need none of this for passthrough keys and absolute volume, so v1 drops it rather than patch
-  `btc_avrc.c`. Exp 4e notes any headset that misbehaves without play-status notifications **[S]**. There is no
-  "absolute volume reply" to send either: as source we are the volume **CT** (we send `SetAbsoluteVolume`); a
+- **Playback status (2026-12-03, Bluedroid patch 0052).** v1 sent no TG notifications (rev 3, R-2): the vendored TG
+  allowed `VOLUME_CHANGE` only (`cs_rn_allowed_evt`), `btc_avrc_tg_send_rn_rsp` dropped every other event and
+  `btc_rc_upstreams_evt` rejected `GET_PLAY_STATUS`. Exp 4e's "headset that misbehaves without play-status
+  notifications" turned up in the field: a wear-sensor headset guesses PLAY / PAUSE from its own view, which parts
+  from ours. Patch 0052 allows `PLAY_STATUS_CHANGE`, sends it from `btc_avrc_tg_send_rn_rsp`, and answers
+  `GET_PLAY_STATUS` (length and position `0xFFFFFFFF`, unknown) from the hook `openfw_avrc_tg_play_status()` (weak
+  default: reject, as upstream). bt_hp advertises the event after `esp_avrc_tg_init` (`esp_avrc_tg_set_rn_evt_cap`).
+  The player reports its state every loop pass with `bt_hp_set_play_state()` (a byte store, app task): `PLAYING`,
+  `PAUSED`, `STOPPED` at the end of the file and once it leaves the file. `ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT`
+  goes through the event ring like every BTC callback; `bt_hp_poll` answers it with an `INTERIM` carrying the state
+  now, and sends the `CHANGED` when the state moves (only after that `INTERIM`, so it never overtakes it; one per
+  registration: the headset registers again, btc deregisters on `CHANGED`). Log lines `BT hp avrcp play status
+  registered st=…` / `… changed st=…`. `GET_ELEMENT_ATTR` and `TRACK_CHANGE` stay unanswered. There is no "absolute
+  volume reply" to send either: as source we are the volume **CT** (we send `SetAbsoluteVolume`); a
   `SetAbsoluteVolume` arriving at our TG is answered by `btc_rc_upstreams_evt` itself before the app callback.
 - **Absolute volume.** On CONNECTED the CT asks for capabilities. If `EVT_VOLUME_CHANGE` is supported: register,
   send `SetAbsoluteVolume(bt_vol)`, and take the value from its response. **Re-register after every CHANGED**
@@ -1211,7 +1217,7 @@ Totals: **42 accepted, 5 partly accepted, 5 rejected.**
 | R-15e | `hp_credits` is a compile-time constant | **Accepted** | `BT_CTRL_H2C_ACL_CREDITS`; separate bench builds (§7, §10.2). |
 | R-15f | Screen-off gate drops AVRCP presses | **Accepted** | `openfw_play_file_ui` flushes keys when `!show_player`. §6.6. |
 | R-15g | AVRCP scrub ends at once (physical-key end test) | **Accepted** | Scrub-end condition in `openfw_play_file_ui`. `scrub_src` (§6.6). |
-| R-15h | Player has only a play/pause toggle | **Accepted** | `include/openfw_player.h`. State-aware mapping (§6.6). |
+| R-15h | Player has only a play/pause toggle | **Accepted** | `include/openfw_player.h`. State-aware mapping (§6.6): PAUSE / STOP pause only, PLAY resumes (while playing: pauses). |
 | R-15i | "PLAY key on home" does not exist; default focus is Files | **Accepted** | Home ENTER with `home_focus` 0 plays the last file. §6.6 now calls that action directly. |
 | R-15j | Volume label is 0-10, `vol_0_31` vs `bt_vol` 0-127 vs 32-entry gain table | **Accepted** | `format_vol_label` in `src/ui/ui_screens.c`. Mapping defined (§6.6, §9). |
 | M-1 | `esp_a2d_audio_buff_alloc` may return NULL | **Accepted** | Allocate before pulling PCM (§4.3). |

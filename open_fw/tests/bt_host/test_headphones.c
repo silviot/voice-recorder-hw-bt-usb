@@ -34,9 +34,11 @@
  *   S5c START rejected twice: the retry waits BT_HP_START_RETRY_MS, START_FAILED; a later play press starts again
  *   S5f as S5e with the SUSPEND's acknowledgement lost: its SUSPENDED state, after the 5 s wait for the ack, is still
  *       ours while the player waits (no REMOTE_SUSPEND) and the demand STARTs the stream once
- *   S6  single-button headsets: PLAY and PAUSE presses are toggles, STOP pauses; VOL passthrough is one player key
- *       (bt_vol changes only through the player); S6b keys and player events from before a file are dropped by
- *       bt_hp_player_begin()
+ *   S6  PLAY is the player's PLAY key, PAUSE and STOP its PAUSE key (a wear sensor's PAUSE never toggles: field log
+ *       2026-12-03); VOL passthrough is one player key (bt_vol changes only through the player); S6b keys and player
+ *       events from before a file are dropped by bt_hp_player_begin(); S6c the headset learns our playback status
+ *       (patch 0052): GetCapabilities lists PLAY_STATUS_CHANGE, RegisterNotification gets an INTERIM with the player's
+ *       state, a change its one CHANGED (none before the next registration), GetPlayStatus answers the state
  *   S8b credit stall without a Disconnection Complete: the escalation restarts headphones mode, which reconnects
  *   S10 (A6) the frozen stop with BTU_TASK's BT_HDR-sized allocations failing still confirms the A2DP deinit (0039's
  *       local close is allocation-free, patch 0043); with AVCTP up, the frozen teardowns leave no AVDTP/AVCTP blocks
@@ -267,6 +269,7 @@ static int fn_jw_after_starve(uint32_t a)
     return openfw_just_works_allowed(s_hp2_bda);
 }
 static int fn_player_begin(uint32_t a) { (void)a; bt_hp_player_begin(); return 0; }
+static int fn_play_state(uint32_t a) { bt_hp_set_play_state((uint8_t)a); return 0; }
 static int fn_fmt(uint32_t a)
 {
     hp_sink_t *sk = (hp_sink_t *)s_att_sink;
@@ -344,6 +347,10 @@ static struct {
     /* AVCTP */
     uint32_t avct_rx, getcaps, regs, setvol, setvol_last, psth_acks;
     uint8_t  avct_tl;
+    /* our TG's vendor responses to the headset's CT commands (S6c): count, last ctype / PDU / parameters */
+    uint32_t tg_rsp;
+    uint8_t  tg_ctype, tg_pdu, tg_prm[16];
+    uint16_t tg_plen;
     uint8_t  reg_tl;
     uint8_t  reg_pending;
 } H;
@@ -900,6 +907,14 @@ static void avct_in(const uint8_t *p, uint16_t n)
     if (cr) {
         if (al >= 3u && a[2] == 0x7Cu && a[0] == 0x09u) {
             H.psth_acks++;                                   /* ACCEPTED to our passthrough */
+        } else if (al >= 10u && a[2] == 0x00u) {             /* VENDOR DEPENDENT response from the device's TG */
+            uint16_t pl = (uint16_t)((a[8] << 8) | a[9]);
+            H.tg_ctype = a[0];
+            H.tg_pdu = a[6];
+            H.tg_plen = pl;
+            memset(H.tg_prm, 0, sizeof(H.tg_prm));
+            memcpy(H.tg_prm, &a[10], (al - 10u) < sizeof(H.tg_prm) ? (al - 10u) : sizeof(H.tg_prm));
+            H.tg_rsp++;
         }
         return;
     }
@@ -951,6 +966,24 @@ static void avrc_key(uint8_t op)                 /* press + release from the hea
         avct_send(++H.avct_tl & 0x0Fu, 0, a, 5u);
         (void)WAIT(0, 30);
     }
+}
+
+/* A vendor-dependent command from the headset's CT to the device's TG (ctype 0x01 STATUS, 0x03 NOTIFY). */
+static void avrc_tg_cmd(uint8_t ctype, uint8_t pdu, const uint8_t *prm, uint16_t pl)
+{
+    uint8_t a[24];
+    a[0] = ctype;
+    a[1] = 0x48u;
+    a[2] = 0x00u;
+    a[3] = 0x00u;
+    a[4] = 0x19u;
+    a[5] = 0x58u;
+    a[6] = pdu;
+    a[7] = 0x00u;
+    a[8] = (uint8_t)(pl >> 8);
+    a[9] = (uint8_t)pl;
+    memcpy(&a[10], prm, pl);
+    avct_send(++H.avct_tl & 0x0Fu, 0, a, (uint16_t)(10u + pl));
 }
 
 static void avrc_vol_changed(uint8_t v)
@@ -1647,10 +1680,9 @@ int bth_headphones_scenario(const char *img_path)
     avrc_key(0x46u);                                         /* PAUSE */
     avrc_key(0x45u);                                         /* STOP */
     avrc_key(0x4Bu);                                         /* FORWARD */
-    SCHECK(WAIT(s_keys[BT_HP_KEY_TOGGLE] == 2u && s_keys[BT_HP_KEY_PAUSE] == 1u && s_keys[BT_HP_KEY_NEXT] == 1u, 2000),
-           "keys TOGGLE %u (PLAY/PAUSE presses) PLAY %u PAUSE %u (STOP) NEXT %u", s_keys[BT_HP_KEY_TOGGLE],
-           s_keys[BT_HP_KEY_PLAY], s_keys[BT_HP_KEY_PAUSE], s_keys[BT_HP_KEY_NEXT]);
-    SCHECK(s_keys[BT_HP_KEY_PLAY] == 0u, "PLAY press delivered as PLAY (dropped by a playing player)");
+    SCHECK(WAIT(s_keys[BT_HP_KEY_PLAY] == 1u && s_keys[BT_HP_KEY_PAUSE] == 2u && s_keys[BT_HP_KEY_NEXT] == 1u, 2000),
+           "keys PLAY %u PAUSE %u (PAUSE + STOP presses: never a toggle) NEXT %u", s_keys[BT_HP_KEY_PLAY],
+           s_keys[BT_HP_KEY_PAUSE], s_keys[BT_HP_KEY_NEXT]);
     SCHECK(WAIT(H.psth_acks >= 8u, 1000) && H.psth_acks == 8u, "passthrough acks %u (want 8)", H.psth_acks);
     SCHECK(WAIT(H.getcaps >= 1u && H.regs >= 1u, 3000), "absolute volume: GetCapabilities %u, registrations %u",
            H.getcaps, H.regs);
@@ -1693,6 +1725,49 @@ int bth_headphones_scenario(const char *img_path)
                "S6b: stale NEXT %u / player events 0x%x reached the new file", s_keys[BT_HP_KEY_NEXT], s_pev);
     }
 
+    /* S6c: our TG's playback status (design §6.6, patch 0052) */
+    {
+        static const uint8_t caps_ev[1] = { 0x03u };         /* EVENTS_SUPPORTED */
+        static const uint8_t reg_ps[5] = { 0x01u, 0u, 0u, 0u, 0u };   /* PLAY_STATUS_CHANGED, interval 0 */
+        SCHECK(bthx_call_fn(fn_play_state, BT_HP_PLAY_PAUSED, 1000u) == 0, "S6c: set paused");
+        uint32_t n = H.tg_rsp;
+        avrc_tg_cmd(0x01u, 0x10u, caps_ev, 1u);              /* GetCapabilities */
+        SCHECK(WAIT(H.tg_rsp > n, 2000), "S6c: no GetCapabilities response");
+        SCHECK(H.tg_pdu == 0x10u && H.tg_ctype == 0x0Cu && H.tg_prm[0] == 0x03u && H.tg_prm[1] == 1u &&
+               H.tg_prm[2] == 0x01u, "S6c: events supported: ctype 0x%02x pdu 0x%02x count %u first 0x%02x (want "
+               "STABLE, PLAY_STATUS_CHANGED only)", H.tg_ctype, H.tg_pdu, H.tg_prm[1], H.tg_prm[2]);
+        n = H.tg_rsp;
+        avrc_tg_cmd(0x03u, 0x31u, reg_ps, 5u);               /* RegisterNotification */
+        SCHECK(WAIT(H.tg_rsp > n, 2000), "S6c: no INTERIM to RegisterNotification");
+        SCHECK(H.tg_pdu == 0x31u && H.tg_ctype == 0x0Fu && H.tg_prm[0] == 0x01u && H.tg_prm[1] == BT_HP_PLAY_PAUSED,
+               "S6c: INTERIM ctype 0x%02x pdu 0x%02x event 0x%02x status %u (want INTERIM, paused)", H.tg_ctype,
+               H.tg_pdu, H.tg_prm[0], H.tg_prm[1]);
+        n = H.tg_rsp;
+        SCHECK(bthx_call_fn(fn_play_state, BT_HP_PLAY_PLAYING, 1000u) == 0, "S6c: set playing");
+        SCHECK(WAIT(H.tg_rsp > n, 2000), "S6c: no CHANGED after the player resumed");
+        SCHECK(H.tg_pdu == 0x31u && H.tg_ctype == 0x0Du && H.tg_prm[0] == 0x01u && H.tg_prm[1] == BT_HP_PLAY_PLAYING,
+               "S6c: CHANGED ctype 0x%02x event 0x%02x status %u (want CHANGED, playing)", H.tg_ctype, H.tg_prm[0],
+               H.tg_prm[1]);
+        n = H.tg_rsp;
+        SCHECK(bthx_call_fn(fn_play_state, BT_HP_PLAY_PAUSED, 1000u) == 0, "S6c: set paused again");
+        (void)WAIT(0, 300);
+        SCHECK(H.tg_rsp == n, "S6c: a second CHANGED without a registration (%u responses)", H.tg_rsp - n);
+        avrc_tg_cmd(0x01u, 0x30u, caps_ev, 0u);              /* GetPlayStatus (no parameters) */
+        SCHECK(WAIT(H.tg_rsp > n, 2000), "S6c: no GetPlayStatus response");
+        SCHECK(H.tg_pdu == 0x30u && H.tg_ctype == 0x0Cu && H.tg_plen == 9u && H.tg_prm[0] == 0xFFu &&
+               H.tg_prm[4] == 0xFFu && H.tg_prm[8] == BT_HP_PLAY_PAUSED,
+               "S6c: GetPlayStatus ctype 0x%02x pdu 0x%02x len %u status %u (want STABLE, 9, length/position unknown, "
+               "paused)", H.tg_ctype, H.tg_pdu, H.tg_plen, H.tg_prm[8]);
+        n = H.tg_rsp;
+        avrc_tg_cmd(0x03u, 0x31u, reg_ps, 5u);               /* registers again: INTERIM with the state now */
+        SCHECK(WAIT(H.tg_rsp > n, 2000) && H.tg_ctype == 0x0Fu && H.tg_prm[1] == BT_HP_PLAY_PAUSED,
+               "S6c: second INTERIM ctype 0x%02x status %u (want paused)", H.tg_ctype, H.tg_prm[1]);
+        n = H.tg_rsp;
+        SCHECK(bthx_call_fn(fn_play_state, BT_HP_PLAY_STOPPED, 1000u) == 0, "S6c: set stopped");
+        SCHECK(WAIT(H.tg_rsp > n, 2000) && H.tg_ctype == 0x0Du && H.tg_prm[1] == BT_HP_PLAY_STOPPED,
+               "S6c: CHANGED to stopped ctype 0x%02x status %u", H.tg_ctype, H.tg_prm[1]);
+    }
+
     /* ---- S7 ---- */
     bth_log("[S7] headset drops the link, reconnect with the stored key (heap seq %u)\n", (unsigned)bth_heap_seq());
     s_pev = 0u;
@@ -1715,9 +1790,9 @@ int bth_headphones_scenario(const char *img_path)
     SCHECK(WAIT((bt_hp_get_debug(&k1), k1.disconnects > k0.disconnects), 3000), "S7: link drop not seen");
     s_hold = 0;
     SCHECK(WAIT(s_pev & BT_HP_PEV_LINK_LOST, 3000), "no LINK_LOST (0x%x)", s_pev);
-    SCHECK(s_keys[BT_HP_KEY_TOGGLE] == 0u && s_keys[BT_HP_KEY_PLAY] == 0u,
-           "S7: a key queued before the link loss reached the player after it (TOGGLE %u PLAY %u)",
-           s_keys[BT_HP_KEY_TOGGLE], s_keys[BT_HP_KEY_PLAY]);
+    SCHECK(s_keys[BT_HP_KEY_PLAY] == 0u && s_keys[BT_HP_KEY_PAUSE] == 0u,
+           "S7: a key queued before the link loss reached the player after it (PLAY %u PAUSE %u)",
+           s_keys[BT_HP_KEY_PLAY], s_keys[BT_HP_KEY_PAUSE]);
     bth_step("S7 reconnect", 30000u);
     SCHECK(wait_link(BT_HP_LINK_OPEN, 20000), "no reconnect (link %u)", UI().link);
     bth_step_done();

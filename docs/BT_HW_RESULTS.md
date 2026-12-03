@@ -1184,8 +1184,9 @@ What the image does:
   headset or alone when the headset goes, never the speaker: `docs/BT_A2DP_HP_SESSION.md` "The wired jack in output
   Headphones"; not yet on silicon): speaker amp off, volume = headset
   volume (AVRCP absolute volume when the headset supports it, else PCM gain; a volume change on the headset is
-  followed by the device's VOL keys); headset buttons PLAY and PAUSE toggle (one-button headsets guess which one to
-  send), STOP pauses, NEXT/PREV skip or seek like the device's arrow taps, VOL+/- step the volume once (`BT hp avrcp
+  followed by the device's VOL keys); headset PAUSE / STOP only pause and PLAY resumes (while playing it pauses:
+  one-button headsets), and the headset is told whether we play (AVRCP playback status, patch 0052; since 2026-12-03,
+  after a wear-sensor headset's PAUSE, taken as a toggle, resumed a paused file), NEXT/PREV skip or seek like the device's arrow taps, VOL+/- step the volume once (`BT hp avrcp
   key code=.. rel=0 key=N` logs each decision); a link loss, credit stall, START failure or the headset pausing itself
   (in-ear detection) pauses the player at the last heard sample. Buttons pressed and headset events while no file
   plays are dropped when the next file starts.

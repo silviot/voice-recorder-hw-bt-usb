@@ -1,6 +1,7 @@
 /* bt_hp: headphones session (A2DP source + AVRCP) on Bluedroid, see bt_hp.h and docs/BT_A2DP_DESIGN.md §6.
  *
- * Contexts: BTC task (gap_cb, a2d_cb, avrc_ct_cb, avrc_tg_cb, tx_event, openfw_just_works_allowed) copy events into
+ * Contexts: BTC task (gap_cb, a2d_cb, avrc_ct_cb, avrc_tg_cb, tx_event, openfw_just_works_allowed,
+ * openfw_avrc_tg_play_status) copy events into
  * the locked ring; a2d_cb also drives hp_tx_bd_* (design §4.3-4.5). Everything else runs in the app task. hp_down()
  * runs in the bt_recover worker as the down job's profile teardown (bt_xrec_plat_set_mode).
  *
@@ -54,7 +55,7 @@ enum {
     EV_DISC_STATE = 1, EV_DISC_RES, EV_AUTH, EV_ACL_UP, EV_ACL_DOWN, EV_CFM_REQ, EV_PIN_REQ, EV_KEY_REQ, EV_KEY_NOTIF,
     EV_JW, EV_NAME,
     EV_A2D_CONN, EV_A2D_AUDIO, EV_A2D_CFG, EV_A2D_ACK, EV_A2D_PROF, EV_A2D_SEP, EV_A2D_DELAY, EV_A2D_CAPS,
-    EV_CT_CONN, EV_CT_CAPS, EV_CT_NTF, EV_CT_VOL, EV_CT_FEAT, EV_TG_CONN, EV_TG_KEY, EV_TG_VOL, EV_TX_STALL,
+    EV_CT_CONN, EV_CT_CAPS, EV_CT_NTF, EV_CT_VOL, EV_CT_FEAT, EV_TG_CONN, EV_TG_KEY, EV_TG_VOL, EV_TG_RN, EV_TX_STALL,
 };
 
 typedef struct {
@@ -150,6 +151,10 @@ typedef struct {
     uint32_t last_real_pcm, last_real_t;
     uint8_t  ct_conn, abs_vol, ct_tl;
     uint16_t ct_hdl;                   /* the AVRCP CT connection's handle (AVCTP may open before A2DP CONNECTED) */
+    /* our TG's playback status (design §6.6, patch 0052): the headset registered PLAY_STATUS_CHANGE and got the
+     * INTERIM with tg_ps_sent; the next change of s_play_st goes out as its CHANGED (one-shot: it registers again) */
+    uint8_t  tg_ps_reg, tg_ps_sent;
+    uint16_t tg_hdl;                   /* the registration's A2DP handle (ESP_A2D_INVALID_CONN_HDL: unknown) */
     uint8_t  orphan;                   /* a connect we gave up on (timeout) may still complete in Bluedroid */
     uint8_t  orphan_bda[6];
     uint32_t orphan_since;
@@ -204,6 +209,9 @@ static uint8_t s_auto_restart_done HP_HI;
 /* consecutive reconnects to the remembered headset whose authentication failed although its key is stored (on_auth).
  * Not in the session block: with output Headphones every play press starts a session, tries once and stops it. */
 static uint8_t s_rc_auth_fails HP_HI;
+/* the player's state for the headset (BT_HP_PLAY_*): written by the app task (bt_hp_set_play_state), read by the BTC
+ * task for GET_PLAY_STATUS (openfw_avrc_tg_play_status): one byte, single writer */
+static volatile uint8_t s_play_st HP_HI;
 #define HP_RC_AUTH_FAILS_MAX 2u
 #define HP_LATE_SUSP_MS 5000u          /* an unacknowledged SUSPEND's state still counts as ours this long (ready_poll) */
 static char s_line[128] HP_HI;
@@ -835,6 +843,12 @@ static void avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *p)
     case ESP_AVRC_TG_CONNECTION_STATE_EVT:
         e.type = EV_TG_CONN;
         e.a = p->conn_stat.connected ? 1u : 0u;
+        e.h = p->conn_stat.conn_hdl;
+        break;
+    case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
+        e.type = EV_TG_RN;
+        e.a = p->reg_ntf.event_id;
+        e.h = p->reg_ntf.conn_hdl;
         break;
     case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT:
         e.type = EV_TG_KEY;
@@ -1681,17 +1695,20 @@ static void on_auth(const ev_t *e)
     }
 }
 
-/* Passthrough presses -> player keys (design §6.6). We register no PLAYBACK_STATUS notification and a player pause
- * keeps the stream STARTED (silence) until the idle suspend, so a one-button headset guesses PLAY or PAUSE from its
- * own view: both are toggles (BT_HP_KEY_TOGGLE). STOP always pauses. VOL+/- passthrough (headsets without absolute
- * volume) is one player key; the player changes bt_vol through bt_hp_set_vol31(), once. */
+/* Passthrough presses -> player keys (design §6.6). PAUSE and STOP only ever pause: a headset with a wear sensor sends
+ * PAUSE when taken off and PLAY when put on, and a PAUSE taken as a toggle started a paused file "on its own" once the
+ * headset's view and ours had parted (field log 2026-12-03: two PAUSEs in a row, the second resumed; from then on
+ * every take-off played and every put-on paused). PLAY resumes; while playing the player takes it as a toggle (a
+ * one-button headset that always sends PLAY can still pause). The headset knows our state from the playback status
+ * (tg_ps_*). VOL+/- passthrough (headsets without absolute volume) is one player key; the player changes bt_vol through
+ * bt_hp_set_vol31(), once. */
 static void on_tg_key(const ev_t *e)
 {
     uint8_t k = BT_HP_KEY_NONE;
     if (e->b == 0u) {                 /* press edges only */
         switch (e->a) {
-        case ESP_AVRC_PT_CMD_PLAY:
-        case ESP_AVRC_PT_CMD_PAUSE:    k = BT_HP_KEY_TOGGLE; break;
+        case ESP_AVRC_PT_CMD_PLAY:     k = BT_HP_KEY_PLAY; break;
+        case ESP_AVRC_PT_CMD_PAUSE:
         case ESP_AVRC_PT_CMD_STOP:     k = BT_HP_KEY_PAUSE; break;
         case ESP_AVRC_PT_CMD_FORWARD:  k = BT_HP_KEY_NEXT; break;
         case ESP_AVRC_PT_CMD_BACKWARD: k = BT_HP_KEY_PREV; break;
@@ -1741,6 +1758,41 @@ static void vol_register(void)
         lbegin("register volume notification failed");
         lku("err", (uint32_t)r);
         lend();
+    }
+}
+
+/* Our TG's playback status (design §6.6, Bluedroid patch 0052). The headset registers PLAY_STATUS_CHANGE (after
+ * GetCapabilities shows it): INTERIM with the state now; the next change of the player's state is its CHANGED, after
+ * which the headset registers again. Sent only after the INTERIM went out, so a CHANGED never overtakes it. */
+static const char *ps_name(uint8_t st)
+{
+    return st == BT_HP_PLAY_PLAYING ? "playing" : st == BT_HP_PLAY_PAUSED ? "paused" : "stopped";
+}
+
+static void tg_ps_send(int changed)
+{
+    esp_avrc_rn_param_t prm;
+    memset(&prm, 0, sizeof(prm));
+    uint8_t st = s_play_st;
+    prm.playback = (esp_avrc_playback_stat_t)st;
+    /* the registration's A2DP handle (btc resolves it by address); before A2DP has one, the stream's */
+    uint16_t h = g->tg_hdl != ESP_A2D_INVALID_CONN_HDL ? g->tg_hdl : g->conn_hdl;
+    esp_err_t r = esp_avrc_tg_send_rn_rsp_by_handle(h, ESP_AVRC_RN_PLAY_STATUS_CHANGE,
+                                                    changed ? ESP_AVRC_RN_RSP_CHANGED : ESP_AVRC_RN_RSP_INTERIM, &prm);
+    g->tg_ps_sent = st;
+    g->tg_ps_reg = (!changed && r == ESP_OK) ? 1u : 0u;
+    lbegin(changed ? "avrcp play status changed" : "avrcp play status registered");
+    lks("st", ps_name(st));
+    if (r != ESP_OK) {
+        lku("err", (uint32_t)r);
+    }
+    lend();
+}
+
+static void tg_ps_poll(void)
+{
+    if (g->tg_ps_reg && s_play_st != g->tg_ps_sent) {
+        tg_ps_send(1);
     }
 }
 
@@ -2008,9 +2060,17 @@ static void on_event(const ev_t *e)
         break;
     }
     case EV_TG_CONN:
+        g->tg_ps_reg = 0u;
+        g->tg_hdl = e->h;
         lbegin("avrcp tg");
         lku("conn", e->a);
         lend();
+        break;
+    case EV_TG_RN:
+        if (e->a == ESP_AVRC_RN_PLAY_STATUS_CHANGE) {
+            g->tg_hdl = e->h;
+            tg_ps_send(0);
+        }
         break;
     case EV_TG_KEY:
         on_tg_key(e);
@@ -2128,6 +2188,15 @@ static void config_begin(void)
     s_avrc_down = 1u;
     if ((r = esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &psth)) != ESP_OK) {
         lbegin("AVRCP passthrough filter failed");
+        lku("err", (uint32_t)r);
+        lend();
+    }
+    /* design §6.6: the headset may register PLAY_STATUS_CHANGE (patch 0052; upstream allows VOLUME_CHANGE only) */
+    esp_avrc_rn_evt_cap_mask_t rn;
+    memset(&rn, 0, sizeof(rn));
+    rn.bits = (uint16_t)(1u << ESP_AVRC_RN_PLAY_STATUS_CHANGE);
+    if ((r = esp_avrc_tg_set_rn_evt_cap(&rn)) != ESP_OK) {
+        lbegin("AVRCP play status capability failed");
         lku("err", (uint32_t)r);
         lend();
     }
@@ -2498,6 +2567,7 @@ int bt_hp_start(exfat_vol_t *vol, int sd_mounted)
     b->cb_open = 1u;
     b->conn_hdl = ESP_A2D_INVALID_CONN_HDL;
     b->ct_hdl = ESP_A2D_INVALID_CONN_HDL;
+    b->tg_hdl = ESP_A2D_INVALID_CONN_HDL;
     s_start_vol = vol;
     s_start_sd = sd_mounted;
     bt_xrec_plat_lock();
@@ -2779,6 +2849,7 @@ void bt_hp_poll(void)
         auto_restart_poll();          /* in the same poll: the UI and the bench never see the FAULTED gap */
         return;
     }
+    tg_ps_poll();
     ctrl_notes_drain();
     uint32_t why = bt_xrec_plat_poll();
     if (why != 0u) {
@@ -3117,6 +3188,19 @@ uint32_t bt_hp_take_player_events(void)
     }
     bt_xrec_plat_unlock();
     return v;
+}
+
+void bt_hp_set_play_state(uint8_t st)
+{
+    if (st <= BT_HP_PLAY_PAUSED && st != s_play_st) {
+        s_play_st = st;
+    }
+}
+
+/* Patch 0052 (btc_avrc.c, BTC task): GET_PLAY_STATUS. Only our TG asks (headphones mode); s_play_st is one byte. */
+uint8_t openfw_avrc_tg_play_status(void)
+{
+    return s_play_st;
 }
 
 void bt_hp_player_begin(void)

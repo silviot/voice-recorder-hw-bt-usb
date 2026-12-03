@@ -69,9 +69,11 @@ leave 1 block / 32 B (btc's resident profile queue, allocated once), bound 1 blo
    no prompt.
 9. **AVRCP subset:** FAST_FORWARD/REWIND (scrub) are not mapped; FORWARD/BACKWARD map to the player's seek actions (next
    file in Track skip mode, ±seek otherwise, as the arrow taps); keys outside the player are ignored (design: PLAY on
-   Home resumes the last file) and dropped when the next file starts (`bt_hp_player_begin`). PLAY and PAUSE presses
-   are both toggles and STOP pauses: we register no PLAYBACK_STATUS notification and a paused player keeps the
-   stream STARTED until the idle suspend, so one-button headsets guess which of PLAY/PAUSE to send.
+   Home resumes the last file) and dropped when the next file starts (`bt_hp_player_begin`). PAUSE and STOP only pause
+   (never a resume: a wear sensor's take-off PAUSE taken as a toggle started a paused file, field log 2026-12-03);
+   PLAY resumes, and while playing pauses (one-button headsets that always send PLAY). Our TG reports the player's
+   playback status (PLAY_STATUS_CHANGE notification and GET_PLAY_STATUS, Bluedroid patch 0052), so the headset
+   sends PLAY or PAUSE from our real state (design §6.6).
 10. **Idle:** suspend after 20 s without real audio; the 10 min idle disconnect is not implemented.
 11. **Player:** writes stereo (mono pass-through not used yet); the volume overlay keeps its HP/SPK label.
 12. **Headphones mode starts when the Headphones screen opens** (and reconnects then), not at boot.
@@ -93,7 +95,7 @@ Each host-testable one has a check that failed before the fix (scenario S unless
 | Our SUSPEND (REC switch, idle) counted and reported as a remote suspend (the ext-codec source acks SUSPEND before it reports the audio state, so `mc_out` was already clear) | `suspend_pending` set under the lock in `mc_issue`, consumed in `a2d_cb` (`audio SUSPEND ... ours=1`) | S5b |
 | START failed for good was sticky until the link dropped (play pressed later: silence, frozen position); demand START bypassed the 500 ms retry delay | retry only from `ready_poll` at `start_retry_at`; a failed send or an unacknowledged START counts as an attempt; after `BT_HP_START_COOLDOWN_MS` (2 s) new demand (play press) or a still-waiting unmuted player starts again; STARTED without an armed tick is a final failure (SUSPEND + `START_FAILED`) | S5c (headset rejects START twice) |
 | Keys / player events queued while no file played (menu presses, LINK_LOST, suspends) acted on the next file | `bt_hp_player_begin()` drops them; the player calls it when a file starts on the headset route | S6b |
-| `BT_HP_KEY_TOGGLE` never produced; PLAY dropped while playing, PAUSE while paused | PLAY/PAUSE → TOGGLE, STOP → PAUSE; the key decision is logged | S6 |
+| `BT_HP_KEY_TOGGLE` never produced; PLAY dropped while playing, PAUSE while paused | PLAY/PAUSE → TOGGLE, STOP → PAUSE; the key decision is logged. **Replaced 2026-12-03** (field log: a wear-sensor headset's PAUSE taken as a toggle resumed a paused file): PLAY → PLAY (resume; while playing a toggle), PAUSE/STOP → PAUSE (pause only), TOGGLE removed, playback status reported (patch 0052) | S6, S6c; `test_player_bt` wear sensor |
 | VOL passthrough changed `bt_vol` by 4 and pushed a player key (double); the player's volume went stale after headset-side changes | passthrough is only a player key; the player follows `bt_hp_vol31()` every loop on the headset route | S6 (the player part has no host test: no BT `test_player` variant) |
 | Stall escalation turned headphones mode off (design §4.6/Q7: restart and reconnect) | stop + `bt_hp_start()` again in the same poll (reconnect from backoff step 0), at most once per 5 min (`BT_HP_AUTO_RESTART_MIN_MS`); an explicit stop cancels it | S8b (0406 never completes) |
 | Connect timeout / disconnect could not cancel a first connect (no handle yet) | cancel by address (`esp_a2d_source_disconnect`, deprecated upstream, the only form without a handle); until the abandoned connect reports (or 30 s) no new connect starts; a late `CONNECTED` for another target (or after a user disconnect) is closed; `connect_now` never pages while a link exists | not host-tested (needs a page/pairing that stalls > 30 s, which the fake ROM cannot model) |
@@ -152,8 +154,9 @@ Settings > Headset button test) merged on top of the BT branch. The BT=0 image s
   while the dial is silent or ending (third review round).
 - **AVRCP keys**: FORWARD / BACKWARD = one fresh RIGHT / LEFT press (`keys.repeat` cleared): with the "Speed" skip
   setting one speed-dial step (1x -> 2x, ...; at another speed toward it), with "Track" (or FORWARD at the end) the
-  next / previous file. PLAY/PAUSE toggle = OK (at another speed: back to 1x). STOP (`BT_HP_KEY_PAUSE`) during the
-  dial leaves it at the heard position and pauses.
+  next / previous file. PLAY = OK (resume; while playing pause; at another speed: back to 1x, playing). PAUSE / STOP
+  (`BT_HP_KEY_PAUSE`) pause only: during the dial they leave it at the heard position and pause; paused or at the end
+  they do nothing.
 - **Headset button test on BT=1**: the 16 KiB log does not fit `.bss_hi` next to the BT bench / link-view buffers,
   and the heap floor stays. BT=1 images keep the log in the experiment output buffer (`.exp_out`, 0x00858000, idle
   outside a USB experiment run; a probe overwrites an undumped experiment output); BT=0 keeps its `.bss_hi` buffer.

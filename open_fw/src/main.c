@@ -831,6 +831,9 @@ int bt_lowbatt_poll(uint32_t now)
 /* Headset session health (field diagnostics, 2026-12-03: a stutter after a pause/resume left no trace). One "HH"
  * line in the log ring: at every player pause / resume (ev, and whether the key came from the headset), and on the
  * player's loop every 10 s while the counters that mean an audible gap moved, else every 5 min while streaming.
+ * While the player is paused or at the end (ev 3) the stream carries silence pads by design: those passes only move
+ * the baselines (the second field session's paused "tick" lines wrapped its start out of the 4 KiB ring), so the
+ * line at the resume counts from the last paused pass.
  * Deltas since the last line: pk packets sent, pad silence packets (the ring ran dry: the headset hears a gap), late
  * ticks, cs refused sends, lost frames never aired, dry DAC-empty edges (a gap on the wired jack), rs tap frames
  * dropped (pump_dac resync / skip), fl lockstep <-> early switches. Then the state now: nocp longest ack gap ms, lat
@@ -861,6 +864,10 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     uint32_t d_pk = t->st.pkts - g_hh.pkts, d_pad = t->st.pad_pkts - g_hh.pads, d_late = t->st.tick_late - g_hh.late;
     uint32_t d_cs = t->st.can_send_no - g_hh.cs, d_lost = t->st.tx_lost_sbc - g_hh.lost;
     uint32_t d_dry = a.dac_dry - g_hh.dry, d_rs = a.dac_resync_frames - g_hh.rs, d_fl = a.early_flips - g_hh.fl;
+    if (ev == 3) {
+        g_hh.at = now ? now : 1u;     /* the first tick after the resume waits its 10 s */
+        goto baselines;
+    }
     if (ev == 0) {
         g_hh.at = now ? now : 1u;
         int trouble = (d_pad | d_late | d_cs | d_lost | d_dry | d_rs | d_fl) != 0u;
@@ -895,6 +902,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" bh=");    openfw_log_u32(a.last_behind);
     openfw_log_puts(" tr=");    openfw_log_u32(a.last_trail);
     openfw_log_putc('\n');
+baselines:
     g_hh.pkts = t->st.pkts;
     g_hh.pads = t->st.pad_pkts;
     g_hh.late = t->st.tick_late;

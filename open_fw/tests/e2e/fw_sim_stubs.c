@@ -1821,6 +1821,7 @@ int  bt_hp_user_disconnected(void) { return 0; }
 int  bt_hp_take_key(void) { return BT_HP_KEY_NONE; }
 uint32_t bt_hp_take_player_events(void) { return 0u; }
 void bt_hp_player_begin(void) { }
+void bt_hp_set_play_state(uint8_t st) { (void)st; }
 uint8_t bt_hp_vol31(void) { return 18u; }
 void bt_hp_set_vol31(uint8_t v31) { (void)v31; }
 int  bt_hp_abs_vol(void) { return 0; }
