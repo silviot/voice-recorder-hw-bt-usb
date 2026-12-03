@@ -564,6 +564,45 @@ soon as `+XREC:SYNC,0` arrives.
 - **Left on hardware:** clean release `BT=1` (`BENCH=0`, `874,976 B`, `FIRM CRC-16=0xDD28`) flashed & verified on
   SL6801 (`_ebss=0x0084f930`, `_ebss_hi=0x00866b30`).
 
+## Session 15 (2026-12-03): "stutter" after a pause was a wear-sensor headset's PAUSE taken as a toggle
+
+- **Field report:** an audiobook in the player, output Headphones with the wired jack plugged too (route BOTH), Jabra
+  `6C:EB`. Over 20 minutes it was clean. After a pause and resume from the headset, it "stuttered" on both outputs. In
+  the next session, the headset disconnected and reconnected on its own, and taking the headphones off *started*
+  playback.
+- **Diagnosis** (diagnostics build `9be4997`, `HH` headset-health line):
+  - The headset's wear sensor sends AVRCP PAUSE (`0x46`) on take-off and PLAY (`0x44`) on put-on.
+  - Both keys mapped to `BT_HP_KEY_TOGGLE`, and the headset was never told our state. One PAUSE that arrived twice in a
+    row resumed playback. From then on, every take-off and put-on did the opposite of what it meant.
+  - Flapping every 3-15 s sounded like a stutter. During playback, `pad`/`dry` showed no starvation on either output.
+- **Fix:** `4d14984` and `e12bb7d`.
+  - PAUSE and STOP only pause.
+  - The recorder reports its playback status: Bluedroid patch 0052, `PLAY_STATUS_CHANGE` INTERIM and CHANGED, and the
+    answer to GetPlayStatus.
+  - Once the headset has registered for that status, PLAY only resumes (`BT_HP_KEY_RESUME`). A headset that never
+    registers keeps PLAY-while-playing = pause, for one-button headsets.
+  - While paused, `HH` no longer logs.
+- **Silicon check (same Jabra, release `e12bb7d`, FIRM 972,720 B):**
+  - At connect the log shows `avrcp play status registered st=playing`.
+  - 12 take-off/put-on cycles, 3-10 s apart: each one paused (`key=2`) or resumed (`key=7`), with no inversion and no
+    self-start. Each change logs `play status changed`.
+  - During playback, `pad=0` and `dry=0`. Idle suspend after a 13 s pause, then a clean START on put-on.
+  - The user confirmed it sounds right. This is also the first silicon run of the wired jack beside the headset.
+- **Open (not done):**
+  - **Log ring still wraps under heavy flapping.** Each change costs about 4 lines: key press, key release, `HH`, and
+    `changed`. The 356 s check lost its first ~1.8 KB (boot and connect, `LOST=1805`). Dropping the key-release line
+    (`rel=1`) would save about a quarter.
+  - **The headset disconnected and reconnected on its own once.** The cause is unknown: that part of the ring was
+    overwritten by `HH` ticks while paused, which the fix has since silenced. It was not seen again.
+  - **Two lockstep weaknesses in `pump_dac` (`src/audio_out.c`), found while ruling causes out and deliberately left
+    unfixed.** Neither showed on silicon (`dry` stayed 0).
+    - **R1:** the jack's margin behind the headset is set at each resume and never re-centred. With a DAC clock slightly
+      fast, it can give repeated small dry gaps on the jack until the next pause. Suggested fix: write a partial chunk
+      instead of coalescing when the queue is down to the active slot, plus hysteresis re-centring.
+    - **R2:** while the DAC is full, lockstep never trims the tap's trail, so frequent long app stalls can creep it
+      towards the whole ring and starve the headset. Suggested fix: apply the `early`-mode trail trim in both modes when
+      the DAC write returns 0.
+
 ## Exp 1 stages A and B: how to run
 
 Probe image for plan M5 Exp 1 stage A and stage B (step 4): `bt_ctrl` (plan M1) drives the real RW-BT ROM through
@@ -1182,7 +1221,7 @@ What the image does:
   PCM ring had to borrow the DAC buffer (no heap), Both plays on the headset only.
 - **Player** with Headphones (Both: speaker side above; since 2026-12-03 a plugged wired jack plays too, beside the
   headset or alone when the headset goes, never the speaker: `docs/BT_A2DP_HP_SESSION.md` "The wired jack in output
-  Headphones"; not yet on silicon): speaker amp off, volume = headset
+  Headphones"; on silicon beside the headset since 2026-12-03, Session 15): speaker amp off, volume = headset
   volume (AVRCP absolute volume when the headset supports it, else PCM gain; a volume change on the headset is
   followed by the device's VOL keys); headset PAUSE / STOP only pause and PLAY resumes (while playing it pauses
   only for one-button headsets that never registered our playback status), and the headset is told whether we play (AVRCP playback status, patch 0052; since 2026-12-03,
