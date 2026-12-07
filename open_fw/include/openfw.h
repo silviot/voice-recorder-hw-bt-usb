@@ -126,14 +126,11 @@ rtc_datetime_t rtc_from_dos_timestamp(uint32_t stamp);
 uint32_t rtc_to_dos_timestamp(const rtc_datetime_t *dt);
 void     rtc_set_alarm0_seconds(uint32_t seconds);
 
-/* UART0 Debug Console (uart.c) — NOTE: PD0 is shared with SARADC kadc_ch1 */
-void     uart0_init_115200(void);
-void     uart0_putc(char c);
-void     uart0_puts(const char *s);
-void     uart0_put_u32(uint32_t v);
-void     uart0_put_hex(uint32_t v);
+#ifndef OPENFW_LOGS
+#define OPENFW_LOGS 1
+#endif
 
-/* Zero-wire SRAM debug log ring (mirrored by uart0_putc in uart.c) */
+/* Zero-wire SRAM debug log ring layout (kept unconditionally for struct type definitions) */
 #define OPENFW_LOG_MAGIC 0x474C464Fu /* 'OFLG' little-endian */
 #define OPENFW_LOG_SIZE  4096u
 
@@ -150,6 +147,14 @@ typedef struct {
     uint32_t reset_widx;
 } openfw_log_t;
 
+#if OPENFW_LOGS
+/* UART0 Debug Console (uart.c) — NOTE: PD0 is shared with SARADC kadc_ch1 */
+void     uart0_init_115200(void);
+void     uart0_putc(char c);
+void     uart0_puts(const char *s);
+void     uart0_put_u32(uint32_t v);
+void     uart0_put_hex(uint32_t v);
+
 extern openfw_log_t g_openfw_log;
 int      openfw_log_is_valid(void);
 int      openfw_log_has_wrapped(void);
@@ -159,6 +164,22 @@ void     openfw_log_putc(char c);
 void     openfw_log_puts(const char *s);
 void     openfw_log_u32(uint32_t v);
 void     openfw_log_hex(uint32_t v);
+#else
+static inline void uart0_init_115200(void) {}
+static inline void uart0_putc(char c) { (void)c; }
+static inline void uart0_puts(const char *s) { (void)s; }
+static inline void uart0_put_u32(uint32_t v) { (void)v; }
+static inline void uart0_put_hex(uint32_t v) { (void)v; }
+
+static inline int  openfw_log_is_valid(void) { return 0; }
+static inline int  openfw_log_has_wrapped(void) { return 0; }
+static inline void openfw_log_set_frozen(int frozen) { (void)frozen; }
+static inline void openfw_log_reset(void) {}
+static inline void openfw_log_putc(char c) { (void)c; }
+static inline void openfw_log_puts(const char *s) { (void)s; }
+static inline void openfw_log_u32(uint32_t v) { (void)v; }
+static inline void openfw_log_hex(uint32_t v) { (void)v; }
+#endif
 
 /* PMU RTWI (pmu.c) */
 typedef enum {

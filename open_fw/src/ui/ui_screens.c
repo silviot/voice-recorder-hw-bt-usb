@@ -2430,7 +2430,9 @@ static void format_setting_val(const ui_model_t *m, int idx, char *val, int vcap
                                              : m->bt_auto_off == 3u ? "15m" : "5m");
         break;
 #endif
+#ifdef UI_SET_HSPROBE
     case UI_SET_HSPROBE: lv_snprintf(val, (size_t)vcap, "%s", "OK"); *adj = 0; break; /* the key's name */
+#endif
     default: lv_snprintf(val, (size_t)vcap, "%s", BOARD_FW_VERSION_STR); *adj = 0; break;
     }
 }
@@ -2442,8 +2444,10 @@ static void bind_settings(const ui_model_t *m)
     static const ui_str_id_t label_ids[] = {
         UI_STR_SET_SOUND, UI_STR_SET_MICS, UI_STR_SET_VOR,
         UI_STR_SET_BRIGHTNESS, UI_STR_SET_SCREEN_OFF, UI_STR_SET_CLOCK,
-        UI_STR_SET_SKIP, UI_STR_SET_LANGUAGE, UI_STR_SET_USB_DISK, UI_STR_SET_ABOUT,
-        UI_STR_SET_HSPROBE
+        UI_STR_SET_SKIP, UI_STR_SET_LANGUAGE, UI_STR_SET_USB_DISK, UI_STR_SET_ABOUT
+#ifdef UI_SET_HSPROBE
+        , UI_STR_SET_HSPROBE
+#endif
     };
 #ifdef UI_SET_ROW_AOUT
     _Static_assert(sizeof(label_ids) / sizeof(label_ids[0]) == UI_SET_COUNT - 3, "Settings label table");
@@ -2558,7 +2562,9 @@ static void bind_settings(const ui_model_t *m)
         case UI_SET_ROW_AUTO_SYNC: desc = ui_tr_bt_lang(lang, UI_BT_STR_DESC_AUTO_SYNC); break;
         case UI_SET_ROW_AUTO_OFF: desc = ui_tr_bt_lang(lang, UI_BT_STR_DESC_AUTO_OFF); break;
 #endif
+#ifdef UI_SET_HSPROBE
         case UI_SET_HSPROBE: desc = ui_tr_lang(lang, UI_STR_DESC_HSPROBE); break;
+#endif
         default: break;
         }
         set_changed_text(objects.set_foot_desc, desc);
@@ -2636,6 +2642,7 @@ static void bind_about(const ui_model_t *m)
     set_changed_text(objects.about_footer, ui_tr_lang(lang, UI_STR_ABOUT_FOOTER));
 }
 
+#if OPENFW_LOGS
 /* Headset button probe: reuses the About screen objects (title, 2 text rows, footer). */
 static void bind_hsprobe(const ui_model_t *m)
 {
@@ -2666,6 +2673,7 @@ static void bind_hsprobe(const ui_model_t *m)
     set_changed_text(objects.about_batt_lbl, t2);
     set_changed_text(objects.about_footer, ui_tr_lang(lang, UI_STR_HSP_FOOTER));
 }
+#endif
 
 static void bind_usb(const ui_model_t *m)
 {
@@ -2869,7 +2877,9 @@ static enum ScreensEnum map_eez_screen(ui_screen_id_t scr, const ui_model_t *m)
     case UI_SCR_BT:       return SCREEN_ID_BT;
     case UI_SCR_CHARGE:   return SCREEN_ID_CHARGE;
     case UI_SCR_POWER:    return SCREEN_ID_POWER;
+#if OPENFW_LOGS
     case UI_SCR_HSPROBE:  return SCREEN_ID_ABOUT;
+#endif
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     case UI_SCR_LIST:     return SCREEN_ID_SETTINGS;
 #endif
@@ -2983,8 +2993,11 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
     case SCREEN_ID_SETTINGS:       bind_settings(m); break;
 #endif
     case SCREEN_ID_ABOUT:
+#if OPENFW_LOGS
         if (scr == UI_SCR_HSPROBE) bind_hsprobe(m);
-        else bind_about(m);
+        else
+#endif
+        bind_about(m);
         break;
     case SCREEN_ID_USB:            bind_usb(m); break;
     case SCREEN_ID_BT:             bind_bt(m); break;

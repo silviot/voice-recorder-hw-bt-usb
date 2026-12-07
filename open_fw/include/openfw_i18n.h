@@ -11,6 +11,10 @@
 
 #include <stdint.h>
 
+#ifndef OPENFW_LOGS
+#define OPENFW_LOGS 1
+#endif
+
 typedef enum {
     UI_LANG_EN = 0, /* English (default) */
     UI_LANG_IT,     /* Italiano */
@@ -178,6 +182,7 @@ typedef enum {
     UI_STR_TOAST_START_LIST,
     UI_STR_TOAST_NO_BT,        /* BT=0 / HCI probe image: the Bluetooth tile only says so */
 
+#if OPENFW_LOGS
     /* Headset button probe (diagnostic) */
     UI_STR_SET_HSPROBE,        /* "Headset test": Settings row and the probe screen's title */
     UI_STR_DESC_HSPROBE,
@@ -191,6 +196,7 @@ typedef enum {
     UI_STR_HSP_BUSY,
     UI_STR_HSP_PLUG_YES,       /* "YES": headset plug detected */
     UI_STR_HSP_PLUG_NO,        /* "no" */
+#endif
 
     /* M3: Home Books/Music/Sync, Grouped Library & Compact Footers */
     UI_STR_BOOKS_AUTHORS_FMT,  /* "%u books · %u authors" */

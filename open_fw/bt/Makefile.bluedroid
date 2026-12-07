@@ -19,6 +19,7 @@ ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BD        := $(ROOT)/third_party/bluedroid
 BUILD_DIR ?= /tmp/bluedroid_build
 BT_LOGS   ?= 0
+LOGS      ?= 1
 
 include $(ROOT)/bt/bluedroid_srcs.mk
 SRCS := $(addprefix $(ROOT)/,$(BLUEDROID_SRCS)) $(ROOT)/bt_port/bt_port_heap.c
@@ -37,7 +38,7 @@ CFLAGS    := $(CPU_FLAGS) -Os -std=gnu11 -ffunction-sections -fdata-sections -fn
              -Wno-pointer-sign -Wno-unterminated-string-initialization -Wno-missing-braces \
              -Wno-sometimes-uninitialized -Wno-unused-label -Wno-absolute-value -Wno-parentheses \
              -Wno-gnu-variable-sized-type-not-at-end -Wno-implicit-enum-enum-cast -Wno-constant-logical-operand \
-             -DESP_PLATFORM=1 -D__ESP_ATTR_H__ -DOPENFW_BLUEDROID=1 -DBT_LOGS=$(BT_LOGS) \
+             -DESP_PLATFORM=1 -D__ESP_ATTR_H__ -DOPENFW_BLUEDROID=1 -DBT_LOGS=$(BT_LOGS) -DOPENFW_LOGS=$(LOGS) \
              -include $(ROOT)/bt_port/bt_port_prefix.h $(INCS)
 
 .PHONY: all syntax clean size fw
@@ -160,7 +161,7 @@ $(OBJS) $(FW_PORT_OBJS): $(LOGS_STAMP)
 .PHONY: probe-flags-force
 $(LOGS_STAMP): probe-flags-force
 	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(BT_LOGS)' > $@.tmp
+	@printf '%s %s\n' '$(BT_LOGS)' '$(LOGS)' > $@.tmp
 	@if cmp -s $@.tmp $@ 2>/dev/null; then rm -f $@.tmp; else mv $@.tmp $@; fi
 $(BENCH_STAMP): probe-flags-force
 	@mkdir -p $(dir $@)

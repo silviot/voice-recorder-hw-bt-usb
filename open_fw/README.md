@@ -49,6 +49,9 @@ supported image without Bluetooth (no picolibc). The WebAssembly build always us
 # Build ARM Cortex-M4F FIRM binary (/tmp/sl6801_openfw/open_fw_firm.bin), Bluetooth included
 make -C open_fw all
 
+# Production zero-logging image (strips UART0 TX, 4 KiB SRAM log ring, SD bt.log/crash.log/HSPROBE.LOG, USB/XREC log reads)
+make -C open_fw LOGS=0 all update-up
+
 # The same without Bluetooth
 make -C open_fw BT=0 all
 

@@ -1028,6 +1028,7 @@ static void test_wdt_timer(void)
 static void test_uart_and_log_ring(void)
 {
     soc_reset();
+#if OPENFW_LOGS
     openfw_log_reset();
     uart0_init_115200();
     assert((g_soc.gpio_mux[3][0] & 0xFu) == 12u); /* PD0 mux=12 */
@@ -1092,6 +1093,26 @@ static void test_uart_and_log_ring(void)
     uart0_init_115200();
     assert(openfw_log_is_valid() == 1 && g_openfw_log.write_idx == 0u);
     printf("[OK] uart + g_openfw_log MMIO\n");
+#else
+    /* LOGS=0: zero UART0 TX, PD0 mux left untouched, no SRAM log ring */
+    openfw_log_reset();
+    openfw_log_set_frozen(1);
+    uart0_init_115200();
+    uart0_puts("BOOT\n");
+    uart0_put_u32(2026u);
+    uart0_putc(' ');
+    uart0_put_hex(0x00804C01u);
+    openfw_log_puts("SRAM_ONLY");
+    openfw_log_u32(123u);
+    openfw_log_hex(0xABCDu);
+    openfw_log_putc('\n');
+    assert(g_soc.gpio_mux[3][0] == 0u);
+    assert(g_soc.uart0_ctrl == 0u);
+    assert(g_soc.uart0_tx_len == 0u);
+    assert(openfw_log_is_valid() == 0);
+    assert(openfw_log_has_wrapped() == 0);
+    printf("[OK] uart + openfw_log compiled out (OPENFW_LOGS=0)\n");
+#endif
 }
 
 static void test_rtc_driver(void)
@@ -1587,6 +1608,7 @@ static void test_exp_runner_guards(const char *exfat_img_path)
     assert(openfw_exp_sd_write_file("/", "COLLIDE", "abc", 3u) == -1);
     assert(openfw_exp_sd_write_file("/", "exp_ok.txt", "xyz", 3u) == 0);
 
+#if OPENFW_LOGS
     openfw_log_reset();
     for (uint32_t i = 0u; i < OPENFW_LOG_SIZE + 123u; i++) {
         openfw_log_putc((char)('A' + (i % 26u)));
@@ -1601,6 +1623,11 @@ static void test_exp_runner_guards(const char *exfat_img_path)
     for (uint32_t i = 0u; i < OPENFW_LOG_SIZE; i++) {
         assert(log_rb[i] == (uint8_t)('A' + ((123u + i) % 26u)));
     }
+#else
+    assert(openfw_exp_sd_dump_log("wrapped.log") == -1);
+    exfat_entry_t lent;
+    assert(exfat_find_path(&vol, "/wrapped.log", &lent) != 0);
+#endif
 
     openfw_exp_bind_fs(NULL, NULL);
     free(img);
@@ -1759,9 +1786,11 @@ static uint16_t host_drain_ep_in(uint8_t *out, uint16_t max_len)
             total = (uint16_t)(total + g_soc.musb_tx_len[2]);
             g_soc.musb_tx_len[2] = 0u;
             g_soc.musb_txcsr[2] &= ~0x0001u;
+        } else if (g_soc.musb_txcsr[2] & 0x0001u) {
+            g_soc.musb_txcsr[2] &= ~0x0001u; /* ZLP short-transfer before CSW */
         }
         usb_msc_poll();
-        if (g_soc.musb_tx_len[2] == 0u) {
+        if (g_soc.musb_tx_len[2] == 0u && (g_soc.musb_txcsr[2] & 0x0001u) == 0u) {
             break;
         }
     }
@@ -1805,6 +1834,12 @@ static uint8_t host_vendor_e0(uint32_t tag, uint8_t subcmd, uint32_t arg1, uint3
     uint8_t rx[128];
     uint16_t got = host_drain_ep_in(rx, sizeof(rx));
     uint16_t exp_data = (is_in && len > 0u) ? len : 0u;
+    if (is_in && len > 0u && got == 13u) {
+        /* Failed IN command: BOT device sent ZLP + 13 B CSW with residue == len */
+        assert(memcmp(rx, "USBS", 4u) == 0);
+        assert(host_get_le32(&rx[8]) == len && rx[12] != 0u);
+        return rx[12];
+    }
     assert(got == (uint16_t)(exp_data + 13u));
     if (exp_data > 0u && in_data) {
         memcpy(in_data, rx, exp_data);
@@ -2042,6 +2077,7 @@ static void test_sdio_exfat_and_usb_msc(const char *exfat_img_path)
     assert(rx_b >= 512u && tx_b >= 512u);
 
     /* OpenFW 0xE0 experiment & memory commands (0x0A, 0x05, 0x07, 0x06, 0x09, 0x02, 0x08) */
+#if OPENFW_LOGS && OPENFW_ENABLE_USB_EXP
     assert(host_vendor_e0(10u, 0x0Au, 0u, 0u, 0, NULL, NULL, 0u) == 0u); /* LOG_RESET */
     assert(g_openfw_log.write_idx == 0u);
 
@@ -2076,14 +2112,34 @@ static void test_sdio_exfat_and_usb_msc(const char *exfat_img_path)
     uint8_t rb_log[12];
     assert(host_vendor_e0(16u, 0x02u, 0u, 12u, 1, NULL, rb_log, 12u) == 0u); /* READ_LOG */
     assert(memcmp(rb_log, "HOST_EXP_OK\n", 12u) == 0);
+#elif !OPENFW_LOGS
+    (void)host_mock_exp_fn;
+    uint8_t dummy_buf[32] = {0};
+    assert(host_vendor_e0(10u, 0x0Au, 0u, 0u, 0, NULL, NULL, 0u) == 1u);          /* LOG_RESET disabled */
+    assert(host_vendor_e0(11u, 0x05u, 0u, 32u, 0, dummy_buf, NULL, 32u) == 1u);   /* EXP_WRITE disabled */
+    assert(host_vendor_e0(12u, 0x07u, OPENFW_EXP_ARENA_ADDR, 16u, 1, NULL, dummy_buf, 16u) == 1u); /* MEM_READ */
+    assert(host_vendor_e0(13u, 0x06u, 0u, 0u, 1, NULL, dummy_buf, 32u) == 1u);    /* EXP_RUN disabled */
+    assert(host_vendor_e0(14u, 0x09u, 0u, 0u, 1, NULL, dummy_buf, 32u) == 1u);    /* EXP_STATUS disabled */
+    assert(host_vendor_e0(16u, 0x02u, 0u, 12u, 1, NULL, dummy_buf, 12u) == 1u);   /* READ_LOG disabled */
+#endif
 
     /* Verify GET_INFO[28..31] exposes g_prev_fault_code and 0xE0 REBOOT mode=3 is refused in unattended mode */
     g_prev_fault_code = 0xFA017006u;
     uint8_t info_buf[32];
     assert(host_vendor_e0(165u, 0x01u, 0u, 0u, 1, NULL, info_buf, 32u) == 0u);
+    assert(memcmp(info_buf, "OFW1", 4u) == 0);
+#if OPENFW_LOGS
+    assert(host_get_le32(&info_buf[24]) == OPENFW_LOG_SIZE);
+#else
+    assert(host_get_le32(&info_buf[16]) == 0u);
+    assert(host_get_le32(&info_buf[20]) == 0u);
+    assert(host_get_le32(&info_buf[24]) == 0u);
+#endif
     assert(host_get_le32(&info_buf[28]) == 0xFA017006u);
     g_prev_fault_code = 0u;
+#if OPENFW_UNATTENDED_DEV
     assert(host_vendor_e0(166u, 0x08u, 3u, 0u, 0, NULL, NULL, 0u) == 1u);
+#endif
 
     /* 0xE0 0x0B AUDIO_CFG GET/SET + range check */
     g_mock_audio_cfg[0] = 0u;

@@ -256,8 +256,16 @@ uint32_t bt_xrec_plat_now_ms(void);
 void     bt_xrec_plat_lock(void);            /* short critical section shared with the BTC callbacks */
 void     bt_xrec_plat_unlock(void);
 void     bt_xrec_plat_notify_app(void);      /* never blocks (BTC context) */
+#ifndef OPENFW_LOGS
+#define OPENFW_LOGS 1
+#endif
+#if OPENFW_LOGS
 void     bt_xrec_plat_log(const char *msg);  /* one line, no secrets */
 void     bt_xrec_plat_log_u32(const char *msg, uint32_t v);
+#else
+static inline void bt_xrec_plat_log(const char *msg) { (void)msg; }
+static inline void bt_xrec_plat_log_u32(const char *msg, uint32_t v) { (void)msg; (void)v; }
+#endif
 /* BTC context: negotiated RFCOMM MTU of an open SPP connection (0 = unknown). */
 uint16_t bt_xrec_plat_spp_peer_mtu(uint32_t handle);
 /* BTU context (btm_sec_encrypt_change): notifies phone mode when ACL encryption changes. */

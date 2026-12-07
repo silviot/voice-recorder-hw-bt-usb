@@ -265,6 +265,7 @@ static uint32_t g_hp_quiet_since_ms;   /* headset connected, nothing streaming, 
  * before USB disk mode and at power-off, and during a long session before the ring wraps. App task (CPU0) only, from
  * the top of the loop (not from inside bt_bg_stop: stack depth); never while a recording is open or the REC switch is
  * on, never while audio plays. */
+#if OPENFW_LOGS
 #define BT_LOG_MIDSESSION_BYTES 3072u
 static openfw_bt_log_pos_t g_btlog_pos;   /* the ring position already in bt.log */
 static openfw_bt_log_keep_t g_btlog_keep OPENFW_NOINIT;   /* g_btlog_pos, kept across a soft reboot */
@@ -310,6 +311,10 @@ static void bt_log_service(int rec_active)
         bt_log_flush();
     }
 }
+#else
+static void bt_log_flush(void) {}
+static void bt_log_service(int rec_active) { (void)rec_active; }
+#endif
 
 static int bt_bg_busy_for_poweroff(uint32_t now_ms)
 {
@@ -784,9 +789,12 @@ static int ui_poll_toast_expire(uint32_t now_ms)
 /* Low battery and Bluetooth (plan step 8; rule and thresholds: bt_port/bt_lowbatt.h). bt_lowbatt_poll() samples VBAT
  * every 0.5 s (also called by player.c); bt_lowbatt_refuse_now() decides a start from one fresh sample. */
 static bt_lowbatt_t g_bt_lowbatt;
-static uint32_t     g_bt_lowbatt_at, g_bt_vbat_log_at, g_bt_vbat_min;
+static uint32_t     g_bt_lowbatt_at;
+#if OPENFW_LOGS
+static uint32_t     g_bt_vbat_log_at, g_bt_vbat_min;
 static uint32_t     g_bt_vbat_said_at, g_bt_vbat_said_mv;   /* last vbat line printed (time, last mV) */
 static int          g_bt_vbat_said_vbus = -1;
+#endif
 
 int bt_lowbatt_poll(uint32_t now)
 {
@@ -798,6 +806,7 @@ int bt_lowbatt_poll(uint32_t now)
             openfw_log_u32(g_bt_lowbatt.last_mv);
             openfw_log_putc('\n');
         }
+#if OPENFW_LOGS
         /* Exp 5: VBAT under BT load (the thresholds are the recorder's, not measured with the radio on) */
         if (g_bt_vbat_min == 0u || g_bt_lowbatt.last_mv < g_bt_vbat_min) {
             g_bt_vbat_min = g_bt_lowbatt.last_mv;
@@ -824,6 +833,7 @@ int bt_lowbatt_poll(uint32_t now)
             openfw_log_putc('\n');
             g_bt_vbat_min = 0u;
         }
+#endif
     }
     return g_bt_lowbatt.latched;
 }
@@ -840,6 +850,7 @@ int bt_lowbatt_poll(uint32_t now)
  * the headset's latency ms, q ring / headset-queued frames, e early, bh frames the jack trails by, tr tap frames
  * held behind the headset's reader. App task only (the player's loop); the hp_tx reads race the BTC tick, harmless
  * for a log line. */
+#if OPENFW_LOGS
 #include "../bt_port/hp_tx_bd.h"
 static struct {
     uint32_t at, hb_at;
@@ -912,6 +923,14 @@ baselines:
     g_hh.rs   = a.dac_resync_frames;
     g_hh.fl   = a.early_flips;
 }
+#else
+void bt_hp_health(uint32_t now, int ev, int hs)
+{
+    (void)now;
+    (void)ev;
+    (void)hs;
+}
+#endif
 
 static int bt_lowbatt_refuse_now(uint32_t now)
 {
@@ -1063,6 +1082,13 @@ static int pending_crash_is_valid(void)
 
 static void flush_pending_boot_crash(void)
 {
+#if !OPENFW_LOGS
+    if (pending_crash_is_valid()) {
+        g_pending_crash.magic = 0u;
+        g_pending_crash.guard = 0u;
+        g_crash_write_tries   = 0u;
+    }
+#else
     if (!pending_crash_is_valid() || !g_sd_mounted || recorder_is_active() ||
         g_crash_write_tries >= 2u) {
         return;
@@ -1090,10 +1116,18 @@ static void flush_pending_boot_crash(void)
         openfw_log_set_frozen(0);
         openfw_log_puts("CRASH_LOG: /cassini/crash.log write failed\n");
     }
+#endif
 }
 
 static void capture_cpu1_crash_if_needed(void)
 {
+#if !OPENFW_LOGS
+    if (g_cpu1_faulted && !g_cpu1_crash_captured) {
+        g_cpu1_crash_captured = 1u;
+        g_cpu1_crash_logged   = 1u;
+    }
+    (void)g_cpu1_crash_rep;
+#else
     if (!g_cpu1_faulted || g_cpu1_crash_captured) {
         return;
     }
@@ -1117,11 +1151,15 @@ static void capture_cpu1_crash_if_needed(void)
         rep.bc = g_crash_bc;
     }
     g_cpu1_crash_rep = rep;
+#endif
 }
 
 static void flush_cpu1_crash_if_needed(void)
 {
     capture_cpu1_crash_if_needed();
+#if !OPENFW_LOGS
+    (void)g_cpu1_crash_tries;
+#else
     if (!g_cpu1_crash_captured || g_cpu1_crash_logged || !g_sd_mounted || recorder_is_active() ||
         g_cpu1_crash_tries >= 2u) {
         return;
@@ -1136,6 +1174,7 @@ static void flush_cpu1_crash_if_needed(void)
     } else {
         openfw_log_puts("CRASH_LOG: CPU1 write failed\n");
     }
+#endif
 }
 
 static void refresh_telemetry(void)
@@ -3081,7 +3120,7 @@ static void run_bt_xrec_mode(void)
 #endif
     g_ui_screen   = UI_SCR_BT;
     crash_bc_update(UI_SCR_BT);
-#if OPENFW_BT_HP
+#if OPENFW_BT_HP && OPENFW_LOGS
     g_btlog_dirty = 1u;
 #endif
     g_ui.bt_state = 0u;
@@ -3607,6 +3646,7 @@ static void run_bt_unavailable(void)
 #endif
 
 /* Settings > Headset button test (diagnostic, see hsprobe.c). Modal. */
+#if OPENFW_LOGS
 static int hsprobe_poll_cb(uint32_t now_ms)
 {
     BT_HP_POLL(); /* BT=1: a headphones session left running keeps being driven during the 30 s probe */
@@ -3679,6 +3719,7 @@ static void run_headset_probe(uint32_t now_ms)
         break;
     }
 }
+#endif
 
 #if OPENFW_BT_HP
 /* ======================== Bluetooth: mode choice and headphones (BT=1; docs/BT_A2DP_DESIGN.md §9) ==================
@@ -3891,7 +3932,9 @@ static int hp_start_session(void)
         bt_bg_stop("headphones");
     }
     g_bt_bg.requested = 0u;
+#if OPENFW_LOGS
     g_btlog_dirty     = 1u;
+#endif
     if (!bt_xrec_plat_start_allowed()) {
         ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_FAULT), UI_COL_AMBER, millis(), 2500u);
         return -1;
@@ -4790,7 +4833,9 @@ static void bt_bg_ensure_started(uint32_t now_ms, int *dirty)
         g_bt_bg.seen_cwx_seq    = si0.cwx_seq;
         g_bt_bg.seen_fs_seq     = si0.fs_seq;
         g_ui.bt_bg_syncing      = 1u;
+#if OPENFW_LOGS
         g_btlog_dirty           = 1u;
+#endif
         if (dirty) {
             *dirty = 1;
         }
@@ -4849,7 +4894,9 @@ static void bt_park_reboot_poll(uint32_t now_ms, int rec_active)
     cpu1_ui_sync(300u);
     /* bt.log before the reboot: the session that explains the fault (its fault and park lines). Safe here: no
      * recording is open and the switch is off (checked again inside), the parked session writes nothing. */
+#if OPENFW_LOGS
     g_btlog_dirty = 1u;
+#endif
     bt_log_flush();
     for (uint32_t i = 0u; i < 15u; i++) {    /* 1.5 s to read it */
         wdt_feed();
@@ -7092,7 +7139,7 @@ int openfw_main(void)
     uint32_t prev_in_exp = openfw_mmio_rd32(AON_BACKUP_ADDR(5u));
     int has_prev_fault = ((prev_f0 & OPENFW_FAULT_MAGIC_MASK) == OPENFW_FAULT_MAGIC_BASE) ? 1 : 0;
     uint8_t pre_crash_wrapped = (uint8_t)openfw_log_has_wrapped();
-#if OPENFW_BT_HP
+#if OPENFW_BT_HP && OPENFW_LOGS
     /* bt.log: after a soft reboot the lines of the session that ended in it (XREC REBOOT, OTA, a BT hard path: no
      * card write there) are appended first; else this boot's lines only */
     if (openfw_bt_log_pos_resume(&g_btlog_keep, &g_openfw_log, openfw_log_is_valid(), &g_btlog_pos)) {
@@ -8529,11 +8576,13 @@ int openfw_main(void)
                                         dirty       = 1;
                                         modal_done  = 1;
                                     }
+#ifdef UI_SET_HSPROBE
                                 } else if (g_ui.set_sel == UI_SET_HSPROBE) {
                                     run_headset_probe(t);
                                     g_ui_screen = (uint32_t)scr;
                                     dirty       = 1;
                                     modal_done  = 1;
+#endif
                                 } else if (g_ui.set_sel == UI_SET_ROW_ABOUT) {
                                     enter_press_ms = 0u;
                                     about_armed    = 0;

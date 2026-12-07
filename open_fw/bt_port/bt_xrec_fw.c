@@ -112,6 +112,7 @@ static uint8_t s_sup_ready;
 #define BT_MEM_SAMPLE_MS        1000u
 #define BT_MEM_LOG_MS           30000u
 #define BT_MEM_NTASKS           7u
+#if OPENFW_LOGS
 static const char *const k_mem_tasks[BT_MEM_NTASKS] = {
     "BTU_TASK", "BTC_TASK", "hciT", "bt_ctrl", "bt_dlv", "bt_recover", "app",
 };
@@ -122,6 +123,7 @@ static uint32_t s_mem_sample_at, s_mem_log_at;
 #define BT_MEM_QUIET_MS 600000u
 static uint32_t s_mem_sig BT_HI_STATIC, s_mem_print_at BT_HI_STATIC;
 extern volatile uint32_t g_rtos_malloc_failures;    /* src/rtos/rtos_port.c (BT=1: failures are counted, not fatal) */
+#endif
 static volatile uint8_t s_store_flush_req;
 static uint8_t s_bond_fails;             /* consecutive failed bond-file writes (store kept dirty) */
 static uint8_t s_hold_logged;            /* the bond-file hold (bt_store_held) was reported this session */
@@ -143,6 +145,7 @@ void bt_xrec_plat_notify_app(void)
     }
 }
 
+#if OPENFW_LOGS
 void bt_xrec_plat_log(const char *msg)
 {
     openfw_log_puts(msg);
@@ -156,6 +159,7 @@ void bt_xrec_plat_log_u32(const char *msg, uint32_t v)
     openfw_log_u32(v);
     openfw_log_putc('\n');
 }
+#endif
 
 void *bt_xrec_plat_alloc(size_t n) { return pvPortMalloc(n); }
 void bt_xrec_plat_free(void *p) { vPortFree(p); }
@@ -170,6 +174,7 @@ uint32_t bt_xrec_plat_irq_count(void) { return s_irq_cache; }
  * every poll). The release image does not log on change: the byte meanings come from static analysis only. Only the
  * bench image reads s_links_last (the release build drops it), so it lives in the bench .bt_lo_bss, not in .bt_bss
  * (RTOS heap, sl6801_firm.ld ratchet). */
+#if OPENFW_LOGS
 #if defined(__arm__) && defined(OPENFW_BT_BENCH_IMAGE) && OPENFW_BT_BENCH_IMAGE
 static uint8_t s_links_last[3u * BT_ROM_REAL_LINKS] __attribute__((section(".bt_lo_bss")));
 #else
@@ -215,6 +220,10 @@ static void log_ctrl_line(uint16_t (*fmt)(char *buf, uint16_t cap))
     openfw_log_puts(s_ctrl_line);
     openfw_log_putc('\n');
 }
+#else
+static void rom_links_log(int force) { (void)force; }
+static void log_ctrl_line(uint16_t (*fmt)(char *buf, uint16_t cap)) { (void)fmt; }
+#endif
 
 _Static_assert(BT_XREC_NOTE_CONN == BT_CTRL_NOTE_CONN, "note kind seen by the session");
 _Static_assert(BT_XREC_NOTE_DISC == BT_CTRL_NOTE_DISC, "note kind seen by the session");
@@ -232,7 +241,13 @@ int bt_xrec_plat_ctrl_note(char *line, uint16_t cap, bt_xrec_note_t *info)
     info->status = n.status;
     info->arg = n.reason;
     info->handle = n.handle;
+#if OPENFW_LOGS
     (void)bt_ctrl_note_format(&n, line, cap);
+#else
+    if (line && cap) {
+        line[0] = '\0';
+    }
+#endif
     return n.kind;
 }
 
@@ -755,6 +770,7 @@ static int dev_exp_run(void *user, uint32_t entry_off, uint32_t arg, uint32_t *r
 }
 #endif
 
+#if OPENFW_LOGS
 static uint32_t dev_read_log(void *user, uint32_t off, uint8_t *dst, uint32_t max_len, uint32_t *out_widx)  /* F:1861 */
 {
     (void)user;
@@ -788,6 +804,7 @@ static void dev_reset_log(void *user)
     (void)user;
     openfw_log_reset();
 }
+#endif
 
 static int dev_audio_cfg(void *user, int set, uint8_t *dsp_profile, uint8_t *gain, uint8_t *channels, uint8_t *vor)
 {                                                              /* F:1903-1926 */
@@ -825,8 +842,10 @@ static const xrec_ops_t k_dev_ops = {
     .exp_write = dev_exp_write,
     .exp_run = dev_exp_run,
 #endif
+#if OPENFW_LOGS
     .read_log = dev_read_log,
     .reset_log = dev_reset_log,
+#endif
     .audio_cfg = dev_audio_cfg,
     .rec_channels     = dev_rec_channels,
     .rec_pending      = dev_rec_pending,
@@ -838,6 +857,7 @@ static const xrec_ops_t k_dev_ops = {
 const xrec_ops_t *bt_xrec_plat_device_ops(void) { return &k_dev_ops; }
 
 /* ============================================ RAM telemetry (app task) ========================================== */
+#if OPENFW_LOGS
 static void mem_reset(void)
 {
     for (uint32_t i = 0u; i < BT_MEM_NTASKS; i++) {
@@ -909,6 +929,11 @@ static void mem_log(const char *when)
     }
     openfw_log_putc('\n');
 }
+#else
+static void mem_reset(void) {}
+static void mem_sample(void) {}
+static void mem_log(const char *when) { (void)when; }
+#endif
 
 /* ============================================ HCI driver (hciT -> bt_ctrl) ====================================== */
 /* esp_bluedroid_hci_driver_callbacks_t and bt_ctrl_host_cb_t are the same table (bt_ctrl.h; tests/bt_host/host_ctrl.c). */
@@ -1080,6 +1105,7 @@ int bt_task_sup_feed_hold_now(void)
     return s_sup_ready ? bt_task_sup_hold(&s_sup, millis()) : 0;
 }
 
+#if OPENFW_LOGS
 static void sup_log(const char *when)
 {
     bt_task_sup_stats_t st;
@@ -1102,6 +1128,9 @@ static void sup_log(const char *when)
     }
     openfw_log_putc('\n');
 }
+#else
+static void sup_log(const char *when) { (void)when; }
+#endif
 
 /* ============================================ lifecycle (app task) ============================================== */
 static int once_init(void)
@@ -1148,7 +1177,9 @@ int bt_xrec_plat_stack_up_begin(exfat_vol_t *vol, int sd_mounted, const uint8_t 
     s_hci_to_base = bt_port_hci_command_timeouts();
     s_ctrl_hung = 0u;
     s_last_check = millis();
+#if OPENFW_LOGS
     memset(s_links_last, 0, sizeof(s_links_last));    /* first non-idle ROM link state of the session is logged */
+#endif
     mem_reset();
     (void)xTimerStart(s_guard_timer, 0);
     post_job(JOB_UP);
@@ -1368,6 +1399,7 @@ uint32_t bt_xrec_plat_poll(void)
     } else if (s_bond_fails != 0u && s_bond_fails < BOND_RETRY_MAX && (int32_t)(now - s_bond_retry_at) >= 0) {
         bonds_write();               /* still dirty after a failed write: bounded retry, no write on every poll */
     }
+#if OPENFW_LOGS
     if (now - s_mem_sample_at >= BT_MEM_SAMPLE_MS) {
         s_mem_sample_at = now;
         mem_sample();
@@ -1381,6 +1413,7 @@ uint32_t bt_xrec_plat_poll(void)
             }
         }
     }
+#endif
     if (now - s_last_check < BT_FAULT_CHECK_MS) {
         return 0u;
     }
@@ -1443,6 +1476,7 @@ void bt_xrec_plat_session_end(void)
         sup_log("stop");
     }
     log_ctrl_line(bt_ctrl_stats_format);
+#if OPENFW_LOGS
     bt_rom_real_sec_t sec;
     bt_rom_real_sec(&sec);
     openfw_log_puts("BT ROM keys: installed ");
@@ -1460,6 +1494,7 @@ void bt_xrec_plat_session_end(void)
     openfw_log_puts(" starved ");
     openfw_log_u32(sec.rng.starved);
     openfw_log_putc('\n');
+#endif
     bt_rom_real_stage_p192(NULL, NULL);                  /* the controller is stopped: staged key wiped */
     bt_rom_rng_reset();
     s_vol = NULL;

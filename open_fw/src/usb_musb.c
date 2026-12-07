@@ -529,9 +529,15 @@ static int musb_vendor_scsi_cb(void *user, const uint8_t cdb[16],
         info[13] = g_diag_sd_mounted;
         info[14] = g_diag_rec_active;
         info[15] = g_diag_mic_gain;
+#if OPENFW_LOGS
         musb_put_le32(&info[16], g_openfw_log.write_idx);
         musb_put_le32(&info[20], g_openfw_log.dropped_bytes);
         musb_put_le32(&info[24], OPENFW_LOG_SIZE);
+#else
+        musb_put_le32(&info[16], 0u);
+        musb_put_le32(&info[20], 0u);
+        musb_put_le32(&info[24], 0u);
+#endif
         musb_put_le32(&info[28], g_prev_fault_code);
 
         uint16_t n = (*io_len < 32u) ? *io_len : 32u;
@@ -542,6 +548,7 @@ static int musb_vendor_scsi_cb(void *user, const uint8_t cdb[16],
         return 0;
     }
 
+#if OPENFW_LOGS
     case 0x02u: /* READ_LOG (IN 1..64 B) */ {
         if (is_out) {
             return -1;
@@ -563,6 +570,7 @@ static int musb_vendor_scsi_cb(void *user, const uint8_t cdb[16],
         *io_len = (uint16_t)req;
         return 0;
     }
+#endif
 
     case 0x03u: /* GET_RTC (IN 8 B) */ {
         if (is_out) {
@@ -719,6 +727,7 @@ static int musb_vendor_scsi_cb(void *user, const uint8_t cdb[16],
     }
 #endif /* OPENFW_ENABLE_USB_EXP */
 
+#if OPENFW_LOGS
     case 0x0Au: /* LOG_RESET (0 B) */ {
         if (is_out) {
             return -1;
@@ -727,6 +736,7 @@ static int musb_vendor_scsi_cb(void *user, const uint8_t cdb[16],
         *io_len = 0u;
         return 0;
     }
+#endif
 
     case 0x0Bu: /* AUDIO_CFG (IN 8 B / OUT 4 B) */ {
         uint8_t  cfg[4]   = { 0u, g_diag_mic_gain, 1u, 0u };

@@ -10,6 +10,8 @@
 #include "sl6801_regs.h"
 #include "openfw.h"
 
+#if OPENFW_LOGS
+
 #define UART0_TX_WAIT_MAX        50000u
 #define OPENFW_LOG_GUARD_MAGIC   0xC7A54F4Cu
 #define OPENFW_LOG_WRAPPED_MAGIC 0x57524150u
@@ -191,3 +193,7 @@ void uart0_put_hex(uint32_t v)
 {
     fmt_hex(uart0_putc, v);
 }
+
+#else
+typedef int openfw_uart_nologs_t;
+#endif /* OPENFW_LOGS */

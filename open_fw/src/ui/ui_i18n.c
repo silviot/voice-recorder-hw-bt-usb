@@ -212,6 +212,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Start of list",
         [UI_STR_TOAST_NO_BT]       = "No Bluetooth in this build",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Headset test",
         [UI_STR_DESC_HSPROBE]      = "Diagnostic · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Plug headset, press button",
@@ -224,6 +225,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Stop recording first",
         [UI_STR_HSP_PLUG_YES]      = "YES",
         [UI_STR_HSP_PLUG_NO]       = "no",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u books · %u authors",
         [UI_STR_MUSIC_STATS_FMT]   = "%u tracks · %u albums",
@@ -379,6 +381,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Inizio elenco",
         [UI_STR_TOAST_NO_BT]       = "Versione senza Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Test cuffie",
         [UI_STR_DESC_HSPROBE]      = "Diagnostica · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Collega cuffie, premi il tasto",
@@ -391,6 +394,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Prima ferma la registraz.",
         [UI_STR_HSP_PLUG_YES]      = "SÌ",
         [UI_STR_HSP_PLUG_NO]       = "no",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u libri · %u autori",
         [UI_STR_MUSIC_STATS_FMT]   = "%u brani · %u album",
@@ -546,6 +550,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Début de liste",
         [UI_STR_TOAST_NO_BT]       = "Version sans Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Test casque",
         [UI_STR_DESC_HSPROBE]      = "Diagnostic · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Branchez le casque, appuyez",
@@ -558,6 +563,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Arrêtez d'abord l'enreg.",
         [UI_STR_HSP_PLUG_YES]      = "OUI",
         [UI_STR_HSP_PLUG_NO]       = "non",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u livres · %u auteurs",
         [UI_STR_MUSIC_STATS_FMT]   = "%u titres · %u albums",
@@ -713,6 +719,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Inicio de lista",
         [UI_STR_TOAST_NO_BT]       = "Versión sin Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Test auric.",
         [UI_STR_DESC_HSPROBE]      = "Diagnóstico · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Conecta auriculares y pulsa",
@@ -725,6 +732,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Detén antes la grabación",
         [UI_STR_HSP_PLUG_YES]      = "SÍ",
         [UI_STR_HSP_PLUG_NO]       = "no",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u libros · %u autores",
         [UI_STR_MUSIC_STATS_FMT]   = "%u pistas · %u álbumes",
@@ -880,6 +888,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Listenanfang",
         [UI_STR_TOAST_NO_BT]       = "Version ohne Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Headset-Test",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Einstecken, Taste drücken",
@@ -892,6 +901,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Erst Aufnahme stoppen",
         [UI_STR_HSP_PLUG_YES]      = "JA",
         [UI_STR_HSP_PLUG_NO]       = "nein",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u Bücher · %u Autoren",
         [UI_STR_MUSIC_STATS_FMT]   = "%u Titel · %u Alben",
@@ -1047,6 +1057,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Begin lijst",
         [UI_STR_TOAST_NO_BT]       = "Versie zonder Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Headsettest",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Headset erin, druk op knop",
@@ -1059,6 +1070,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Stop eerst de opname",
         [UI_STR_HSP_PLUG_YES]      = "JA",
         [UI_STR_HSP_PLUG_NO]       = "nee",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u boeken · %u auteurs",
         [UI_STR_MUSIC_STATS_FMT]   = "%u nummers · %u albums",
@@ -1214,6 +1226,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Start på listen",
         [UI_STR_TOAST_NO_BT]       = "Version uden Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Headsettest",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Sæt headset i, tryk på knap",
@@ -1226,6 +1239,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Stop optagelsen først",
         [UI_STR_HSP_PLUG_YES]      = "JA",
         [UI_STR_HSP_PLUG_NO]       = "nej",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u bøger · %u forf.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u numre · %u album",
@@ -1381,6 +1395,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Początek listy",
         [UI_STR_TOAST_NO_BT]       = "Wersja bez Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Słuchawki",
         [UI_STR_DESC_HSPROBE]      = "Diagnostyka · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Podłącz i naciśnij przycisk",
@@ -1393,6 +1408,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Najpierw zatrzymaj nagr.",
         [UI_STR_HSP_PLUG_YES]      = "TAK",
         [UI_STR_HSP_PLUG_NO]       = "nie",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u książek · %u aut.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u utworów · %u alb.",
@@ -1548,6 +1564,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Začiatok zoznamu",
         [UI_STR_TOAST_NO_BT]       = "Verzia bez Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Test slúch.",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Zapoj slúchadlá, stlač tlačidlo",
@@ -1560,6 +1577,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Najprv zastav nahrávanie",
         [UI_STR_HSP_PLUG_YES]      = "ÁNO",
         [UI_STR_HSP_PLUG_NO]       = "nie",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u kníh · %u aut.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u skladieb · %u alb.",
@@ -1715,6 +1733,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Začetek seznama",
         [UI_STR_TOAST_NO_BT]       = "Različica brez Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Test slušalk",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Vstavi slušalke, pritisni gumb",
@@ -1727,6 +1746,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Najprej ustavi snemanje",
         [UI_STR_HSP_PLUG_YES]      = "DA",
         [UI_STR_HSP_PLUG_NO]       = "ne",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u knjig · %u avt.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u skladb · %u alb.",
@@ -1882,6 +1902,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Start på listan",
         [UI_STR_TOAST_NO_BT]       = "Version utan Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Headsettest",
         [UI_STR_DESC_HSPROBE]      = "Diagnostik · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Headset i, tryck på knappen",
@@ -1894,6 +1915,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Stoppa inspelningen först",
         [UI_STR_HSP_PLUG_YES]      = "JA",
         [UI_STR_HSP_PLUG_NO]       = "nej",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u böcker · %u förf.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u spår · %u album",
@@ -2049,6 +2071,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Listan alku",
         [UI_STR_TOAST_NO_BT]       = "Versiossa ei Bluetoothia",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Kuuloketesti",
         [UI_STR_DESC_HSPROBE]      = "Diagnostiikka · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Liitä kuulokkeet ja paina",
@@ -2061,6 +2084,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Lopeta äänitys ensin",
         [UI_STR_HSP_PLUG_YES]      = "KYLLÄ",
         [UI_STR_HSP_PLUG_NO]       = "ei",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u kirjaa · %u tek.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u raitaa · %u alb.",
@@ -2216,6 +2240,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Začátek seznamu",
         [UI_STR_TOAST_NO_BT]       = "Verze bez Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Sluchátka",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Připoj a stiskni tlačítko",
@@ -2228,6 +2253,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Nejprve zastav nahrávání",
         [UI_STR_HSP_PLUG_YES]      = "ANO",
         [UI_STR_HSP_PLUG_NO]       = "ne",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u knih · %u aut.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u skladeb · %u alb.",
@@ -2383,6 +2409,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Loendi algus",
         [UI_STR_TOAST_NO_BT]       = "Bluetoothita versioon",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Klapitest",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Ühenda klapid, vajuta nuppu",
@@ -2395,6 +2422,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Peata enne salvestamine",
         [UI_STR_HSP_PLUG_YES]      = "JAH",
         [UI_STR_HSP_PLUG_NO]       = "ei",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u raam. · %u aut.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u lugu · %u alb.",
@@ -2550,6 +2578,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Lista eleje",
         [UI_STR_TOAST_NO_BT]       = "Bluetooth nélküli verzió",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Headsetteszt",
         [UI_STR_DESC_HSPROBE]      = "Diagnosztika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Dugd be, nyomd a gombot",
@@ -2562,6 +2591,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Előbb állítsd le a felvételt",
         [UI_STR_HSP_PLUG_YES]      = "IGEN",
         [UI_STR_HSP_PLUG_NO]       = "nem",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u könyv · %u szer.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u szám · %u alb.",
@@ -2717,6 +2747,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Начало на списъка",
         [UI_STR_TOAST_NO_BT]       = "Версия без Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Тест слуш.",
         [UI_STR_DESC_HSPROBE]      = "Диагностика · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Включи и натисни бутона",
@@ -2729,6 +2760,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Първо спри записа",
         [UI_STR_HSP_PLUG_YES]      = "ДА",
         [UI_STR_HSP_PLUG_NO]       = "не",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u книги · %u авт.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u песни · %u алб.",
@@ -2884,6 +2916,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Început listă",
         [UI_STR_TOAST_NO_BT]       = "Versiune fără Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Test căști",
         [UI_STR_DESC_HSPROBE]      = "Diagnostic · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Conectează căștile și apasă",
@@ -2896,6 +2929,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Oprește întâi înreg.",
         [UI_STR_HSP_PLUG_YES]      = "DA",
         [UI_STR_HSP_PLUG_NO]       = "nu",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u cărți · %u aut.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u piese · %u alb.",
@@ -3051,6 +3085,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_START_LIST]  = "Начало списка",
         [UI_STR_TOAST_NO_BT]       = "Версия без Bluetooth",
 
+#if OPENFW_LOGS
         [UI_STR_SET_HSPROBE]       = "Тест наушн.",
         [UI_STR_DESC_HSPROBE]      = "Диагностика · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Вставьте, нажмите кнопку",
@@ -3063,6 +3098,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_BUSY]          = "Остановите запись",
         [UI_STR_HSP_PLUG_YES]      = "ДА",
         [UI_STR_HSP_PLUG_NO]       = "нет",
+#endif
 
         [UI_STR_BOOKS_AUTHORS_FMT] = "%u книг · %u авт.",
         [UI_STR_MUSIC_STATS_FMT]   = "%u треков · %u алб.",

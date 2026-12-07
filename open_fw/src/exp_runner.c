@@ -189,7 +189,11 @@ int openfw_exp_run(uint32_t entry_off, uint32_t arg, openfw_exp_result_t *out)
     g_last_res.rc                 = rc;
     g_last_res.elapsed_ms         = elapsed;
     g_last_res.out_len            = g_exp_out_len;
+#if OPENFW_LOGS
     g_last_res.log_widx           = g_openfw_log.write_idx;
+#else
+    g_last_res.log_widx           = 0u;
+#endif
     g_last_res.run_count          = g_exp_run_count;
     g_last_res.arena_crc_and_size = ((uint32_t)crc16 << 16) | (g_exp_loaded_size & 0xFFFFu);
     g_last_res.arena_base         = (uint32_t)(uintptr_t)g_exp_arena;
@@ -211,7 +215,11 @@ void openfw_exp_get_last_result(openfw_exp_result_t *out)
         out->rc                 = 0u;
         out->elapsed_ms         = 0u;
         out->out_len            = g_exp_out_len;
+#if OPENFW_LOGS
         out->log_widx           = g_openfw_log.write_idx;
+#else
+        out->log_widx           = 0u;
+#endif
         out->run_count          = g_exp_run_count;
         out->arena_crc_and_size = (g_exp_loaded_size & 0xFFFFu);
         out->arena_base         = (uint32_t)(uintptr_t)g_exp_arena;
@@ -340,6 +348,10 @@ int openfw_exp_sd_write_file(const char *dir, const char *name, const void *data
 
 int openfw_exp_sd_dump_log(const char *name)
 {
+#if !OPENFW_LOGS
+    (void)name;
+    return -1;
+#else
     const char *fname = (name && name[0] != '\0') ? name : "exp.log";
     if (g_openfw_log.magic != OPENFW_LOG_MAGIC || g_openfw_log.size != OPENFW_LOG_SIZE) {
         return -1;
@@ -369,4 +381,5 @@ int openfw_exp_sd_dump_log(const char *name)
         return -1;
     }
     return exfat_close_file(&w);
+#endif
 }

@@ -1109,6 +1109,7 @@ static void sweep_settings(uint8_t lang)
     m.batt_pct = 100;
     m.batt_mv = 4200;
     show(UI_SCR_ABOUT, &m, "about_128gb");
+#if OPENFW_LOGS
     m = fresh(lang);
     m.hsp_secs_left = 42;
     m.hsp_phase = 2;
@@ -1119,6 +1120,7 @@ static void sweep_settings(uint8_t lang)
     m.hsp_plug = 0;
     m.hp_plugged = 0;
     show(UI_SCR_HSPROBE, &m, "hsprobe_press");
+#endif
 }
 
 static void sweep_system(uint8_t lang)
@@ -1321,8 +1323,11 @@ static void sweep_toasts(uint8_t lang)
 {
     static const ui_str_id_t toasts[] = {
         UI_STR_NOTHING_PLAYED, UI_STR_TOAST_CLOCK_SAVED, UI_STR_TOAST_PLUG_USB, UI_STR_TOAST_UPDATE_MODE,
-        UI_STR_LOW_BATTERY, UI_STR_TOAST_END_LIST, UI_STR_TOAST_START_LIST, UI_STR_HSP_SAVED, UI_STR_HSP_NO_SD,
-        UI_STR_HSP_BUSY, UI_STR_TOAST_NO_BT,
+        UI_STR_LOW_BATTERY, UI_STR_TOAST_END_LIST, UI_STR_TOAST_START_LIST,
+#if OPENFW_LOGS
+        UI_STR_HSP_SAVED, UI_STR_HSP_NO_SD, UI_STR_HSP_BUSY,
+#endif
+        UI_STR_TOAST_NO_BT,
     };
     static const ui_bt_str_id_t bt_toasts[] = {
         UI_BT_STR_PAIR_UNAVAIL, UI_BT_STR_SEARCH_DONE, UI_BT_STR_SEARCH_FAILED, UI_BT_STR_PAIR_FAILED,

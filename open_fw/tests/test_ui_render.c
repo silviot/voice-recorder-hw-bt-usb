@@ -2058,6 +2058,7 @@ int main(int argc, char **argv)
 
     /* Headset button probe screen (About layout) incl. prompt + unknown plug, then About
      * must render exactly as before (probe binder must not leak label state). */
+#if OPENFW_LOGS
     {
         ui_render_screen(UI_SCR_ABOUT, &m);
         capture_shot(0);
@@ -2089,6 +2090,7 @@ int main(int argc, char **argv)
         sample_heap("settings_hsprobe");
         m.set_sel = saved_sel; m.set_scroll = saved_scroll;
     }
+#endif
 
     /* Exercise extra sub-screens for heap measurement */
     ui_render_screen(UI_SCR_CHARGE, &m);

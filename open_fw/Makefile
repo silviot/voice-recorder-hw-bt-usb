@@ -2,6 +2,7 @@
 #
 # Usage:
 #   make -C open_fw            # Compile & pack standalone open_fw FIRM partition (= `all`; BT=1: Bluedroid, needs picolibc)
+#   make -C open_fw LOGS=0     # Production zero-logging image (no UART0/SRAM log ring, no bt.log/crash.log/HSPROBE.LOG, no USB/XREC log read)
 #   make -C open_fw BT=0       # The same without Bluetooth (no picolibc / meson / ninja needed)
 #   make -C open_fw test-host  # Compile & run host unit tests (crypto, wav, exfat, LVGL UI)
 #   make -C open_fw update-up  # Also build 2 MB flash image + 0:\update.up (requires ../dumps/firmware_2M.bin)
@@ -104,6 +105,21 @@ $(error KEYTEST_MISMATCH=1 requires BENCH=1)
 endif
 CFLAGS   += -DOPENFW_BT_KEYTEST_MISMATCH=1
 endif
+# LOGS=1 (default): UART0 boot banner, 4 KiB SRAM log ring (USB READ_LOG / +XREC:LOG), /cassini/bt.log,
+# /cassini/crash.log, and Settings Headset test (HSPROBE.LOG). LOGS=0: production zero-logging image.
+LOGS ?= 1
+ifneq ($(filter-out 0 1,$(LOGS)),)
+$(error LOGS must be 0 or 1)
+endif
+ifeq ($(LOGS),0)
+ifneq ($(or $(DEV_EXP),0)$(HCI_PROBE)$(BENCH)$(RTOS_SELFTEST),0000)
+$(error LOGS=0 cannot be combined with DEV_EXP=1, HCI_PROBE=1, BENCH=1, or RTOS_SELFTEST=1)
+endif
+ifneq ($(or $(BT_LOGS),0),0)
+$(error LOGS=0 cannot be combined with BT_LOGS=1)
+endif
+endif
+CFLAGS   += -DOPENFW_LOGS=$(LOGS)
 
 LVGL_CFLAGS := --target=thumbv7em-none-eabi -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb \
                -O2 -fno-jump-tables -ffreestanding -fno-builtin -fno-stack-protector \
@@ -154,7 +170,10 @@ CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
              src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
              src/exp_runner.c src/crypto.c src/wav.c src/cwx.c src/exfat.c \
-             src/persist.c src/apmem.c src/hsprobe_log.c src/hsprobe.c src/main.c
+             src/persist.c src/apmem.c src/main.c
+ifeq ($(LOGS),1)
+CORE_SRCS += src/hsprobe_log.c src/hsprobe.c
+endif
 SRCS      := $(CORE_SRCS)
 ifeq ($(BT),1)
 SRCS      += src/audio_out.c   # output dispatch DAC / headset / both (include/audio_out.h; BT=0 aliases the DAC)
@@ -435,6 +454,17 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 		src/exp_runner.c src/crypto.c \
 		-o $(BUILD_DIR)/test_drivers_mmio
 	$(BUILD_DIR)/test_drivers_mmio $(BUILD_DIR)/test_exfat.img
+	@# Zero-logging production variant (LOGS=0): UART0/PD0 untouched, no SRAM log ring, USB READ_LOG/LOG_RESET + XREC LOG refused
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_LOGS=0 tests/test_drivers_mmio.c \
+		src/wdt_timer.c src/uart.c src/rtc.c src/pmu.c src/keys.c \
+		src/sdio.c src/lcd_st7735s.c src/usb_musb.c src/usb_scsi.c src/exfat.c \
+		src/exp_runner.c src/crypto.c \
+		-o $(BUILD_DIR)/test_drivers_mmio_nologs
+	$(BUILD_DIR)/test_drivers_mmio_nologs $(BUILD_DIR)/test_exfat.img
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_LOGS=0 -DOPENFW_BT_BLUEDROID=1 tests/test_nologs.c \
+		src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c \
+		-o $(BUILD_DIR)/test_nologs
+	$(BUILD_DIR)/test_nologs
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_ui_render.c \
 		src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
 		src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_screens.c \
@@ -455,6 +485,18 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 	$(MAKE) --no-print-directory $(BUILD_DIR)/ui_gallery_bin
 	@mkdir -p $(UI_GALLERY_DIR)
 	$(BUILD_DIR)/ui_gallery_bin $(UI_GALLERY_DIR) --langs none --check
+	@# LOGS=0 UI gate: Settings without diagnostic Headset test row (UI_SET_COUNT=13) + 18-language text-fit audit
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -DOPENFW_LOGS=0 tests/test_ui_render.c \
+		src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
+		src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_i18n_bt.c src/ui/ui_screens.c \
+		$(EEZ_SRCS) \
+		$(BUILD_DIR)/liblvgl_host.a \
+		-lm -o $(BUILD_DIR)/test_ui_render_bt_nologs
+	$(BUILD_DIR)/test_ui_render_bt_nologs $(BUILD_DIR)/ui_all_screens_bt_nologs.ppm
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -DOPENFW_LOGS=0 $(UI_GALLERY_SRCS) \
+		$(BUILD_DIR)/liblvgl_host.a -lm -o $(BUILD_DIR)/ui_gallery_bin_nologs
+	@mkdir -p $(UI_GALLERY_DIR)_nologs
+	$(BUILD_DIR)/ui_gallery_bin_nologs $(UI_GALLERY_DIR)_nologs --langs none --check
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio_dsp.c src/audio_dsp.c -lm -o $(BUILD_DIR)/test_audio_dsp
 	$(BUILD_DIR)/test_audio_dsp
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c src/player.c src/ui/ui_i18n.c src/wav.c src/cwx.c -o $(BUILD_DIR)/test_player
@@ -597,7 +639,7 @@ test-qemu-hciprobe-full:
 WASM_BUILD_DIR := $(BUILD_DIR)_wasm
 WASM_OUT       := ../web_emu/openfw.wasm
 WASM_CFLAGS    := --target=wasm32 -Os -Wall -Wextra -Werror -MMD -MP -ffreestanding -fno-builtin \
-                  -fno-stack-protector -DOPENFW_HOST_MMIO -DOPENFW_WASM=1 \
+                  -fno-stack-protector -DOPENFW_HOST_MMIO -DOPENFW_WASM=1 -DOPENFW_LOGS=$(LOGS) \
                   -Iinclude -Isrc/ui -Isrc/ui/eez $(LVGL_INC) -I$(BUILD_DIR)
 WASM_LVGL_CFLAGS := --target=wasm32 -O2 -ffreestanding -fno-builtin -fno-stack-protector \
                     -DOPENFW_WASM=1 -Wno-unused-parameter -Wno-sign-compare -Iinclude $(LVGL_INC)

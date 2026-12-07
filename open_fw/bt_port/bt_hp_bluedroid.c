@@ -215,6 +215,7 @@ static uint8_t s_rc_auth_fails HP_HI;
 static volatile uint8_t s_play_st HP_HI;
 #define HP_RC_AUTH_FAILS_MAX 2u
 #define HP_LATE_SUSP_MS 5000u          /* an unacknowledged SUSPEND's state still counts as ours this long (ready_poll) */
+#if OPENFW_LOGS
 static char s_line[128] HP_HI;
 static uint32_t s_ll HP_HI;
 
@@ -302,6 +303,20 @@ static void log1(const char *tag)
     lbegin(tag);
     lend();
 }
+#else
+static int hp_profile_down(void);
+static inline void lc(char c) { (void)c; }
+static inline void ls(const char *s) { (void)s; }
+static inline void lu(uint32_t v) { (void)v; }
+static inline void lx2(uint8_t b) { (void)b; }
+static inline void lbegin(const char *tag) { (void)tag; }
+static inline void lku(const char *k, uint32_t v) { (void)k; (void)v; }
+static inline void lks(const char *k, const char *v) { (void)k; (void)v; }
+static inline void lkx(const char *k, uint32_t v, int digits) { (void)k; (void)v; (void)digits; }
+static inline void lka(const char *k, const uint8_t bda[6]) { (void)k; (void)bda; }
+static inline void lend(void) {}
+static inline void log1(const char *tag) { (void)tag; }
+#endif
 
 /* ============================================ helpers ========================================================= */
 static bool bda_eq(const uint8_t a[6], const uint8_t b[6]) { return memcmp(a, b, 6u) == 0; }

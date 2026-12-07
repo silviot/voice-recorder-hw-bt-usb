@@ -770,6 +770,7 @@ void recorder_poll(void)
  * Pushed whole under FreeRTOS BASEPRI (no task switch or BT IRQ, priority-0 audio DMAC IRQs stay unmasked). */
 static void bm_log_rec(void)
 {
+#if OPENFW_LOGS
 #if defined(__arm__)
 #define BM_LO_BSS __attribute__((section(".bt_lo_bss"), aligned(4)))
 #else
@@ -794,6 +795,7 @@ static void bm_log_rec(void)
     }
     openfw_log_puts(bm_line);
     REC_LOG_CRIT_EXIT();
+#endif
 }
 #endif
 
