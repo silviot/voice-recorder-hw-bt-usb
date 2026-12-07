@@ -7,6 +7,8 @@
 #include "osi/alarm.h"
 #include "btc_a2dp_source.h"
 #include "btc_av.h"
+#include "bta/bta_av_api.h"
+#include "bta/bta_av_ci.h"
 #include "bt_ctrl.h"
 #include "stack/hcimsgs.h"
 
@@ -121,7 +123,15 @@ static void bd_tick(void *arg)
         hp_tx_stop(&s_bd.tx, HP_STOP_SUSPEND);
         return;
     }
+    uint32_t pk0 = s_bd.tx.st.pkts;
     hp_tx_tick(&s_bd.tx);
+    /* When BTA's l2c_bufs reaches BTA_AV_QUEUE_DATA_CHK_NUM (5) while L2CAP's buff_quota (20) is not congested,
+     * bta_av_data_path parks a packet in p_scb->a2d_list with cong == FALSE; neither L2CAP nor AVDTP wakes it when
+     * NOCPs later drain xmit_hold_q. If audio_tx_q is also full (room == 0) or credit < need, no send() runs to post
+     * SRC_DATA_READY_EVT, stranding a2d_list + audio_tx_q. Nudge BTA whenever packets remain queued or >= 4 downstream. */
+    if (hp_tx_needs_nudge(&s_bd.tx, pk0) && bd_can_send(NULL)) {
+        bta_av_ci_src_data_ready(BTA_AV_CHNL_AUDIO);
+    }
 }
 
 int hp_tx_bd_init(hp_sink_t *sink, const hp_tx_tun_t *tun, void (*on_event)(int evt))

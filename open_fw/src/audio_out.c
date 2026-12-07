@@ -45,6 +45,9 @@
 /* Mode HEADPHONES + jack: the tap trails the headset's ring reader (to keep the jack in step) only while the headset
  * keeps this much of the ring plus one tap chunk (pump_dac, hp_trail_max) */
 #define AOUT_HP_KEEP_MS       80u
+/* BOTH: cap transient stack in-flight packet bursts (RF retransmissions + catch-up) in pump_dac alignment so L2CAP/ACL
+ * queue jitter neither flips early mode nor starves the DAC while the headset's own jitter buffer absorbs the fade */
+#define AOUT_INFLIGHT_CAP_MS  90u
 
 #ifndef AOUT_HOST_TEST
 static int16_t s_tap_buf[AOUT_TAP_FRAMES * 2u] OPENFW_SRAM_HI;
@@ -70,6 +73,11 @@ static struct {
     uint8_t               jack;          /* aout_set_jack: the wired jack is plugged (debounced by the player) */
     uint8_t               dac_spk;       /* route DAC may use the speaker: 0 = mode HEADPHONES, the jack alone */
     uint8_t               muted;         /* aout_set_mute since the last start (a DAC joining in place follows it) */
+    uint8_t               after_armed;   /* pump_dac: after_ref seeded once the DAC starts streaming */
+    uint8_t               early_on;      /* pump_dac: HEADPHONES + jack early mode latched once BT stream starts */
+    uint32_t              after_ref;     /* pump_dac: time-smoothed downstream BT frames (filters RF burst spikes) */
+    uint32_t              after_us;      /* pump_dac: low 32 bits of now_us at last after_ref update */
+    uint32_t              arm_us;        /* pump_dac: low 32 bits of now_us when DAC first queued audio */
     uint32_t              lost_tap;      /* BOTH -> DAC by a detach: tap frames the DAC never got (still unheard on
                                           * the speaker): counted as queued until the next start / flush / stop */
     int16_t              *tap_buf;
@@ -197,6 +205,8 @@ int aout_start(uint32_t src_rate, uint8_t vol)
     aout_route_t r = AOUT_ROUTE_DAC;
     g_ao.lost_tap = 0u;
     g_ao.muted = 0u;
+    g_ao.after_armed = 0u;
+    g_ao.early_on = 0u;
     s_dac_was_dry = 1u;
     g_ao.dac_spk = 1u;
     if (src_rate < 8000u || src_rate > 192000u) {
@@ -263,6 +273,8 @@ int aout_jack_follow(uint8_t dac_vol, int force)
         if (audio_dac_start(hp_sink_src_rate(g_ao.sink), dac_vol) != 0) {
             return -1;
         }
+        g_ao.after_armed = 0u;
+        g_ao.early_on = 0u;
         s_dac_was_dry = 1u;
         audio_dac_set_mute(g_ao.muted);
         hp_sink_tap_enable(g_ao.sink, 1);
@@ -302,13 +314,60 @@ static void pump_dac(void)
             return;
         }
         /* q_bt = ring + (encoded, downstream, latency): the ring part is common to both outputs, so the tap trails
-         * the headset reader by the rest minus what the DAC itself still queues, capped at half the ring. */
+         * the headset reader by the rest minus what the DAC itself still queues, capped at half the ring.
+         * Transient RF retransmission + catch-up bursts inflate q_bt - q_ring while the headset's internal jitter
+         * buffer drains/refills by the same amount without shifting acoustic presentation time: cap and time-smooth
+         * after while the DAC is actively playing, and decide early mode from steady-state format/latency so RF bursts
+         * never thrash early 0 <-> 1 or freeze DAC top-ups into an underrun. */
         uint32_t q_bt = hp_tx_app_queued_frames(g_ao.tx), q_ring = hp_sink_queued(s), q_dac = audio_dac_queued_frames();
+        uint32_t rate = hp_sink_src_rate(s);
+        uint32_t lat_src = hp_tx_lat_ms(g_ao.tx) * rate / 1000u;
         uint32_t after = q_bt > q_ring ? q_bt - q_ring : 0u;
-        uint32_t behind = after > q_dac ? after - q_dac : 0u;
+        uint32_t max_after = lat_src + rate * AOUT_INFLIGHT_CAP_MS / 1000u;
+        if (after > max_after) {
+            after = max_after;
+        }
+        uint32_t now_us = g_ao.tx->ops.now_us ? (uint32_t)g_ao.tx->ops.now_us(g_ao.tx->ops.ctx) : 0u;
+        if (g_ao.after_armed == 1u && now_us - g_ao.arm_us >= 400000u) {
+            g_ao.after_armed = 2u;   /* latch past lat_ms warmup so 32-bit us wrap at 71.6 min never re-arms */
+        }
+        uint32_t spike_thr = g_ao.after_ref + rate * 28u / 1000u;
+        int in_spike = (g_ao.after_armed == 2u) && after > spike_thr;
+        uint32_t eff_after = in_spike ? g_ao.after_ref : after;
+        if (g_ao.after_armed == 0u || (q_ring == 0u && after < g_ao.after_ref)) {
+            g_ao.after_ref = after;
+            g_ao.after_us = now_us;
+            if (q_dac > 0u) {
+                g_ao.arm_us = now_us;
+                g_ao.after_armed = 1u;
+            }
+        } else {
+            uint32_t dt = now_us - g_ao.after_us;
+            if (dt >= 4000u) {
+                if (dt > 250000u) {
+                    dt = 250000u;
+                }
+                int32_t diff = (int32_t)(in_spike ? spike_thr : after) - (int32_t)g_ao.after_ref;
+                int64_t tau = (g_ao.after_armed < 2u) ? 150000 : (in_spike ? 16000000 : 2000000);
+                g_ao.after_ref = (uint32_t)((int32_t)g_ao.after_ref +
+                                            (int32_t)((int64_t)diff * (int64_t)dt / tau));
+                g_ao.after_us = now_us;
+            }
+        }
+        uint32_t bp_src = hp_tx_app_bp_frames(g_ao.tx);
+        uint32_t adj_after = eff_after > bp_src ? eff_after - bp_src : 0u;
+        uint32_t behind = adj_after > q_dac ? adj_after - q_dac : 0u;
+        uint32_t most = (g_ao.mode == AOUT_MODE_HEADPHONES) ? hp_trail_max(s) : s->cap / 2u;
+        uint32_t nom_after = lat_src + rate / 25u;
+        uint32_t nom_behind = nom_after > 2u * AOUT_TAP_FRAMES ? nom_after - 2u * AOUT_TAP_FRAMES : 0u;
+        if (g_ao.mode == AOUT_MODE_HEADPHONES && nom_behind > most && q_bt > q_ring) {
+            g_ao.early_on = 1u;
+        } else if (g_ao.mode != AOUT_MODE_HEADPHONES || nom_behind <= most) {
+            g_ao.early_on = 0u;
+        }
         uint32_t hold;
         int early = 0;
-        if (g_ao.mode == AOUT_MODE_HEADPHONES && behind > hp_trail_max(s)) {
+        if (g_ao.early_on) {
             /* the jack beside the headset, in step would take the headset's share (file comment): the jack runs
              * early instead, fed as fast as the DAC takes it (the tap then leads the headset's reader, so the
              * headset has the whole ring and the DAC its 4 slots). Nothing to resync with: after a gap the jack goes
@@ -317,8 +376,8 @@ static void pump_dac(void)
             hold = 0u;
             early = 1;
         } else {
-            if (behind > s->cap / 2u) {
-                behind = s->cap / 2u;
+            if (behind > most) {
+                behind = most;
             }
             hold = q_ring + behind;
         }
@@ -445,6 +504,7 @@ int aout_is_busy(void)
 void aout_flush(void)
 {
     g_ao.lost_tap = 0u;
+    g_ao.after_armed = 0u;
     s_dac_was_dry = 1u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_flush();
@@ -507,6 +567,8 @@ void aout_set_volume(uint8_t vol, uint16_t dig)
 void aout_stop(void)
 {
     g_ao.lost_tap = 0u;
+    g_ao.after_armed = 0u;
+    g_ao.early_on = 0u;
     s_dac_was_dry = 1u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_stop();

@@ -24,6 +24,8 @@
 #define HP_MAX_PKT_PER_TICK   2u
 #define HP_CREDIT_TICKS       4u    /* 80 ms: a BTC tick held up < 80 ms by higher-priority tasks loses no air time
                                        * (silicon 2026-11-25: with 2, 3.3 % of the stream was lost to late ticks) */
+#define HP_BP_CREDIT_MS       240u  /* back-pressure catch-up cap while unmuted real PCM waits in hp_sink: prevents
+                                       * 150-400 ms RF fades (audio_tx_q full) from ratcheting the sink buffer empty */
 #define HP_LAT_MS             150u  /* used until the sink sends a delay report */
 #define HP_STALL_MS           800u
 #define HP_SPEECH_BP          24u   /* per-packet bitpool for sources <= 16 kHz (177 kbps SBC; halves packet rate) */
@@ -93,6 +95,7 @@ typedef struct {
     /* configuration (BTC) */
     hp_sbc_cfg_t cfg, cfg_next;
     uint8_t  cfg_valid, cfg_pending;
+    uint16_t pub_bp_src;      /* published back-pressure credit waiting in hp_sink (source frames; 0 B padding slot) */
     uint32_t audio_mtu, conn_rate, spf;   /* spf = PCM frames per SBC frame */
     uint32_t fpp, frame_len_max, tick_ms_eff;
     /* pacer (BTC) */
@@ -159,7 +162,30 @@ void     hp_tx_request_drop(hp_tx_t *t);
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t);
 /* Real (non-pad) audio still to be heard. */
 int      hp_tx_app_is_busy(const hp_tx_t *t);
-uint32_t hp_tx_lat_ms(const hp_tx_t *t);
+
+static inline uint32_t hp_tx_lat_ms(const hp_tx_t *t)
+{
+    uint32_t l = HP_LD(&t->lat_ms);
+    return l ? l : (t->tun.lat_ms ? t->tun.lat_ms : HP_LAT_MS);
+}
+
+/* Source-rate frames currently held back in hp_sink by downstream RF back-pressure (credit > 1 packet). */
+static inline uint32_t hp_tx_app_bp_frames(const hp_tx_t *t)
+{
+    if (t->sink == NULL) {
+        return 0u;
+    }
+    for (;;) {
+        uint32_t s0 = HP_LDA(&t->pub_seq);
+        uint32_t epoch = HP_LD(&t->pub_epoch);
+        uint32_t frozen = HP_LD(&t->pub_frozen);
+        uint32_t bp = HP_LD(&t->pub_bp_src);
+        HP_FENCE();
+        if (!(s0 & 1u) && s0 == HP_LD(&t->pub_seq)) {
+            return (!frozen && epoch == HP_LDA(&t->sink->flush_gen)) ? bp : 0u;
+        }
+    }
+}
 
 /* ---- helpers (exposed for tests) ---- */
 /* SBC frames per packet: as many as fit the connection's audio_mtu (it already excludes the RTP and SBC media headers),
@@ -174,4 +200,7 @@ uint32_t hp_tx_tick_for_headroom(uint32_t tick_ms, uint32_t max_pkt, uint32_t fp
 /* Accounting (BTC; tests). */
 uint32_t hp_tx_stack_sbc(const hp_tx_t *t);
 uint32_t hp_tx_down_sbc(const hp_tx_t *t);
+/* 1 if a tick that sent no new packet (pkts == pkts_before) still has packets queued in audio_tx_q or >= 4 packets
+ * downstream (where BTA's a2d_list at l2c_bufs >= 5 can park a packet with cong == FALSE and no L2CAP wakeup). */
+int      hp_tx_needs_nudge(const hp_tx_t *t, uint32_t pkts_before);
 #endif

@@ -87,8 +87,9 @@ int main(void)
 #include "hp_sink.h"
 #include "hp_tx.h"
 
-/* ---- fake stack: every packet completes (NOCP) DELAY_US after it is sent ---- */
+/* ---- fake stack: every packet completes (NOCP) g_delay_us after it is sent ---- */
 #define DELAY_US 60000
+static int64_t g_delay_us = DELAY_US;
 static int64_t g_now = 1000000;
 static hp_tx_t T;
 static hp_sink_t S;
@@ -106,7 +107,7 @@ static int f_send(void *c, void *b, uint32_t len, uint16_t nf, uint32_t ts)
     (void)c; (void)len; (void)ts;
     free(b);
     g_st.enq_pkts++; g_st.enq_sbc += nf; g_st.deq_pkts++; g_st.deq_sbc += nf;   /* straight downstream */
-    g_inflight[(g_ih + g_in) % 256].done = g_now + DELAY_US;
+    g_inflight[(g_ih + g_in) % 256].done = g_now + g_delay_us;
     g_inflight[(g_ih + g_in) % 256].nf = nf;
     g_in++;
     return HP_SEND_OK;
@@ -118,8 +119,10 @@ static int link_ready(void) { return g_ready; }
 static void link_start(void) { g_start_req++; }
 static const aout_bt_link_t k_link = { link_ready, link_start };
 
+static int g_nocp_hold;
 static void stack_run(void)
 {
+    if (g_nocp_hold) return;
     while (g_in && g_inflight[g_ih].done <= g_now) {
         g_acked_sbc += g_inflight[g_ih].nf;
         hp_tx_on_nocp(&T, 1);
@@ -849,6 +852,58 @@ static void test_lockstep_drift_and_dry(void)
     g_jch = 2;
 }
 
+/* Field bt.log 2026-12-07 t=2167..2369: 16 kHz mono audiobook in HEADPHONES + jack (route BOTH) over 16 KiB ring.
+ * Repeated 250 ms RF retransmission bursts spike p.inflight to ~8-9 packets (~3600 source frames) before NOCPs burst
+ * back. pump_dac must NOT flip early 0 -> 1 -> 0 (fl=132 in field log) or starve the DAC (dry=16 in field log). */
+static void test_rf_jitter_case(int64_t delay_us, int hold_ms)
+{
+    g_delay_us = delay_us;
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_fallback_ok(0);
+    aout_set_jack(1);
+    aout_set_src_channels(1);
+    g_jch = 1;
+    g_ready = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    CHECK(aout_start(16000, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "RF jitter start");
+    write_some(1);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    aout_stats_t s0, s1;
+    aout_get_stats(&s0);
+    uint32_t pad0 = T.st.pad_pcm;
+    g_dac_dry_ms = 0;
+    for (int k = 0; k < 10; k++) {
+        g_nocp_hold = 1;
+        run_ms(hold_ms, 1);
+        g_nocp_hold = 0;
+        run_ms(1000 - hold_ms, 1);
+    }
+    aout_get_stats(&s1);
+    printf("  RF jitter (16 kHz mono, link %d ms, 10 x %d ms NOCP holds): early_flips %u, dac_dry %u (%u ms), pads %u\n",
+           (int)(delay_us / 1000), hold_ms, s1.early_flips - s0.early_flips, s1.dac_dry - s0.dac_dry, g_dac_dry_ms,
+           T.st.pad_pcm - pad0);
+    CHECK(s1.early_flips == s0.early_flips, "RF jitter flipped early (%u flips)", s1.early_flips - s0.early_flips);
+    CHECK(s1.dac_dry == s0.dac_dry, "RF jitter ran DAC dry (%u edges, %u ms)", s1.dac_dry - s0.dac_dry, g_dac_dry_ms);
+    CHECK(T.st.pad_pcm == pad0, "RF jitter starved headset (%u)", T.st.pad_pcm - pad0);
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    aout_set_jack(0);
+    aout_set_src_channels(2);
+    g_jch = 2;
+    g_delay_us = DELAY_US;
+}
+
+static void test_rf_jitter_no_flip_or_dry(void)
+{
+    test_rf_jitter_case(60000, 250);   /* 60 ms link + 250 ms RF bursts */
+    test_rf_jitter_case(15000, 320);   /* 15 ms silicon link (q=6144/8970) + 320 ms RF bursts */
+}
+
 int main(void)
 {
     test_routes();
@@ -864,6 +919,7 @@ int main(void)
     test_jack_bad_rate();
     test_jack_refill_gate();
     test_lockstep_drift_and_dry();
+    test_rf_jitter_no_flip_or_dry();
     aout_set_mode(AOUT_MODE_SPEAKER);
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

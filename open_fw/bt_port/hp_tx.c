@@ -72,12 +72,6 @@ int hp_tx_set_cfg(hp_tx_t *t, const hp_sbc_cfg_t *cfg, uint32_t audio_mtu)
     return 0;
 }
 
-uint32_t hp_tx_lat_ms(const hp_tx_t *t)
-{
-    uint32_t l = HP_LD(&t->lat_ms);
-    return l ? l : t->tun.lat_ms;
-}
-
 /* ------------------------------------------------------------------------------------------------ records */
 
 static inline hp_rec_t *rec_at(hp_tx_t *t, uint32_t i) { return &t->rec[i % HP_REC_MAX]; }
@@ -122,6 +116,9 @@ static void fold(hp_tx_t *t, int64_t now, uint32_t cur)
     t->deq_sbc += d_deq;
     t->flushed_sbc += d_fl;
     t->last_st = s;
+    if (d_deq && (int32_t)(t->deq_sbc - t->acked_sbc) <= 0) {
+        t->last_ack_us = now;   /* BTU moved packets downstream while early signalling NOCPs masked down_sbc */
+    }
     if (s.qlen > t->st.txq_max) {
         t->st.txq_max = s.qlen;
     }
@@ -229,6 +226,14 @@ static pos_t position(hp_tx_t *t, int64_t now, uint32_t cur)
 static void publish(hp_tx_t *t, int64_t now, uint32_t cur)
 {
     pos_t p = position(t, now, cur);
+    uint32_t src = t->sink->c_rate ? t->sink->c_rate : t->conn_rate;
+    uint64_t need = (uint64_t)t->fpp * t->spf * 1000000ull;
+    uint32_t bp = (t->started && need && t->credit > need && t->conn_rate)
+                      ? (uint32_t)(((t->credit - need) / 1000000ull) * src / t->conn_rate)
+                      : 0u;
+    if (bp > 0xFFFFu) {
+        bp = 0xFFFFu;
+    }
     uint32_t seq = HP_LD(&t->pub_seq);
     HP_ST(&t->pub_seq, seq + 1u);   /* odd: update in progress */
     HP_FENCE();
@@ -238,6 +243,7 @@ static void publish(hp_tx_t *t, int64_t now, uint32_t cur)
     HP_ST(&t->pub_lat_src, p.lat_term);
     HP_ST(&t->pub_last_real_ack_us, p.last_real_ack);
     HP_ST(&t->pub_acked_sbc, t->acked_sbc);
+    HP_ST(&t->pub_bp_src, (uint16_t)bp);
     HP_STR(&t->pub_seq, seq + 2u);
 }
 
@@ -363,8 +369,15 @@ void hp_tx_tick(hp_tx_t *t)
         t->st.tick_late++;
     }
     t->credit += (uint64_t)el * t->conn_rate;
-    if (t->credit > t->credit_max) {
-        t->credit = t->credit_max;   /* credit clamp (step 2) */
+    uint64_t cmax = t->credit_max;
+    if (!HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u) {
+        uint64_t bp_max = (uint64_t)HP_BP_CREDIT_MS * t->conn_rate * 1000ull;
+        if (bp_max > cmax) {
+            cmax = bp_max;
+        }
+    }
+    if (t->credit > cmax) {
+        t->credit = cmax;   /* credit clamp (step 2; extended under back-pressure while real audio waits) */
     }
 
     /* Seek (flush) or end of file (drop) from the app: the ring is already dropped; audio_tx_q too if asked (§4.5). */
@@ -373,6 +386,9 @@ void hp_tx_tick(hp_tx_t *t)
         int drop = (dr != t->seen_drop_req) || t->tun.flush_drops_txq;
         t->seen_flush_req = fr;
         t->seen_drop_req = dr;
+        if (t->credit > t->credit_max) {
+            t->credit = t->credit_max;   /* never burst pre-flush back-pressure credit into post-seek audio */
+        }
         if (drop && t->ops.txq_drop) {
             uint32_t d = t->ops.txq_drop(t->ops.ctx);
             t->ts -= d * t->spf;   /* RTP timestamps stay contiguous */
@@ -448,11 +464,13 @@ void hp_tx_tick(hp_tx_t *t)
     }
     cur = t->sink->c_seen_gen;
 
-    /* Credit-stall watchdog (§4.6): stop (rewind snapshot) and tell the session. */
-    if (hp_tx_down_sbc(t) == 0u) {
+    /* Credit-stall watchdog (§4.6): stop (rewind snapshot) and tell the session. Also armed when audio_tx_q is full
+     * (qlen >= txq_cap) with no BTU dequeue, even if an earlier signalling NOCP moved acked_sbc up to deq_sbc. */
+    if (hp_tx_down_sbc(t) == 0u && t->last_st.qlen < t->tun.txq_cap) {
         t->last_ack_us = now;
     }
-    if ((hp_tx_down_sbc(t) != 0u && now - t->last_ack_us > (int64_t)t->tun.stall_ms * 1000) ||
+    if (((hp_tx_down_sbc(t) != 0u || t->last_st.qlen >= t->tun.txq_cap) &&
+         now - t->last_ack_us > (int64_t)t->tun.stall_ms * 1000) ||
         (t->send_failing && now - t->send_fail_us > (int64_t)t->tun.stall_ms * 1000)) {
         t->st.stalls++;
         hp_tx_stop(t, HP_STOP_LINK);
@@ -463,6 +481,12 @@ void hp_tx_tick(hp_tx_t *t)
         return;
     }
     publish(t, now, cur);
+}
+
+int hp_tx_needs_nudge(const hp_tx_t *t, uint32_t pkts_before)
+{
+    return t->started && !t->stalled && t->st.pkts == pkts_before &&
+           (t->last_st.qlen > 0u || hp_tx_down_sbc(t) >= 4u * t->fpp);
 }
 
 /* ------------------------------------------------------------------------------------------------ app task */

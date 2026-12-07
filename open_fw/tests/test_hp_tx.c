@@ -589,6 +589,66 @@ static void test_cie(void)
     }
 }
 
+static void test_rf_backpressure_and_watchdog(void)
+{
+    /* Repeated 360 ms RF retransmission stalls (10 fades over 10 s, exceeding the ~213 ms queue + old 80 ms credit cap
+     * = 293 ms, matching field bt.log t=2167..2369 pk=328/375) with a full 16 kHz mono ring (speech_bp=24, fpp=10,
+     * 48 kHz link): HP_BP_CREDIT_MS (240 ms) must preserve pacing credit during room==0 back-pressure so the sink's
+     * jitter buffer refills after each fade instead of ratcheting down to empty. */
+    hp_tx_tun_t tun = { .speech_bp = 24, .flush_drops_txq = 0xFF };
+    setup(16000, 1, 48000, 10, 35, &tun, 1500, 4);
+    run_ms(1000, 1);
+    uint32_t pk_idle = T.st.pkts;
+    CHECK(!hp_tx_needs_nudge(&T, pk_idle - 1u) && !hp_tx_needs_nudge(&T, pk_idle), "no nudge when sent or idle");
+    uint32_t s0 = T.sent_sbc;
+    int saw_nudge = 0;
+    for (int k = 0; k < 10; k++) {
+        F.nocp_stop = 1;
+        run_ms(360, 1);
+        if (hp_tx_needs_nudge(&T, T.st.pkts)) {
+            saw_nudge = 1;
+        }
+        F.nocp_stop = 0;
+        run_ms(640, 1);
+    }
+    run_ms(500, 1);   /* settle tail catch-up */
+    double got = T.sent_sbc - s0, want = expected_frames(10.5, 48000);
+    double err = (got - want) / want;
+    printf("  RF back-pressure (10 x 360 ms fades): %.0f / %.0f SBC frames (%+.2f %%), stalls %u, pads %u\n",
+           got, want, err * 100.0, T.st.stalls, T.st.pad_pcm);
+    CHECK(saw_nudge, "hp_tx_needs_nudge must fire when room == 0 under back-pressure");
+    CHECK(g_events == 0 && T.st.stalls == 0, "unexpected stall (%d)", g_events);
+    CHECK(T.st.pad_pcm == 0, "ring starved (%u)", T.st.pad_pcm);
+    CHECK(fabs(err) < 0.01, "RF fades lost %.2f %% of stream (sink buffer ratcheted down)", err * 100.0);
+
+    /* Seek / flush while holding elevated back-pressure credit must clamp credit back to credit_max. */
+    F.nocp_stop = 1;
+    run_ms(400, 1);
+    CHECK(T.credit > T.credit_max, "back-pressure credit accumulated above credit_max");
+    hp_tx_request_flush(&T);
+    F.nocp_stop = 0;
+    F.now += (int64_t)g_tick_ms * 1000;
+    hp_tx_tick(&T);
+    CHECK(T.credit <= T.credit_max, "flush clamped elevated back-pressure credit");
+
+    /* AVRCP signalling NOCP blind spot: an earlier signalling NOCP on the same ACL handle advances acked_sbc to
+     * deq_sbc while 1 packet sits downstream (e.g. BTA a2d_list at l2c_bufs == 5), and audio_tx_q fills to txq_cap
+     * without BTU dequeuing. The stall watchdog must still fire instead of being disarmed by down_sbc == 0. */
+    setup(16000, 1, 48000, 10, 35, &tun, 50000, 1);
+    run_ms(100, 1);
+    F.down_max = 0;        /* BTU stops dequeuing from audio_tx_q (a2d_list / L2CAP blocked) */
+    F.nocp_stop = 1;
+    hp_tx_on_nocp(&T, 8);  /* signalling NOCPs clamp acked_sbc == deq_sbc -> down_sbc == 0 */
+    int fired_ms = -1;
+    for (int ms = 0; ms < 2500; ms += 10) {
+        run_ms(10, 1);
+        if (fired_ms < 0 && g_events) fired_ms = ms;
+    }
+    printf("  full-txq stall with down_sbc == 0 (signalling NOCP): fired after %d ms\n", fired_ms);
+    CHECK(fired_ms >= (int)HP_STALL_MS - 40 && fired_ms <= (int)HP_STALL_MS + 200,
+          "full-txq stall missed (%d ms)", fired_ms);
+}
+
 static void test_selftest_golden(void)
 {
     static hp_selftest_work_t w;
@@ -612,6 +672,7 @@ int main(void)
     test_queued_and_units();
     test_position();
     test_stall_watchdog();
+    test_rf_backpressure_and_watchdog();
     fake_reset(0, 0);
     printf("test_hp_tx: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

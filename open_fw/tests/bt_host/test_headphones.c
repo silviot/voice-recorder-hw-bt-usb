@@ -1508,6 +1508,31 @@ int bth_headphones_scenario(const char *img_path)
         bth_log("    S4: 1 kHz share of the decoded signal %.3f\n", pur);
         SCHECK(pur > 0.9, "decoded tone purity %.3f", pur);
         SCHECK(t->st.tx_lost_sbc == 0u, "tx_lost %u", t->st.tx_lost_sbc);
+
+        /* S4b: 350 ms RF back-pressure fills L2CAP (l2c_bufs == 5), parks a packet in BTA's a2d_list (cong == FALSE,
+         * below L2CAP's 20-buffer quota) and fills audio_tx_q (qlen == 4, room == 0). When NOCPs drain xmit_hold_q,
+         * bd_tick's bta_av_ci_src_data_ready nudge must wake bta_av_data_path so a2d_list + audio_tx_q drain and
+         * streaming continues with contiguous RTP seq/ts and zero false stalls. */
+        s_pev = 0u;
+        bth_rom_lock();
+        fake_rom.auto_ack_acl = false;
+        bth_rom_unlock();
+        SCHECK(WAIT(t->last_st.qlen >= HP_TXQ_PKT_CAP, 600), "S4b: audio_tx_q did not fill (qlen %u)",
+               t->last_st.qlen);
+        (void)WAIT(0, 40);   /* at least one room == 0 tick while a2d_list + audio_tx_q are both full */
+        uint32_t pk_bp = H.pkts;
+        bth_rom_lock();
+        fake_rom.auto_ack_acl = true;
+        (void)fake_rom_ack_acl(64u);
+        bth_rom_unlock();
+        bth_ctrl_kick();
+        SCHECK(WAIT(H.pkts >= pk_bp + 30u, 2500),
+               "S4b: stream deadlocked in a2d_list/audio_tx_q after RF stall cleared (pkts %u -> %u, qlen %u)",
+               pk_bp, H.pkts, t->last_st.qlen);
+        SCHECK(UI().link == BT_HP_LINK_STARTED && (s_pev & BT_HP_PEV_STALLED) == 0u,
+               "S4b: unexpected stall after RF recovery (link %u, pev 0x%x)", UI().link, s_pev);
+        SCHECK(H.seq_err == 0u && H.ts_err == 0u && t->st.tx_lost_sbc == 0u,
+               "S4b: RTP seq %u ts %u tx_lost %u after RF recovery", H.seq_err, H.ts_err, t->st.tx_lost_sbc);
     }
 
     /* ---- S5 ---- */
