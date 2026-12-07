@@ -445,10 +445,15 @@ def cmd_boot(args: argparse.Namespace) -> int:
         client.close()
 
 
+def image_has_openfw_logs(image_bytes: bytes, start_off: int, length: int) -> bool:
+    """Return True if the FIRM partition contains the LOGS=1 Cassini OpenFW boot banner."""
+    return b"=== Cassini OpenFW" in image_bytes[start_off : start_off + length]
+
+
 def cmd_flash(args: argparse.Namespace) -> int:
     if args.build or not FIRM_BIN.is_file() or not IMAGE_2M.is_file():
         print("Building open_fw + 2M image...")
-        make_cmd = ["make", "-C", str(OPENFW_DIR), "all", "update-up"]
+        make_cmd = ["make", "-C", str(OPENFW_DIR), "LOGS=1", "all", "update-up"]
         sudo_uid = os.environ.get("SUDO_UID")
         if os.geteuid() == 0 and sudo_uid:
             make_cmd = ["sudo", "-u", f"#{sudo_uid}", *make_cmd]
@@ -456,6 +461,12 @@ def cmd_flash(args: argparse.Namespace) -> int:
 
     image_bytes = IMAGE_2M.read_bytes()
     start_off, length = validate_openfw_flash_image(image_bytes)
+    if not getattr(args, "allow_no_logs", False) and not image_has_openfw_logs(image_bytes, start_off, length):
+        raise SystemExit(
+            f"Refusing to flash LOGS=0 image ({IMAGE_2M}) onto dev device! "
+            "Rebuild with 'make -C open_fw LOGS=1 all update-up' (or 'dev_cycle.py flash --build'), "
+            "or pass --allow-no-logs for final production units."
+        )
     print(
         f"Safe partial flash range: 0x{start_off:06X}..0x{start_off + length:06X} "
         f"({length:,} B, preserving HLKJ & PSMP)"
@@ -493,6 +504,9 @@ def cmd_flash(args: argparse.Namespace) -> int:
     client = open_openfw_with_retry(timeout_s=10.0)
     try:
         info = print_openfw_snapshot(client, include_exp=False)
+        if not getattr(args, "allow_no_logs", False) and info.log_size == 0:
+            print("ERROR: Flashed target reported log_size=0 (LOGS=0) on dev device!", file=sys.stderr)
+            return 1
         if info.reserved != 0:
             print(f"ERROR: Target reported previous fault 0x{info.reserved:08X}!", file=sys.stderr)
             return 1
@@ -665,6 +679,11 @@ def run_self_test() -> int:
     struct.pack_into("<4sIIH", img, PARTITION_TABLE_OFF + 0x10, b"FIRM", FIRM_PART_OFF, len(firm), pt_crc)
     s_off, s_len = validate_openfw_flash_image(bytes(img))
     assert s_off == PARTITION_TABLE_OFF and s_len >= SECTOR_SIZE
+    assert not image_has_openfw_logs(bytes(img), s_off, s_len)
+    img_with_logs = bytearray(img)
+    banner = b"=== Cassini OpenFW"
+    img_with_logs[FIRM_PART_OFF + FIRM_MIN_LEN : FIRM_PART_OFF + FIRM_MIN_LEN + len(banner)] = banner
+    assert image_has_openfw_logs(bytes(img_with_logs), s_off, s_len)
     bad_crc_img = bytearray(img)
     bad_crc_img[FIRM_PART_OFF + 0x500] ^= 0x01
     saw_bad_crc = False
@@ -696,6 +715,7 @@ def main() -> int:
     p_flash.add_argument("--no-verify", action="store_true", help="Skip CRC/readback verify")
     p_flash.add_argument("--no-reboot", action="store_true", help="Stay in 301a:2800 after flashing")
     p_flash.add_argument("--provision-sd", action="store_true", help="Provision SD dirs/README.html if mounted after reboot")
+    p_flash.add_argument("--allow-no-logs", action="store_true", help="Allow flashing a LOGS=0 production image")
 
     p_prov = sub.add_parser("provision-sd", help="Create SD directories & copy README.html files to mounted device")
     p_prov.add_argument("--mount", type=Path, default=None, help="Explicit mounted SD root (auto-detected if omitted)")

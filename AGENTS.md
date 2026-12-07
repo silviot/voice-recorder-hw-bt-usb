@@ -3,6 +3,7 @@
 ## Silicon, Flash & Boot Safety
 - **Header-last flashing:** Any host flasher or updater touching `0x00D000` (partition table/boot header) MUST erase/invalidate `0x00D000` first, program `0x00E000..end` next, and write `0x00D000` **last** so interrupted flashes fall back to `301a:2800` BootROM even when `PD0` is on the SARADC button ladder.
 - **Strict USB PID guard:** Never send BootROM commands to `301a:2801` (MSC card-reader mode); only talk BootROM protocol to `301a:2800`.
+- **Always flash `LOGS=1` on the developer device:** Keep `LOGS=1` (the default) whenever building or flashing the connected development device so full diagnostics remain available; reserve `LOGS=0` strictly for final production builds.
 - **Keep CPU1 hot loops in SRAM:** The SL6801 has no XIP flash cache. Place CPU1 main loops, fault handlers, hot LVGL/LCD draw paths, and BT controller/SBC hot loops in SRAM (`.fast_ramtext`, `.ramtext`, `.bt_fast.text`) to prevent CPU1/CPU0 XIP fetch deadlocks.
 
 ## Concurrency, Interrupts & LVGL

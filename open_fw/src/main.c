@@ -122,6 +122,7 @@ static uint32_t         g_wav_probe_deadline = 0u;
 static uint8_t          g_bg_fs_dirty       = 0u;
 static uint8_t          g_delete_dialog_open = 0u;
 static uint8_t          g_fg_rec_active     = 0u;
+static uint8_t          g_boot_scan_deferred = 0u;
 static uint8_t          g_saved_hp_vol      = 18u;
 static uint8_t          g_saved_spk_vol     = 18u;
 #define PENDING_CRASH_MAGIC 0x50435248u /* "PCRH" */
@@ -1928,6 +1929,59 @@ static void load_persisted_state(void)
     refresh_telemetry();
 }
 
+/* Fast boot-to-record settings load: reads free-cluster count, settings.bin and last_loc.bin (~2 ms) without walking
+ * /audiobooks, /music or /record so UI_SCR_REC lights up immediately after ST7735S SLPOUT; complete_deferred_boot_scan()
+ * runs the full library & directory scan once recording ends. */
+static void load_persisted_state_fast_rec(void)
+{
+    g_books_root_restored = 0u;
+    g_music_root_restored = 0u;
+    g_sd_free_mb          = 0u;
+    g_sd_total_mb         = 0u;
+    g_ui.files            = g_files;
+    g_ui.file_count       = 0;
+    if (!g_sd_mounted) {
+        return;
+    }
+    (void)exfat_stat_fs(&g_exfat_vol, &g_sd_free_mb, &g_sd_total_mb);
+
+    char     leg_name[64];
+    uint32_t leg_resume = 0u;
+    int      leg_has    = 0;
+    leg_name[0] = '\0';
+    int cfg_ok = (ui_persist_load(&g_exfat_vol, &g_ui.cfg, leg_name, &leg_resume, &leg_has) == 0);
+    if (cfg_ok) {
+        sync_saved_vols();
+    }
+    int loc_ok = (ui_persist_load_loc_v2(&g_exfat_vol, &g_loc_v2) == 0);
+    if (!loc_ok) {
+        for (size_t z = 0u; z < sizeof(g_loc_v2); z++) ((uint8_t *)&g_loc_v2)[z] = 0u;
+        g_loc_v2.magic      = OPENFW_PERSIST_LOC_MAGIC;
+        g_loc_v2.version    = OPENFW_PERSIST_LOC_VERSION;
+        g_loc_v2.active_lib = OPENFW_LIB_FILES;
+        if (leg_has && leg_name[0] != '\0') {
+            copy_cstr(g_loc_v2.lib[OPENFW_LIB_FILES].dir, (int)sizeof(g_loc_v2.lib[0].dir), "/record");
+            copy_cstr(g_loc_v2.lib[OPENFW_LIB_FILES].filename, (int)sizeof(g_loc_v2.lib[0].filename), leg_name);
+            g_loc_v2.lib[OPENFW_LIB_FILES].resume_sec = leg_resume;
+            g_loc_v2.lib[OPENFW_LIB_FILES].valid      = 1u;
+        }
+    }
+    g_loc_v2.lib[OPENFW_LIB_MUSIC].resume_sec = 0u;
+    if (g_loc_v2.active_lib >= OPENFW_LIB_COUNT) {
+        g_loc_v2.active_lib = OPENFW_LIB_FILES;
+    }
+    openfw_lib_cursor_t *act = &g_loc_v2.lib[g_loc_v2.active_lib];
+    if (act->valid && act->filename[0] != '\0') {
+        copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), act->filename);
+        g_ui.last_file.resume_sec = (g_loc_v2.active_lib == OPENFW_LIB_MUSIC) ? 0u : act->resume_sec;
+        g_ui.has_last = 1;
+    } else {
+        g_ui.has_last = 0;
+    }
+    apply_cfg_to_recorder();
+    ui_i18n_set_lang(g_ui.cfg.lang);
+}
+
 static uint64_t hash_dir_stem_ci(const char *dir, const char *name)
 {
     uint64_t h = 14695981039346656037ULL;
@@ -2543,6 +2597,21 @@ static void reload_files_and_sd_stats(void)
         handle_sd_unmounted_state(focused_tile_id);
         return;
     }
+    bt_ui_sync_refresh(0);
+#endif
+}
+
+static void complete_deferred_boot_scan(void)
+{
+    if (!g_boot_scan_deferred) {
+        return;
+    }
+    g_boot_scan_deferred = 0u;
+    rescan_media_libraries();
+    reload_files_and_sd_stats();
+    load_persisted_state();
+#if OPENFW_BT_HP
+    bt_bg_rearm_if_needed();
     bt_ui_sync_refresh(0);
 #endif
 }
@@ -6928,7 +6997,11 @@ static void salvage_stopped_recording(uint32_t now_ms, int allow_bg_start)
         g_ui.file_sel       = g_rec_file_sel;
         g_ui.file_scroll    = g_rec_file_scroll;
     }
-    reload_files_and_sd_stats();
+    if (g_boot_scan_deferred) {
+        complete_deferred_boot_scan();
+    } else {
+        reload_files_and_sd_stats();
+    }
     if (saved_name && saved_name[0] != '\0') {
         for (int i = 0; i < g_ui.file_count; i++) {
             char ed[MENU_DIR_CAP];
@@ -7265,6 +7338,8 @@ int openfw_main(void)
     g_ui.spec       = &g_spec;
     copy_cstr(g_ui.bt_name, (int)sizeof(g_ui.bt_name), "HW_76");
     apply_cfg_to_recorder();
+    /* Configure PB6 Record slide switch early so power-on with REC ON skips splash/Home */
+    gpio_set_mux(GPIO_PORT_B, 6u, 0u);
 
     /* Overlap SD init + exFAT mount + file/bitmap scan inside ST7735S mandatory 120 ms SLPOUT wait */
     uint64_t t_boot0    = us_timer_now();
@@ -7273,45 +7348,94 @@ int openfw_main(void)
     uint32_t sd_us      = 0u;
     uint32_t mnt_us     = 0u;
     probe_microsd_mount_only(1, &sd_us, &mnt_us);
+
+    int boot_rec = keys_read_rec_switch();
+#if defined(OPENFW_HCI_PROBE) && OPENFW_HCI_PROBE
+    boot_rec = 0;
+#endif
+#if OPENFW_BT_BENCH
+    if (boot_rec && g_sd_mounted) {
+        exfat_entry_t bench_ent;
+        if (exfat_find_path(&g_exfat_vol, "/BTBENCH.RUN", &bench_ent) == 0) {
+            boot_rec = 0;
+        }
+    }
+#endif
+
     uint64_t t_scan0    = us_timer_now();
-    rescan_media_libraries();
-    reload_files_and_sd_stats();
+    int      cpu1_ok    = 0;
+    if (boot_rec) {
+        /* Direct-to-record boot: overlap settings load, keypad/SARADC init and CPU1 LVGL boot inside SLPOUT
+         * while deferring the multi-directory library scan until recording ends. */
+        g_boot_scan_deferred = 1u;
+        load_persisted_state_fast_rec();
+        flush_pending_boot_crash();
+#if OPENFW_BT_HP
+        bt_hp_set_boot_volume(&g_exfat_vol, &g_sd_mounted);
+        g_ui.bt_out_mode = bt_hp_out_mode();
+        aout_set_mode((aout_mode_t)g_ui.bt_out_mode);
+        bt_phone_cfg_defaults(&g_phone_cfg);
+        (void)bt_phone_cfg_load(&g_phone_cfg);
+        g_ui.bt_auto_sync = g_phone_cfg.auto_sync;
+        g_ui.bt_auto_off  = g_phone_cfg.auto_off_idx;
+        bt_bg_rearm_if_needed();
+        bt_ui_sync_refresh(0);
+#endif
+        if (g_sd_mounted) {
+            uart0_puts("SD: OK (fast-rec)\n");
+        }
+        uart0_puts("Switching PD0 to SARADC key ladder & entering main loop...\n");
+        keys_init();
+        key_onoff_init();
+        audio_pa_set(0);
+        (void)key_onoff_poll();
+        cpu1_ok       = cpu1_ui_start();
+        g_cpu1_booted = cpu1_ok;
+    } else {
+        g_boot_scan_deferred = 0u;
+        rescan_media_libraries();
+        reload_files_and_sd_stats();
+    }
     uint32_t scan_us    = (uint32_t)(us_timer_now() - t_scan0);
     uint64_t t_lcdf0    = us_timer_now();
     lcd_init_finish(t_slpout);
     uint32_t lcd_f_us   = (uint32_t)(us_timer_now() - t_lcdf0);
     lcd_set_rotation(1); /* Landscape 160x80 */
     g_cur_bl_pct = 255u;
-    /* Light the Cassini splash immediately before loading persisted state */
-    uint64_t t_fill0 = us_timer_now();
-    lcd_fill_rect(0u, 0u, 160u, 80u, UI_COL_BLACK);
-    uint32_t fill_us = (uint32_t)(us_timer_now() - t_fill0);
-    openfw_log_puts("LCD_FILL_US=");
-    openfw_log_u32(fill_us);
-    openfw_log_putc('\n');
-    lcd_blit_rgb565((uint16_t)((160u - CASSINI_SPLASH_80X40_WIDTH) / 2u), 14u,
-                    CASSINI_SPLASH_80X40_WIDTH, CASSINI_SPLASH_80X40_HEIGHT,
-                    CASSINI_SPLASH_80X40);
-    backlight_apply(user_bl_pct());
 
-    if (g_sd_mounted) {
-        uart0_puts("SD: OK ");
-        uart0_put_u32((uint32_t)g_ui.file_count);
-        uart0_puts("f\n");
-    }
-    load_persisted_state();
-    flush_pending_boot_crash();
+    if (!boot_rec) {
+        /* Light the Cassini splash immediately before loading persisted state */
+        uint64_t t_fill0 = us_timer_now();
+        lcd_fill_rect(0u, 0u, 160u, 80u, UI_COL_BLACK);
+        uint32_t fill_us = (uint32_t)(us_timer_now() - t_fill0);
+        openfw_log_puts("LCD_FILL_US=");
+        openfw_log_u32(fill_us);
+        openfw_log_putc('\n');
+        lcd_blit_rgb565((uint16_t)((160u - CASSINI_SPLASH_80X40_WIDTH) / 2u), 14u,
+                        CASSINI_SPLASH_80X40_WIDTH, CASSINI_SPLASH_80X40_HEIGHT,
+                        CASSINI_SPLASH_80X40);
+        backlight_apply(user_bl_pct());
+
+        if (g_sd_mounted) {
+            uart0_puts("SD: OK ");
+            uart0_put_u32((uint32_t)g_ui.file_count);
+            uart0_puts("f\n");
+        }
+        load_persisted_state();
+        flush_pending_boot_crash();
 #if OPENFW_BT_HP
-    bt_hp_set_boot_volume(&g_exfat_vol, &g_sd_mounted);
-    g_ui.bt_out_mode = bt_hp_out_mode();                   /* SD:/bt_hp_cfg.bin (not settings.bin, design §6.6) */
-    aout_set_mode((aout_mode_t)g_ui.bt_out_mode);
-    bt_phone_cfg_defaults(&g_phone_cfg);
-    (void)bt_phone_cfg_load(&g_phone_cfg);
-    g_ui.bt_auto_sync = g_phone_cfg.auto_sync;
-    g_ui.bt_auto_off  = g_phone_cfg.auto_off_idx;
-    bt_bg_rearm_if_needed();
-    bt_ui_sync_refresh(0);
+        bt_hp_set_boot_volume(&g_exfat_vol, &g_sd_mounted);
+        g_ui.bt_out_mode = bt_hp_out_mode();                   /* SD:/bt_hp_cfg.bin (not settings.bin, design §6.6) */
+        aout_set_mode((aout_mode_t)g_ui.bt_out_mode);
+        bt_phone_cfg_defaults(&g_phone_cfg);
+        (void)bt_phone_cfg_load(&g_phone_cfg);
+        g_ui.bt_auto_sync = g_phone_cfg.auto_sync;
+        g_ui.bt_auto_off  = g_phone_cfg.auto_off_idx;
+        bt_bg_rearm_if_needed();
+        bt_ui_sync_refresh(0);
 #endif
+    }
+
     openfw_log_puts("BOOT_US LCDB=");
     openfw_log_u32(lcd_b_us);
     openfw_log_puts(" SD=");
@@ -7324,19 +7448,21 @@ int openfw_main(void)
     openfw_log_u32(scan_us);
     openfw_log_putc('\n');
 
-    uart0_puts("Switching PD0 to SARADC key ladder & entering main loop...\n");
-    keys_init();
-    key_onoff_init();
-    audio_pa_set(0);
-    /* Skip the 2-second boot animation when the Record slider is already ON */
-    if (!keys_read_rec_switch()) {
-        play_boot_animation();
+    if (!boot_rec) {
+        uart0_puts("Switching PD0 to SARADC key ladder & entering main loop...\n");
+        keys_init();
+        key_onoff_init();
+        audio_pa_set(0);
+        /* Skip the boot animation when the Record slider is already ON */
+        if (!keys_read_rec_switch()) {
+            play_boot_animation();
+        }
+        /* Discard any residual power-on button edges latched during boot */
+        (void)key_onoff_poll();
+        /* Boot Cortex-M4F CPU1 as dedicated LVGL/LCD rendering core (auto-fallback on QEMU) */
+        cpu1_ok       = cpu1_ui_start();
+        g_cpu1_booted = cpu1_ok;
     }
-    /* Discard any residual power-on button edges latched during boot */
-    (void)key_onoff_poll();
-    /* Boot Cortex-M4F CPU1 as dedicated LVGL/LCD rendering core (auto-fallback on QEMU) */
-    int cpu1_ok   = cpu1_ui_start();
-    g_cpu1_booted = cpu1_ok;
     openfw_log_puts("CPU1=");
     openfw_log_puts(cpu1_ok ? "ON" : "OFF");
     openfw_log_puts(" WFE=");
@@ -7351,11 +7477,40 @@ int openfw_main(void)
     usb_msc_set_audio_cfg_cb(main_usb_audio_cfg_cb);
     openfw_exp_bind_fs(&g_exfat_vol, &g_sd_mounted);
     openfw_exp_init_api(&k_exp_api);
-    backlight_wake(millis());
 
     ui_screen_id_t scr          = UI_SCR_HOME;
     ui_screen_id_t prev_scr     = UI_SCR_HOME;
-    g_ui_screen                 = (uint32_t)scr;
+    if (boot_rec && !keys_read_rec_switch()) {
+        /* Slider returned OFF during SLPOUT wakeup: complete library scan before first Home frame */
+        complete_deferred_boot_scan();
+        boot_rec = 0;
+    }
+    if (keys_read_rec_switch()
+#if defined(OPENFW_HCI_PROBE) && OPENFW_HCI_PROBE
+        && 0
+#endif
+       ) {
+        scr                     = UI_SCR_REC;
+        g_ui_screen             = (uint32_t)scr;
+        ui_spec_reset_async(&g_spec);
+        g_ui.rec_sec            = 0u;
+        g_ui.rec_blink          = 1u;
+        g_ui.rec_vor_wait       = (g_sd_mounted && g_ui.cfg.vor_enabled) ? 1u : 0u;
+        g_ui.rec_stopped        = 0u;
+        g_ui.rec_stop_reason[0] = '\0';
+        g_ui.rec_filename[0]    = '\0';
+        g_ui.rec_markers        = 0u;
+        g_ui.rec_vu_l           = 0u;
+        g_ui.rec_vu_r           = 0u;
+        g_ui.rec_peak_l         = 0u;
+        g_ui.rec_peak_r         = 0u;
+        g_ui.rec_clip_l         = 0u;
+        g_ui.rec_clip_r         = 0u;
+        g_ui.rec_gain_bar       = 0u;
+        g_ui.rec_warn[0]        = '\0';
+    } else {
+        g_ui_screen = (uint32_t)scr;
+    }
 
     int      rec_active              = 0;
     int      rec_salvaged_stop       = 0;
@@ -7384,11 +7539,26 @@ int openfw_main(void)
     int      swallow_until_release   = 0;
     int      dirty                   = 1;
 
-    (void)openfw_rec_lowbatt_step(&g_rec_lowbatt, pmu_read_vbat_mv());
-
     refresh_telemetry();
+    int boot_rec_lb = openfw_rec_lowbatt_step(&g_rec_lowbatt, g_ui.batt_mv);
+    if (scr == UI_SCR_REC) {
+        if (!g_sd_mounted) {
+            g_ui.sd_ok        = 0;
+            g_ui.rec_vor_wait = 0u;
+        } else if (boot_rec_lb) {
+            g_ui.rec_vor_wait = 0u;
+            g_ui.rec_stopped  = 1u;
+            copy_cstr(g_ui.rec_stop_reason, (int)sizeof(g_ui.rec_stop_reason),
+                      ui_tr_lang(g_ui.cfg.lang, UI_STR_LOW_BATTERY));
+        }
+    }
     ui_render_screen(scr, &g_ui);
     cpu1_ui_sync(500u);
+    if (boot_rec) {
+        /* Turn backlight on only now that UI_SCR_REC is already in ST7735S GRAM (no splash or Home flash) */
+        backlight_apply(user_bl_pct());
+    }
+    backlight_wake(millis());
     openfw_log_puts("UI_FIRST_US=");
     openfw_log_u32(g_ui_last_render_us);
     openfw_log_puts(" LOAD=");
@@ -7526,6 +7696,14 @@ int openfw_main(void)
             wfi_sleep_ms(16u);
             continue;
         }
+        if (g_boot_scan_deferred && !rec_active && !recorder_is_active() && !keys_read_rec_switch()) {
+            complete_deferred_boot_scan();
+            if (scr == UI_SCR_REC) {
+                scr         = UI_SCR_HOME;
+                g_ui_screen = (uint32_t)scr;
+            }
+            dirty = 1;
+        }
         if (g_bg_fs_dirty && !g_delete_dialog_open && g_ui_screen != UI_SCR_DELETE &&
             !rec_active && !recorder_is_active()) {
             g_bg_fs_dirty = 0u;
@@ -7577,6 +7755,7 @@ int openfw_main(void)
             enter_press_ms   = 0u;
             enter_long_fired = 0;
             if (rec_sw) {
+                ui_screen_id_t entered_from = scr;
                 rec_salvaged_stop = 0;
                 prev_split_count  = 0u;
 #if OPENFW_BT_HP
@@ -7591,7 +7770,7 @@ int openfw_main(void)
                 ui_spec_reset_async(&g_spec);
                 g_ui.rec_sec            = 0u;
                 g_ui.rec_blink          = 1u;
-                g_ui.rec_vor_wait       = 0u;
+                g_ui.rec_vor_wait       = (g_sd_mounted && g_ui.cfg.vor_enabled) ? 1u : 0u;
                 g_ui.rec_stopped        = 0u;
                 g_ui.rec_stop_reason[0] = '\0';
                 g_ui.rec_filename[0]    = '\0';
@@ -7650,17 +7829,26 @@ int openfw_main(void)
                     }
                 }
                 if (!g_sd_mounted) {
-                    g_ui.sd_ok = 0;
-                    rec_active = 0;
+                    g_ui.sd_ok        = 0;
+                    g_ui.rec_vor_wait = 0u;
+                    rec_active        = 0;
                 } else if (rec_lowbatt) {
-                    g_ui.rec_stopped = 1u;
+                    g_ui.rec_vor_wait = 0u;
+                    g_ui.rec_stopped  = 1u;
                     copy_cstr(g_ui.rec_stop_reason, (int)sizeof(g_ui.rec_stop_reason), ui_tr_lang(g_ui.cfg.lang, UI_STR_LOW_BATTERY));
                     rec_active = 0;
                 } else if (probe_blocked) {
-                    g_ui.rec_stopped = 1u; /* the probe's resets stall the app ~0.5 s: audio would overrun */
+                    g_ui.rec_vor_wait = 0u;
+                    g_ui.rec_stopped  = 1u; /* the probe's resets stall the app ~0.5 s: audio would overrun */
                     copy_cstr(g_ui.rec_stop_reason, (int)sizeof(g_ui.rec_stop_reason), ui_tr_lang(g_ui.cfg.lang, UI_STR_START_FAILED));
                     rec_active = 0;
                 } else {
+                    /* Publish UI_SCR_REC to CPU1 immediately before BT RF/entropy bring-up and SD WAV creation so
+                     * the Recording screen appears at once rather than waiting on menu until recorder_start() returns. */
+                    if (entered_from != UI_SCR_REC && !g_screen_off && !cpu1_ui_is_busy()) {
+                        crash_bc_update(scr);
+                        ui_render_screen(scr, &g_ui);
+                    }
 #if OPENFW_BT_HP
                     int bench_block_bt = 0;
 #if OPENFW_BT_BENCH
@@ -7678,7 +7866,8 @@ int openfw_main(void)
                         g_fg_rec_active = 1u;
                         copy_cstr(g_ui.rec_filename, (int)sizeof(g_ui.rec_filename), recorder_get_filename());
                     } else {
-                        g_ui.rec_stopped = 1u;
+                        g_ui.rec_vor_wait = 0u;
+                        g_ui.rec_stopped  = 1u;
                         copy_cstr(g_ui.rec_stop_reason, (int)sizeof(g_ui.rec_stop_reason), ui_tr_lang(g_ui.cfg.lang, UI_STR_START_FAILED));
                         rec_active = 0;
                         if (!g_sd_card.initialized) {
@@ -7711,6 +7900,7 @@ int openfw_main(void)
                     rec_s  = recorder_get_seconds();
                 }
                 apm_flush();
+                complete_deferred_boot_scan();
                 uint32_t committed_bytes = recorder_get_committed_bytes();
 
                 if (was_saving && stop_rc == 0 && saved_name[0] != '\0') {
