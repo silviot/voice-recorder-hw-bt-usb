@@ -286,7 +286,7 @@ function sanitizeSdFilename(rawName, usedSet) {
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return null;
   const ext = base.slice(dot).toLowerCase();
-  if (ext !== ".mp3" && ext !== ".wav" && ext !== ".cwx") return null;
+  if (ext !== ".mp3" && ext !== ".m4a" && ext !== ".m4b" && ext !== ".wav" && ext !== ".cwx") return null;
   // exfat_create_file / exfat_replace_file take <= 30 ASCII chars total (26-char stem + 4-char ext)
   const maxStem = 30 - ext.length;
   let stem = base.slice(0, dot).replace(/[.\s]+$/, "") || "track";
@@ -316,7 +316,7 @@ async function importFilesToSd(fileList) {
   for (const file of Array.from(fileList)) {
     const safeName = sanitizeSdFilename(file.name, usedNames);
     if (!safeName) {
-      appendLog(`[EMU] Skipped ${file.name}: only .mp3, .wav, and .cwx files are supported.\n`);
+      appendLog(`[EMU] Skipped ${file.name}: only .mp3, .m4a, .m4b, .wav, and .cwx files are supported.\n`);
       continue;
     }
     if (file.size === 0 || file.size > 28 * 1024 * 1024) {

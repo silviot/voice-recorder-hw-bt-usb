@@ -301,11 +301,11 @@ def build_safe_output_paths(
 ) -> Tuple[str, str, List[str]]:
     """Plan exFAT-safe, <=63 B filename and <=159 B SD-relative path outputs with collision dedup.
 
-    Returns `(safe_person, safe_work, filenames)` where each `filename` ends with `ext` (`.wav` or `.mp3`,
+    Returns `(safe_person, safe_work, filenames)` where each `filename` ends with `ext` (`.wav`, `.mp3`, `.m4a`, or `.m4b`,
     `<= 63` UTF-8 B) and `/{lib_root}/[person/]{work}/{filename}` is `<= 159` UTF-8 B.
     """
     assert lib_root in ("audiobooks", "music")
-    assert ext in (".wav", ".mp3")
+    assert ext in (".wav", ".mp3", ".m4a", ".m4b")
     max_idx = max([idx for idx, _ in items] + [len(items), 1])
     pad_w = max(2, len(str(max_idx)))
 
@@ -1414,9 +1414,9 @@ def _parse_and_validate_host_txn(
         raise ValueError(f"Unexpected dst_sz with empty dst_name in {txn_path}")
     if t_had_cwx and not t_cwx_name:
         raise ValueError(f"Missing cwx_name with had_cwx=1 in {txn_path}")
-    if t_alt_name and not _is_valid_txn_member(dir_path, t_alt_name, expected_stem, (".wav", ".mp3")):
+    if t_alt_name and not _is_valid_txn_member(dir_path, t_alt_name, expected_stem, (".wav", ".mp3", ".m4a", ".m4b")):
         raise ValueError(f"Unsafe alt_name {t_alt_name!r} in {txn_path}")
-    if t_dst_name and not _is_valid_txn_member(dir_path, t_dst_name, expected_stem, (".wav", ".mp3")):
+    if t_dst_name and not _is_valid_txn_member(dir_path, t_dst_name, expected_stem, (".wav", ".mp3", ".m4a", ".m4b")):
         raise ValueError(f"Unsafe dst_name {t_dst_name!r} in {txn_path}")
     if t_alt_name and t_dst_name and Path(t_alt_name).suffix.lower() == Path(t_dst_name).suffix.lower():
         raise ValueError(f"Colliding audio extensions in {txn_path}")
@@ -1796,15 +1796,15 @@ def _validate_apmem_journal_names(
         raise ValueError(f"Non-basename path in .autoplay.state migration journal: {j_old_name!r} -> {j_new_name!r}")
     ext_old = p_old.suffix.lower()
     ext_new = p_new.suffix.lower()
-    if ext_old not in (".wav", ".mp3") or ext_new not in (".wav", ".mp3") or ext_old == ext_new:
+    if ext_old not in (".wav", ".mp3", ".m4a", ".m4b") or ext_new not in (".wav", ".mp3", ".m4a", ".m4b") or ext_old == ext_new:
         raise ValueError(f"Invalid audio extensions in .autoplay.state migration journal: {j_old_name!r} -> {j_new_name!r}")
     stem_old = j_old_name[: -len(p_old.suffix)]
     stem_new = j_new_name[: -len(p_new.suffix)]
     if not _is_valid_txn_stem(stem_old) or not _apmem_ascii_eq_ci(stem_old, stem_new):
         raise ValueError(f"Mismatched or unsafe stem in .autoplay.state migration journal: {j_old_name!r} -> {j_new_name!r}")
-    if not _is_valid_txn_member(dir_path, j_old_name, stem_old, (".wav", ".mp3")):
+    if not _is_valid_txn_member(dir_path, j_old_name, stem_old, (".wav", ".mp3", ".m4a", ".m4b")):
         raise ValueError(f"Unsafe old_name {j_old_name!r} in .autoplay.state migration journal")
-    if not _is_valid_txn_member(dir_path, j_new_name, stem_old, (".wav", ".mp3")):
+    if not _is_valid_txn_member(dir_path, j_new_name, stem_old, (".wav", ".mp3", ".m4a", ".m4b")):
         raise ValueError(f"Unsafe new_name {j_new_name!r} in .autoplay.state migration journal")
     cwx_name = f"{stem_new}.cwx"
     if not _is_valid_txn_member(dir_path, cwx_name, stem_old, (".cwx",)):
@@ -2906,6 +2906,7 @@ def _plan_collection_entries(
     subtitles_override: Optional[Path],
     allow_single_sub_override: bool,
     preserve_dir_order: bool = False,
+    split_chapters: bool = True,
 ) -> List[SourceItem]:
     use_dir_disc = preserve_dir_order and len({af.parent.resolve() for af in group_files}) > 1
     sub_rank: Dict[Path, int] = {}
@@ -2958,7 +2959,7 @@ def _plan_collection_entries(
     next_seq = 1
     for disc_no, raw_trk, _, af, tags, dur_ms in raw_entries:
         probe = probes.get(af)
-        valid_ch = _valid_chapters((probe or {}).get("chapters") or [])
+        valid_ch = _valid_chapters((probe or {}).get("chapters") or []) if split_chapters else []
         if valid_ch and (len(valid_ch) > 1 or af.suffix.lower() == ".m4b"):
             sub_path = (subtitles_override if (allow_single_sub_override and len(raw_entries) == 1) else None) or _find_sibling_subtitle(af)
             for idx_in_file, (st, en, ch) in enumerate(valid_ch, start=1):
@@ -3019,6 +3020,7 @@ def plan_sources(
     work_override: Optional[str] = None,
     subtitles_override: Optional[Path] = None,
     probe_fn: Any = None,
+    split_chapters: bool = True,
 ) -> Tuple[str, List[SourceItem]]:
     """Discover audio items, metadata fallbacks, chapters, and subtitle sidecars."""
     if not inputs:
@@ -3091,6 +3093,7 @@ def plan_sources(
                     subtitles_override=subtitles_override,
                     allow_single_sub_override=(not loose_files and len(merged_files) == 1),
                     preserve_dir_order=True,
+                    split_chapters=split_chapters,
                 )
             )
         else:
@@ -3106,6 +3109,7 @@ def plan_sources(
                         subtitles_override=subtitles_override,
                         allow_single_sub_override=(not loose_files and len(dir_groups) == 1 and len(gfiles) == 1),
                         preserve_dir_order=True,
+                        split_chapters=split_chapters,
                     )
                 )
 
@@ -3114,7 +3118,7 @@ def plan_sources(
         chapter_offsets: Dict[Tuple[str, str], int] = {}
         for af in loose_files:
             probe = probes[af]
-            valid_ch = _valid_chapters((probe or {}).get("chapters") or [])
+            valid_ch = _valid_chapters((probe or {}).get("chapters") or []) if split_chapters else []
             if valid_ch and (len(loose_files) == 1 or af.suffix.lower() == ".m4b" or len(valid_ch) > 1):
                 tags = _extract_tags_ci(probe)
                 person = (
@@ -3189,6 +3193,7 @@ def plan_sources(
                         work_override=work_override,
                         subtitles_override=subtitles_override,
                         allow_single_sub_override=(len(audio_files) == 1),
+                        split_chapters=split_chapters,
                     )
                 )
 
@@ -3702,6 +3707,217 @@ def _m2d_validate_ape_tag(f: Any, low_bound: int, cur_end: int, ape_ftr: bytes) 
     return ape_tot if ipos == items_end else None
 
 
+def _probe_and_validate_staged_m4a(
+    m4a_path: Path,
+    *,
+    expected_sr: Optional[int] = None,
+    expected_ch: Optional[int] = None,
+) -> Tuple[int, int, int]:
+    """Validate an ISO-BMFF (.m4a/.m4b) AAC-LC stream against OpenFW m4a.c limits -> (dur_ms, sr, ch)."""
+    fsize = m4a_path.stat().st_size
+    if fsize < 32 or fsize >= 0xFFFFFFFF:
+        raise ValueError(f"M4A/M4B file size ({fsize}) outside firmware < 4 GiB limit: {m4a_path}")
+    sr_table = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+
+    def _iter_boxes(f: Any, start: int, end: int) -> List[Tuple[bytes, int, int]]:
+        out_b: List[Tuple[bytes, int, int]] = []
+        p = start
+        while p + 8 <= end:
+            f.seek(p)
+            h = f.read(16)
+            if len(h) < 8:
+                break
+            bsz, bt = struct.unpack_from(">I4s", h, 0)
+            hl = 8
+            if bsz == 1:
+                if len(h) < 16:
+                    raise ValueError(f"Truncated 64-bit box header at {p} in {m4a_path}")
+                bsz = struct.unpack_from(">Q", h, 8)[0]
+                hl = 16
+            elif bsz == 0:
+                bsz = end - p
+            if bsz < hl or p + bsz > end:
+                raise ValueError(f"Invalid MP4 box {bt!r} size {bsz} at {p} in {m4a_path}")
+            out_b.append((bt, p + hl, p + bsz))
+            p += bsz
+        return out_b
+
+    def _parse_esds_asc(data: bytes) -> Tuple[int, int]:
+        p = 4
+        while p < len(data):
+            tag = data[p]
+            p += 1
+            dlen = 0
+            for _ in range(4):
+                if p >= len(data):
+                    break
+                b = data[p]
+                p += 1
+                dlen = (dlen << 7) | (b & 0x7F)
+                if not (b & 0x80):
+                    break
+            dend = min(len(data), p + dlen)
+            if tag == 0x03 and p + 3 <= dend:
+                fl = data[p + 2]
+                q = p + 3
+                if fl & 0x80:
+                    q += 2
+                if (fl & 0x40) and q < dend:
+                    q += 1 + data[q]
+                if fl & 0x20:
+                    q += 2
+                p = q
+                continue
+            if tag == 0x04 and p + 13 <= dend:
+                if data[p] not in (0x40, 0x67):
+                    raise ValueError(f"Unsupported esds objectTypeIndication 0x{data[p]:02x} in {m4a_path}")
+                p += 13
+                continue
+            if tag == 0x05:
+                asc = data[p:dend]
+                if len(asc) < 2:
+                    raise ValueError(f"Truncated AudioSpecificConfig in {m4a_path}")
+                bits = int.from_bytes(asc, "big")
+                nbits = len(asc) * 8
+                bp = [0]
+
+                def gb(n: int) -> int:
+                    if bp[0] + n > nbits:
+                        raise ValueError(f"ASC bit overrun in {m4a_path}")
+                    sh = nbits - bp[0] - n
+                    bp[0] += n
+                    return (bits >> sh) & ((1 << n) - 1)
+
+                aot = gb(5)
+                if aot == 31:
+                    aot = 32 + gb(6)
+                sri = gb(4)
+                hz = gb(24) if sri == 15 else (sr_table[sri] if sri < len(sr_table) else 0)
+                ch_cfg = gb(4)
+                if aot in (5, 29):
+                    ext_sri = gb(4)
+                    if ext_sri == 15:
+                        gb(24)
+                    aot = gb(5)
+                    if aot == 31:
+                        aot = 32 + gb(6)
+                if aot != 2:
+                    raise ValueError(f"Unsupported AAC AudioObjectType {aot} (only AAC-LC=2 supported): {m4a_path}")
+                if hz not in VALID_MP3_RATES:
+                    raise ValueError(f"Unsupported AAC sample rate {hz} Hz in {m4a_path}")
+                if ch_cfg not in (1, 2):
+                    raise ValueError(f"Unsupported AAC channelConfiguration {ch_cfg} in {m4a_path}")
+                if gb(1) != 0:
+                    raise ValueError(f"Unsupported 960-sample AAC frameLengthFlag in {m4a_path}")
+                return hz, ch_cfg
+            p = dend
+        raise ValueError(f"Missing AudioSpecificConfig (0x05) in esds of {m4a_path}")
+
+    with m4a_path.open("rb") as f:
+        top = _iter_boxes(f, 0, fsize)
+        if not top or top[0][0] not in (b"ftyp", b"styp", b"moov", b"mdat", b"free", b"skip", b"wide"):
+            raise ValueError(f"Not a valid ISO-BMFF M4A/M4B container: {m4a_path}")
+        moovs = [b for b in top if b[0] == b"moov"]
+        mdats = [b for b in top if b[0] == b"mdat"]
+        if not moovs or not mdats:
+            raise ValueError(f"Missing moov or mdat box in {m4a_path}")
+        for bt, bpay, bend in _iter_boxes(f, moovs[0][1], moovs[0][2]):
+            if bt != b"trak":
+                continue
+            hdlr = b""
+            mdhd_ts = 0
+            stbl_box: Optional[Tuple[int, int]] = None
+            for kt, kpay, kend in _iter_boxes(f, bpay, bend):
+                if kt == b"mdia":
+                    for dt, dpay, dend in _iter_boxes(f, kpay, kend):
+                        if dt == b"hdlr" and dend - dpay >= 12:
+                            f.seek(dpay + 8)
+                            hdlr = f.read(4)
+                        elif dt == b"mdhd" and dend - dpay >= 20:
+                            f.seek(dpay)
+                            md = f.read(min(28, dend - dpay))
+                            mdhd_ts = struct.unpack_from(">I", md, 20 if md[0] == 1 else 12)[0]
+                        elif dt == b"minf":
+                            for ft, fpay, fend in _iter_boxes(f, dpay, dend):
+                                if ft == b"stbl":
+                                    stbl_box = (fpay, fend)
+            if hdlr != b"soun" or stbl_box is None:
+                continue
+            sr_hz = 0
+            ch_cnt = 0
+            stts_ticks = 0
+            samp_cnt = 0
+            chunk_cnt = 0
+            stsc_cnt = 0
+            for st, spay, send in _iter_boxes(f, stbl_box[0], stbl_box[1]):
+                if st == b"stsd" and send - spay >= 44:
+                    f.seek(spay)
+                    sd = f.read(min(4096, send - spay))
+                    ec = struct.unpack_from(">I", sd, 4)[0]
+                    if ec >= 1:
+                        esz, et = struct.unpack_from(">I4s", sd, 8)
+                        if et == b"mp4a" and esz <= len(sd) - 8:
+                            qv = struct.unpack_from(">H", sd, 24)[0]
+                            soff = 36 if qv == 0 else (52 if qv == 1 else 72)
+                            q = 8 + soff
+                            while q + 8 <= 8 + esz:
+                                ssz, stp = struct.unpack_from(">I4s", sd, q)
+                                if ssz < 8 or q + ssz > 8 + esz:
+                                    break
+                                if stp == b"esds":
+                                    sr_hz, ch_cnt = _parse_esds_asc(sd[q + 8 : q + ssz])
+                                    break
+                                if stp == b"wave":
+                                    wq = q + 8
+                                    while wq + 8 <= q + ssz:
+                                        wsz, wtp = struct.unpack_from(">I4s", sd, wq)
+                                        if wsz < 8 or wq + wsz > q + ssz:
+                                            break
+                                        if wtp == b"esds":
+                                            sr_hz, ch_cnt = _parse_esds_asc(sd[wq + 8 : wq + wsz])
+                                            break
+                                        wq += wsz
+                                q += ssz
+                elif st == b"stts" and send - spay >= 8:
+                    f.seek(spay + 4)
+                    cnt = struct.unpack(">I", f.read(4))[0]
+                    for _ in range(cnt):
+                        sc, sdl = struct.unpack(">II", f.read(8))
+                        stts_ticks += sc * sdl
+                elif st == b"stsc" and send - spay >= 8:
+                    f.seek(spay + 4)
+                    stsc_cnt = struct.unpack(">I", f.read(4))[0]
+                elif st in (b"stco", b"co64") and send - spay >= 8:
+                    f.seek(spay + 4)
+                    chunk_cnt = struct.unpack(">I", f.read(4))[0]
+                elif st == b"stsz" and send - spay >= 12:
+                    f.seek(spay + 4)
+                    fsz_fixed, samp_cnt = struct.unpack(">II", f.read(8))
+                    if fsz_fixed > 2048:
+                        raise ValueError(f"M4A fixed frame size {fsz_fixed} > 2048 B in {m4a_path}")
+                    if fsz_fixed == 0 and samp_cnt > 0:
+                        rem = samp_cnt
+                        while rem > 0:
+                            n = min(rem, 16384)
+                            arr = struct.unpack(f">{n}I", f.read(n * 4))
+                            mx = max(arr)
+                            if mx == 0 or mx > 2048:
+                                raise ValueError(f"M4A frame size {mx} outside 1..2048 B in {m4a_path}")
+                            rem -= n
+            if sr_hz > 0 and ch_cnt in (1, 2) and samp_cnt > 0 and chunk_cnt > 0 and stsc_cnt > 0 and stts_ticks > 0:
+                if expected_sr is not None and sr_hz != expected_sr:
+                    raise ValueError(f"M4A sample rate {sr_hz} != expected {expected_sr}: {m4a_path}")
+                if expected_ch is not None and ch_cnt != expected_ch:
+                    raise ValueError(f"M4A channels {ch_cnt} != expected {expected_ch}: {m4a_path}")
+                ts = mdhd_ts if mdhd_ts > 0 else sr_hz
+                total_samples = min((stts_ticks * sr_hz) // ts, samp_cnt * 1024)
+                if total_samples <= 0 or total_samples > 0xFFFF0000:
+                    raise ValueError(f"M4A total_samples {total_samples} out of bounds in {m4a_path}")
+                dur_ms = max(1, (total_samples * 1000) // sr_hz)
+                return int(dur_ms), sr_hz, ch_cnt
+    raise ValueError(f"No playable AAC-LC mp4a audio track found in {m4a_path}")
+
+
 def _probe_and_validate_staged_mp3(
     mp3_path: Path,
     *,
@@ -4181,12 +4397,14 @@ def convert_item_audio(
     channels: int,
     pcm: bool = False,
     mp3: bool = False,
+    m4a: bool = False,
+    passthrough_m4a: bool = False,
     bitrate: Optional[str] = None,
     resolved_mode: str = "books",
 ) -> int:
-    """Convert one SourceItem to OpenFW WAV or MP3 at dst_wav. Returns output duration_ms."""
-    if pcm and mp3:
-        raise ValueError("Cannot combine --pcm and --mp3")
+    """Convert one SourceItem to OpenFW WAV, MP3, or M4A/M4B at dst_wav. Returns output duration_ms."""
+    if sum(1 for x in (pcm, mp3, m4a) if x) > 1:
+        raise ValueError("Cannot combine --pcm, --mp3, and --m4a/--m4b")
     if item.start_sec is not None and item.end_sec is not None and item.end_sec <= item.start_sec:
         raise ValueError(
             f"Refusing zero-or-negative duration slice ({item.start_sec}..{item.end_sec}) for {item.title!r}"
@@ -4197,6 +4415,65 @@ def convert_item_audio(
         )
 
     ffmpeg = shutil.which("ffmpeg")
+    if m4a:
+        dst_wav.parent.mkdir(parents=True, exist_ok=True)
+        if (
+            passthrough_m4a
+            and item.start_sec is None
+            and item.end_sec is None
+            and item.source_path.suffix.lower() in (".m4a", ".m4b")
+        ):
+            try:
+                dur_ms_m4a, _, _ = _probe_and_validate_staged_m4a(item.source_path)
+                tmp_m4a = dst_wav.parent / f".{dst_wav.name}.tmp.{os.getpid()}.{threading.get_ident()}{dst_wav.suffix}"
+                try:
+                    shutil.copyfile(item.source_path, tmp_m4a)
+                    with open(tmp_m4a, "rb") as mf:
+                        os.fsync(mf.fileno())
+                    tmp_m4a.replace(dst_wav)
+                except Exception:
+                    tmp_m4a.unlink(missing_ok=True)
+                    raise
+                return dur_ms_m4a
+            except ValueError:
+                pass  # Fall back to ffmpeg AAC-LC transcode when non-compliant
+
+        if sample_rate not in VALID_MP3_RATES:
+            raise ValueError(f"Unsupported M4A/M4B sample rate {sample_rate}; valid rates: {VALID_MP3_RATES}")
+        if not ffmpeg:
+            raise RuntimeError("ffmpeg is required for --m4a/--m4b encoding")
+        br_arg = bitrate or ("64k" if resolved_mode == "books" and channels == 1 else "128k")
+        tmp_m4a = dst_wav.parent / f".{dst_wav.name}.tmp.{os.getpid()}.{threading.get_ident()}{dst_wav.suffix}"
+        try:
+            cmd = [ffmpeg, "-v", "error", "-y"]
+            if item.start_sec is not None:
+                cmd.extend(["-ss", f"{item.start_sec:.6f}"])
+            if item.end_sec is not None:
+                cmd.extend(["-to", f"{item.end_sec:.6f}"])
+            cmd.extend([
+                "-i", str(item.source_path),
+                "-vn",
+                "-ac", str(channels),
+                "-ar", str(sample_rate),
+                "-c:a", "aac",
+                "-profile:a", "aac_low",
+                "-b:a", br_arg,
+                "-movflags", "+faststart",
+                "-f", "ipod",
+                str(tmp_m4a),
+            ])
+            subprocess.run(cmd, check=True)
+            dur_ms_m4a, _, _ = _probe_and_validate_staged_m4a(
+                tmp_m4a, expected_sr=sample_rate, expected_ch=channels
+            )
+            with open(tmp_m4a, "rb") as mf:
+                os.fsync(mf.fileno())
+            tmp_m4a.replace(dst_wav)
+        except Exception:
+            tmp_m4a.unlink(missing_ok=True)
+            raise
+        return dur_ms_m4a
+
     if mp3:
         if sample_rate not in VALID_MP3_RATES:
             raise ValueError(f"Unsupported MP3 sample rate {sample_rate}; valid MPEG rates: {VALID_MP3_RATES}")
@@ -4300,6 +4577,7 @@ def convert_media(
     subtitles: Optional[Path] = None,
     pcm: bool = False,
     mp3: bool = False,
+    m4a: bool = False,
     bitrate: Optional[str] = None,
     overwrite: bool = False,
     dry_run: bool = False,
@@ -4308,20 +4586,26 @@ def convert_media(
     provision_create_root: bool = True,
 ) -> List[Tuple[Path, Optional[Path]]]:
     """Convert media inputs into OpenFW /audiobooks or /music layout."""
-    if pcm and mp3:
-        raise ValueError("Cannot combine --pcm and --mp3")
+    if sum(1 for x in (pcm, mp3, m4a) if x) > 1:
+        raise ValueError("Cannot combine --pcm, --mp3, and --m4a/--m4b")
     resolved_mode, items = plan_sources(
         inputs,
         mode=mode,
         person_override=person,
         work_override=work,
         subtitles_override=subtitles,
+        split_chapters=(not m4a),
     )
     lib_root = "audiobooks" if resolved_mode == "books" else "music"
-    default_music_sr = 44100 if mp3 else 32000
-    sr = sample_rate if sample_rate is not None else (16000 if resolved_mode == "books" else default_music_sr)
-    ch = channels if channels is not None else (1 if resolved_mode == "books" else 2)
-    if mp3:
+    default_music_sr = 44100 if (mp3 or m4a) else 32000
+    default_books_sr = 44100 if m4a else 16000
+    sr = sample_rate if sample_rate is not None else (default_books_sr if resolved_mode == "books" else default_music_sr)
+    ch = channels if channels is not None else ((2 if m4a else 1) if resolved_mode == "books" else 2)
+    passthrough_m4a = bool(m4a and sample_rate is None and channels is None and bitrate is None)
+    if m4a:
+        if sr not in VALID_MP3_RATES:
+            raise ValueError(f"Unsupported M4A/M4B sample rate {sr}; valid rates: {VALID_MP3_RATES}")
+    elif mp3:
         if sr not in VALID_MP3_RATES:
             raise ValueError(f"Unsupported MP3 sample rate {sr}; valid MPEG rates: {VALID_MP3_RATES}")
         _normalize_mp3_bitrate(bitrate, resolved_mode=resolved_mode, sample_rate=sr, channels=ch)
@@ -4329,8 +4613,8 @@ def convert_media(
         raise ValueError(f"Unsupported sample rate {sr}; valid DAC PLL rates: {VALID_DAC_RATES}")
     if ch not in (1, 2):
         raise ValueError(f"Unsupported channel count {ch}; must be 1 or 2")
-    out_ext = ".mp3" if mp3 else ".wav"
-    alt_ext = ".wav" if mp3 else ".mp3"
+    out_ext = ((".m4b" if resolved_mode == "books" else ".m4a") if m4a else (".mp3" if mp3 else ".wav"))
+    alt_ext = ".wav" if (mp3 or m4a) else ".mp3"
 
     # Group items by target directory key so multi-.m4b / multi-album / --flat invocations dedup collisions cleanly
     default_person = "Unknown Author" if lib_root == "audiobooks" else "Unknown Artist"
@@ -4485,7 +4769,16 @@ def convert_media(
             staged_wav_bytes = 0
             try:
                 dur_ms = convert_item_audio(
-                    it, stage_wav, sr, ch, pcm=pcm, mp3=mp3, bitrate=bitrate, resolved_mode=resolved_mode
+                    it,
+                    stage_wav,
+                    sr,
+                    ch,
+                    pcm=pcm,
+                    mp3=mp3,
+                    m4a=m4a,
+                    passthrough_m4a=passthrough_m4a,
+                    bitrate=bitrate,
+                    resolved_mode=resolved_mode,
                 )
                 _fsync_file(stage_wav)
                 staged_wav_bytes = stage_wav.stat().st_size
@@ -6449,7 +6742,18 @@ int main(int argc, char **argv) {
                 )
                 assert "APMEM_MIG_INTEROP_OK" in r_am.stdout
 
-    print("media_to_device.py self-test PASSED (sanitize, 0xFFFE, zero-ch guard, fallback, CWX1, mono/stereo IMA-ADPCM, C interop, E2E)")
+                # Verify --m4b verbatim pass-through preserves single chaptered .m4b without re-encoding
+                m4b_sd = tmp / "sd_m4b_pass"
+                res_m4b = convert_media([m4b_path], m4b_sd, mode="books", m4a=True)
+                assert len(res_m4b) == 1 and res_m4b[0][0].suffix == ".m4b"
+                assert res_m4b[0][0].read_bytes() == m4b_path.read_bytes()
+                # Verify --m4a transcode from WAV input produces valid AAC-LC .m4a
+                res_m4a_tr = convert_media([album_dir], m4b_sd, mode="music", m4a=True, bitrate="96k")
+                assert len(res_m4a_tr) >= 1 and res_m4a_tr[0][0].suffix == ".m4a"
+                dur_chk, sr_chk, ch_chk = _probe_and_validate_staged_m4a(res_m4a_tr[0][0])
+                assert dur_chk > 0 and sr_chk == 44100 and ch_chk == 2
+
+    print("media_to_device.py self-test PASSED (sanitize, 0xFFFE, zero-ch guard, fallback, CWX1, mono/stereo IMA-ADPCM, MP3, M4A/M4B, C interop, E2E)")
     return 0
 
 
@@ -6475,8 +6779,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     fmt_grp = ap.add_mutually_exclusive_group()
     fmt_grp.add_argument("--pcm", action="store_true", help="Write 16-bit PCM WAV instead of IMA-ADPCM")
     fmt_grp.add_argument("--mp3", action="store_true", help="Write MPEG Layer III .mp3 (with LAME/Xing gapless header)")
+    fmt_grp.add_argument("--m4a", "--m4b", dest="m4a", action="store_true",
+                         help="Write MPEG-4 AAC-LC (.m4b books / .m4a music), copying compliant AAC-LC .m4a/.m4b verbatim with embedded chapters intact")
     ap.add_argument("--bitrate", default=None,
-                    help="MP3 bitrate for --mp3 (default: 48k books mono, 128k music stereo)")
+                    help="Audio bitrate for --mp3 or --m4a/--m4b transcoding")
     ap.add_argument("--flat", action="store_true", help="Omit Author/Artist subfolder (grouped under Other)")
     ap.add_argument("--overwrite", action="store_true", help="Overwrite existing .wav/.mp3/.cwx outputs")
     ap.add_argument("--dry-run", action="store_true", help="Show planned output paths without writing")
@@ -6500,12 +6806,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     dest_root = args.mount or args.dest
     if dest_root is None:
         ap.error("Specify --mount <sd_root> or --dest/-d/-o <dir>")
-    if args.bitrate is not None and not args.mp3:
-        ap.error("--bitrate requires --mp3")
+    if args.bitrate is not None and not (args.mp3 or args.m4a):
+        ap.error("--bitrate requires --mp3 or --m4a/--m4b")
     if args.rate is not None:
-        if args.mp3 and args.rate not in VALID_MP3_RATES:
-            ap.error(f"Invalid --rate {args.rate} for --mp3; valid MPEG rates: {VALID_MP3_RATES}")
-        if not args.mp3 and args.rate not in VALID_DAC_RATES:
+        if (args.mp3 or args.m4a) and args.rate not in VALID_MP3_RATES:
+            ap.error(f"Invalid --rate {args.rate}; valid rates: {VALID_MP3_RATES}")
+        if not (args.mp3 or args.m4a) and args.rate not in VALID_DAC_RATES:
             ap.error(f"Invalid --rate {args.rate}; supported DAC PLL rates: {VALID_DAC_RATES}")
 
     try:
@@ -6520,6 +6826,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             subtitles=args.subtitles,
             pcm=args.pcm,
             mp3=args.mp3,
+            m4a=args.m4a,
             bitrate=args.bitrate,
             overwrite=args.overwrite,
             dry_run=args.dry_run,

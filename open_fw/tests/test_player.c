@@ -9,8 +9,10 @@
 #include "openfw_browse_filter.h"
 #include "openfw_wav.h"
 #include "openfw_mp3.h"
+#include "openfw_m4a.h"
 #include "openfw_cwx.h"
 #include "mp3_test_vec.h"
+#include "m4a_test_vec.h"
 
 enum { FRAMES = 16017, SLOT_FRAMES = 1024 };
 static uint8_t recording[4096 + FRAMES * 4];
@@ -161,10 +163,11 @@ static void advance(unsigned ms)
     if (submitted && consumed < FRAMES) gaps += frames;
 }
 
-static uint8_t start_level = 18u;   /* the saved level the player must start the DAC with */
+static uint8_t  start_level    = 18u;    /* the saved level the player must start the DAC with */
+static uint32_t expected_rate  = 16000u; /* expected sample rate passed to audio_dac_start */
 int audio_dac_start(uint32_t rate, uint8_t level)
 {
-    assert(rate == 16000 && level == start_level);
+    assert(rate == expected_rate && level == start_level);
     return 0;
 }
 int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
@@ -3914,6 +3917,101 @@ static void test_mp3_playback_and_features(void)
     puts("[OK] MP3 playback: 16 kHz mono decode, LAME gapless VBR, 0-loss pause/resume, mid-stream format guard, .cwx, .autoplay, WSOLA scrub");
 }
 
+static void test_m4a_playback_and_chapters(void)
+{
+    exfat_vol_t vol = {0};
+    strict = 0;
+
+    /* 1. Full end-to-end 3-chapter .m4b playback: exact sample count, live chapter tag "3/3" at EOF, non-silent sine */
+    {
+        assert(sizeof(g_test_m4b_16k_3chap) <= sizeof(recording));
+        memcpy(recording, g_test_m4b_16k_3chap, sizeof(g_test_m4b_16k_3chap));
+        file_size     = (unsigned)sizeof(g_test_m4b_16k_3chap);
+        test_wav_path = "/audiobooks/Author/Book/book.m4b";
+
+        ui_model_t m = {0};
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next  = 1u;
+        m.play_autoplay  = 1u;
+        m.play_item_idx  = 1u;
+        m.play_item_total = 1u;
+
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        track_pcm = 1;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 10000u;
+
+        assert(openfw_play_file_ui(&vol, "/audiobooks/Author/Book", "book.m4b", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(m.play_file.duration_known == 1u);
+        assert(submitted >= 75000u && submitted <= 78000u);
+        assert(strcmp(m.play_ctx_tag, "3/3") == 0);
+        int16_t peak = 0;
+        for (unsigned i = 2000u; i + 2000u < heard_n; i++) {
+            int16_t v = heard_l[i] < 0 ? (int16_t)(-heard_l[i]) : heard_l[i];
+            if (v > peak) peak = v;
+        }
+        assert(peak > 8000);
+    }
+
+    /* 2. Embedded chapter navigation in track_first mode:
+     *    - RIGHT tap jumps Chapter 1 (0.0 s) -> Chapter 2 (~3.5 s), tag becomes "2/3"
+     *    - Immediate LEFT tap (< 3 s into Chapter 2) jumps back to Chapter 1 (0.0 s), tag becomes "1/3"
+     *    - Play >= 3.1 s into Chapter 1, then LEFT tap restarts Chapter 1 (0.0 s) instead of exiting file! */
+    {
+        static const press_t p_chaps[] = {
+            { KEY_RIGHT,  200u,  260u }, /* tap NEXT -> jump to Chapter 2 (~3.5 s, tag 2/3) */
+            { KEY_LEFT,   600u,  660u }, /* < 3 s into Ch 2: tap PREV -> back to Chapter 1 (0.0 s, tag 1/3) */
+            { KEY_LEFT,  3900u, 3960u }, /* > 3.2 s into Ch 1: tap PREV -> restart Ch 1 (0.0 s, stays in file!) */
+            { KEY_RIGHT, 4200u, 4260u }, /* tap NEXT -> Chapter 2 (tag 2/3) */
+            { KEY_BACK,  4500u, 4560u },
+        };
+        ui_model_t m = {0};
+        ui_settings_defaults(&m.cfg);
+        m.player_track_first = 1u;
+        m.play_has_prev      = 1u;
+        m.play_has_next      = 1u;
+        m.play_item_idx      = 1u;
+        m.play_item_total    = 1u;
+
+        run_presses(p_chaps, 5u);
+        time_limit_ms = 10000u;
+        assert(openfw_play_file_ui(&vol, "/audiobooks/Author/Book", "book.m4b", &m) == 0);
+        assert(strcmp(m.play_ctx_tag, "2/3") == 0);
+        assert(m.play_pos_sec >= 3u && m.play_pos_sec <= 4u);
+    }
+
+    /* 3. 22.05 kHz stereo .m4a music track with WSOLA 2x audible scrub */
+    {
+        assert(sizeof(g_test_m4a_22k_stereo) <= sizeof(recording));
+        memcpy(recording, g_test_m4a_22k_stereo, sizeof(g_test_m4a_22k_stereo));
+        file_size     = (unsigned)sizeof(g_test_m4a_22k_stereo);
+        test_wav_path = "/music/Artist/Album/track.m4a";
+
+        static const press_t p_scrub[] = {
+            { KEY_RIGHT,  50u, 450u }, /* hold >= 350 ms -> 2x WSOLA scrub */
+            { KEY_BACK,  520u, 570u },
+        };
+        ui_model_t m = {0};
+        ui_settings_defaults(&m.cfg);
+        m.player_track_first = 1u;
+        expected_rate = 22050u;
+        run_presses(p_scrub, 2u);
+        time_limit_ms = 6000u;
+        assert(openfw_play_file_ui(&vol, "/music/Artist/Album", "track.m4a", &m) == 0);
+        expected_rate = 16000u;
+        assert(max_scrub_speed == 2);
+        assert(openfw_player_pos_calibrated() == 1);
+    }
+
+    test_wav_path = NULL;
+    track_pcm     = 0;
+    strict        = 1;
+    time_limit_ms = 6000u;
+    puts("[OK] M4A/M4B playback: 16 kHz 3-chapter .m4b, PREV/NEXT chapter skip & 3s restart, 22.05k stereo .m4a WSOLA scrub");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3961,5 +4059,6 @@ int main(void)
     test_volume_overlay();
     test_calm_text();
     test_mp3_playback_and_features();
+    test_m4a_playback_and_chapters();
     return 0;
 }

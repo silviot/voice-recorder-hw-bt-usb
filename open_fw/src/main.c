@@ -29,6 +29,7 @@
 #include "openfw_exp.h"
 #include "openfw_wav.h"
 #include "openfw_mp3.h"
+#include "openfw_m4a.h"
 #include "openfw_player.h"
 #include "openfw_apmem.h"
 #include "openfw_hsprobe.h"
@@ -1588,6 +1589,14 @@ static void fill_wav_metadata(const exfat_entry_t *entry, ui_file_entry_t *dst)
     }
     if (got < 12u || hdr[0] != 'R' || hdr[1] != 'I' || hdr[2] != 'F' || hdr[3] != 'F' ||
         hdr[8] != 'W' || hdr[9] != 'A' || hdr[10] != 'V' || hdr[11] != 'E') {
+        m4a_stream_info_t m4i;
+        if (m4a_probe_stream(main_mp3_read_cb, (void *)(uintptr_t)entry, entry->size,
+                             hdr, (uint32_t)sizeof(hdr), &m4i) == 0) {
+            dst->duration_sec   = (m4i.duration_ms + 500u) / 1000u;
+            dst->channels       = (uint8_t)(m4i.channels ? m4i.channels : 1u);
+            dst->duration_known = 1u;
+            return;
+        }
         mp3_stream_info_t mi;
         if (mp3_probe_stream(main_mp3_read_cb, (void *)(uintptr_t)entry, entry->size,
                              hdr, (uint32_t)sizeof(hdr), &mi) == 0) {
@@ -6911,6 +6920,15 @@ static int wav_path_is_playable(const char *dir, const char *filename)
         return 0;
     }
     uint8_t hdr[512];
+    if (openfw_is_m4a_name(filename)) {
+        m4a_stream_info_t m4i;
+        if (m4a_probe_stream(main_mp3_read_cb, &ent, ent.size,
+                             hdr, (uint32_t)sizeof(hdr), &m4i) != 0 ||
+            m4i.total_samples == 0u) {
+            return 0;
+        }
+        return 1;
+    }
     if (name_ends_with_ci(filename, ".mp3")) {
         mp3_stream_info_t mi;
         if (mp3_probe_stream(main_mp3_read_cb, &ent, ent.size,
@@ -7331,6 +7349,15 @@ static void delete_selected_file(uint32_t now_ms)
                         sib_name[len - 1] = 'x';
                         (void)exfat_delete_file(&g_exfat_vol, dir, sib_name);
                     }
+                }
+            } else if (openfw_is_m4a_name(name)) {
+                copy_cstr(sib_name, (int)sizeof(sib_name), name);
+                int len = (int)openfw_browse_strlen(sib_name);
+                if (len >= 5 && sib_name[len - 4] == '.') {
+                    sib_name[len - 3] = 'c';
+                    sib_name[len - 2] = 'w';
+                    sib_name[len - 1] = 'x';
+                    (void)exfat_delete_file(&g_exfat_vol, dir, sib_name);
                 }
             }
             if (surviving_sibling && g_apm_pend.pending &&

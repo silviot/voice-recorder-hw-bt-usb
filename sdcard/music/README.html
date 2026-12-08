@@ -24,15 +24,15 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
       01 Be My Husband.mp3
       01 Be My Husband.cwx       (optional timed lyrics)</pre>
 <ul>
-<li><strong>Auto-hide Home tile:</strong> The <strong>Music</strong> tile stays hidden on Home until at least one <code>.mp3</code> or <code>.wav</code> exists under <code>/music/</code> (<code>README.html</code> is ignored).</li>
+<li><strong>Auto-hide Home tile:</strong> The <strong>Music</strong> tile stays hidden on Home until at least one <code>.mp3</code>, <code>.m4a</code>, <code>.m4b</code>, or <code>.wav</code> exists under <code>/music/</code> (<code>README.html</code> is ignored).</li>
 <li><strong>Playback &amp; Shuffle:</strong> Plays albums continuously and provides zero-repeat <strong>Shuffle all</strong> with deterministic <code>PREV</code>. Tracks always start from <code>0:00</code> with zero <code>.autoplay.state</code> files written in <code>/music/</code>.</li>
 <li><strong>Player Controls:</strong> Short tap <code>PREV</code>/<code>NEXT</code> skips tracks (<code>PREV</code> restarts current track if &ge; 3 s in); hold enters the Speed dial scrub; hold <code>OK</code> (500 ms) toggles <code>.cwx</code> lyrics when present.</li>
 <li><strong>Safety:</strong> <code>Hold OK</code> deletion is disabled in Music.</li>
 </ul>
 <h2>Converting Albums</h2>
-<pre>python3 tools/media_to_device.py --mode music --mp3 --mount /media/USER/OPENFW ./AlbumDir
-# or lossless/IMA-ADPCM .wav:
-python3 tools/media_to_device.py --mode music --mount /media/USER/OPENFW ./AlbumDir</pre>
-<p>Supports MPEG-1/2/2.5 Layer I/II/III <code>.mp3</code> (8&ndash;48 kHz mono/stereo, CBR or VBR, LAME gapless) and <code>.wav</code> (PCM or IMA-ADPCM) + optional <code>.cwx</code> lyrics from <code>.lrc</code>/<code>.srt</code>/<code>.vtt</code>.</p>
+<pre>python3 tools/media_to_device.py --mode music --m4a --mount /media/USER/OPENFW ./AlbumDir
+# or MP3 / IMA-ADPCM .wav:
+python3 tools/media_to_device.py --mode music --mp3 --mount /media/USER/OPENFW ./AlbumDir</pre>
+<p>Supports MPEG-4 AAC-LC <code>.m4a</code>/<code>.m4b</code>, MPEG-1/2/2.5 Layer I/II/III <code>.mp3</code> (8&ndash;48 kHz mono/stereo, CBR or VBR, LAME gapless), and <code>.wav</code> (PCM or IMA-ADPCM) + optional <code>.cwx</code> lyrics from <code>.lrc</code>/<code>.srt</code>/<code>.vtt</code>.</p>
 </body>
 </html>

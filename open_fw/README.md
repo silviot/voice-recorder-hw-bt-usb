@@ -21,9 +21,9 @@ open_fw/
 │   ├── audio_dac.c           # Stereo DAC0/DAC1 DMAC CH0 playback, PB30 speaker PA & 32-step log volume
 │   ├── audio_dsp.c           # Clean-room Voice Clarity / ASR Raw / Bypass DSP + VOR gate
 │   ├── recorder.c            # Checkpointed WAV recording state machine (+ Auto-PGA clip protection)
-│   ├── player.c              # WAV (PCM/IMA-ADPCM) & MP3 (MPEG-1/2/2.5 L1/L2/L3) player with WSOLA speed dial & CWX captions
+│   ├── player.c              # WAV (PCM/IMA-ADPCM), MP3, & M4A/M4B (AAC-LC + chapters) player with WSOLA speed dial & CWX captions
 │   ├── audio_out.c           # BT=1 output dispatch (DAC / BT A2DP headset / Both)
-│   ├── wav.c / mp3.c / cwx.c # WAV parser/writer, freestanding FPU MP3 decoder/prober & CWX1 timed-word engine
+│   ├── wav.c / mp3.c / m4a.c / cwx.c # WAV, FPU MP3, streaming MP4/AAC-LC decoder/demuxer & CWX1 timed-word engine
 │   ├── sdio.c / exfat.c      # 1-bit SDIO driver (CMD18/CMD25) & crash-safe exFAT filesystem
 │   ├── apmem.c / persist.c   # Per-folder playback auto-resume (.autoplay.state) & /cassini/settings.bin
 │   ├── usb_musb.c / usb_scsi.c # Mentor MUSB Full-Speed USB MSC (EP2 2 KiB FIFO) + vendor 0xE0 SCSI

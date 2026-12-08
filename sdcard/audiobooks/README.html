@@ -27,13 +27,15 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
   Flat Book/
     01 Chapter One.mp3           (grouped under "Other")</pre>
 <ul>
-<li><strong>Auto-hide Home tile:</strong> The <strong>Books</strong> tile stays hidden on Home until at least one <code>.mp3</code> or <code>.wav</code> exists under <code>/audiobooks/</code> (<code>README.html</code> is ignored).</li>
-<li><strong>Auto-continue &amp; resume:</strong> Chapters advance automatically and save per-chapter progress/completion in <code>.autoplay.state</code> (no <code>.autoplay</code> marker file needed).</li>
+<li><strong>Auto-hide Home tile:</strong> The <strong>Books</strong> tile stays hidden on Home until at least one <code>.m4b</code>, <code>.m4a</code>, <code>.mp3</code>, or <code>.wav</code> exists under <code>/audiobooks/</code> (<code>README.html</code> is ignored).</li>
+<li><strong>Auto-continue &amp; resume:</strong> Single-file <code>.m4b</code> books navigate embedded chapters natively via <code>PREV</code>/<code>NEXT</code>; multi-file chapters advance automatically and save progress/completion in <code>.autoplay.state</code>.</li>
 <li><strong>Safety:</strong> <code>Hold OK</code> deletion is disabled in Books.</li>
 <li><strong>Navigation:</strong> <code>VOL+</code>/<code>VOL&minus;</code> jumps between Authors at root, or &plusmn;5 chapters inside a book.</li>
 </ul>
 <h2>Converting <code>.m4b</code> or Audio Folders</h2>
-<pre>python3 tools/media_to_device.py --mode books --mp3 --mount /media/USER/OPENFW book.m4b</pre>
+<pre>python3 tools/media_to_device.py --mode books --m4b --mount /media/USER/OPENFW book.m4b
+# or split chapters into .mp3:
+python3 tools/media_to_device.py --mode books --mp3 --mount /media/USER/OPENFW book.m4b</pre>
 <p>Outputs 16 kHz mono <code>48k</code> <code>.mp3</code> files (~21 MB/hr, or omit <code>--mp3</code> for Microsoft IMA-ADPCM <code>.wav</code> ~28 MB/hr), zero-padded (<code>01 ..</code> / <code>001 ..</code>), &le; 63 UTF-8 byte filenames, &le; 159 byte paths, plus optional <code>CWX1</code> <code>.cwx</code> from <code>.lrc</code>/<code>.srt</code>/<code>.vtt</code>.</p>
 </body>
 </html>

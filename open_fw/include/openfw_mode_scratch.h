@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include "audio_dsp.h"
 #include "openfw_mp3.h"
+#include "openfw_m4a.h"
 #include "openfw_usb_msc.h"
 
 #define PLAYER_MP3_RECENT_CAP 32u
@@ -43,6 +44,7 @@ typedef union {
         mp3_dec_t           dec                             __attribute__((aligned(4)));
         mp3_scratch_t       scratch                         __attribute__((aligned(4)));
     } mp3;
+    openfw_m4a_scratch_t m4a;
     struct {
         uint8_t sec_buf[USB_MSC_BUF_BYTES] __attribute__((aligned(4)));
     } msc;
@@ -56,6 +58,10 @@ _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->player) % 4u) == 0u,
                "player scratch must be 4-byte multiple");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->mp3) % 4u) == 0u,
                "mp3 scratch must be 4-byte multiple");
+_Static_assert((sizeof(((openfw_mode_scratch_t *)0)->m4a) % 4u) == 0u,
+               "m4a scratch must be 4-byte multiple");
+_Static_assert(sizeof(((openfw_mode_scratch_t *)0)->m4a) <= sizeof(((openfw_mode_scratch_t *)0)->mp3),
+               "m4a scratch must not grow g_openfw_mode_scratch");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->msc) % 4u) == 0u,
                "msc scratch must be 4-byte multiple");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->rec) % 4u) == 0u,

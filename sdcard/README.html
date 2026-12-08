@@ -26,17 +26,17 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 <tbody>
 <tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Recordings</td><td>Device <code>REC_*.wav</code> / synced <code>.mp3</code> + transcripts; newest-first; per-file resume</td><td>Yes (.wav/.mp3 + .cwx)</td><td>Yes</td></tr>
 <tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Recordings</td><td>External/no-sync recordings (<code>.wav</code>/<code>.mp3</code>); newest-first; per-file resume</td><td>Yes (.wav/.mp3 + .cwx)</td><td>No</td></tr>
-<tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td>2-level <code>Author/Book/Chapter.{wav,mp3}</code>; auto-continue + per-chapter <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
-<tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td>2-level <code>Artist/Album/Track.{wav,mp3}</code>; continuous album + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
+<tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td>2-level <code>Author/Book/Chapter.{wav,mp3,m4b}</code>; embedded <code>.m4b</code> chapters, auto-continue + <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
+<tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td>2-level <code>Artist/Album/Track.{wav,mp3,m4a}</code>; continuous album + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
 <tr><td><a href="cassini/README.html"><code>/cassini/</code></a></td><td><em>Internal</em></td><td>Device state only (<code>settings.bin</code>, <code>last_loc.bin</code>, <code>crash.log</code>); never scanned for audio</td><td>—</td><td>Internal</td></tr>
 </tbody>
 </table>
-<p>* <strong>Books</strong> and <strong>Music</strong> tiles stay hidden on Home until at least one playable <code>.wav</code> or <code>.mp3</code> exists in that library (<code>README.html</code> files are ignored).</p>
+<p>* <strong>Books</strong> and <strong>Music</strong> tiles stay hidden until at least one playable <code>.wav</code>, <code>.mp3</code>, <code>.m4a</code>, or <code>.m4b</code> exists (<code>README.html</code> is ignored).</p>
 <div class="note"><strong>Root files:</strong> <code>cassini.key</code>, <code>bt_*.bin</code>, and firmware <code>update.up</code> stay at card root (<code>/</code>).</div>
 <h2>Formats &amp; Path Limits</h2>
 <ul>
-<li><strong>Audio:</strong> <code>.wav</code> (16-bit PCM or Microsoft IMA-ADPCM <code>0x0011</code>) or <code>.mp3</code> (MPEG-1/2/2.5 Layer I/II/III, 8&ndash;48 kHz mono/stereo, CBR or VBR with Xing/Info/LAME/VBRI gapless metadata) + optional matching <code>.cwx</code> timed-text sidecar.</li>
-<li><strong>Limits:</strong> Filenames &le; 63 UTF-8 bytes (BMP characters); full SD path &le; 159 UTF-8 bytes; avoid <code>/\:*?"&lt;&gt;|</code> and leading dots.</li>
+<li><strong>Audio:</strong> <code>.wav</code> (16-bit PCM or IMA-ADPCM <code>0x0011</code>), <code>.mp3</code> (MPEG Layer I/II/III, 8&ndash;48 kHz, Xing/LAME/VBRI gapless), or <code>.m4a</code>/<code>.m4b</code> (MPEG-4 AAC-LC, 8&ndash;48 kHz, embedded chapters) + optional <code>.cwx</code> timed-text sidecar.</li>
+<li><strong>Limits:</strong> Filenames &le; 63 UTF-8 B (BMP); full SD path &le; 159 UTF-8 B; avoid <code>/\:*?"&lt;&gt;|</code> and leading dots.</li>
 </ul>
 <h2>Host Conversion Tools</h2>
 <pre>python3 tools/media_to_device.py --mode books --mp3 --mount /media/USER/OPENFW book.m4b

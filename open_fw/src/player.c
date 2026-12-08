@@ -8,6 +8,7 @@
 #include "sl6801_regs.h"
 #include "openfw_wav.h"
 #include "openfw_mp3.h"
+#include "openfw_m4a.h"
 #include "openfw_cwx.h"
 #include "openfw_player.h"
 #include "openfw_browse_filter.h"
@@ -63,7 +64,9 @@ static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
 
 #define PLAYER_DAC_CHUNK_FRAMES 1024u
 #define PLAYER_MP3_TX_FRAMES     576u
+#define PLAYER_M4A_TX_FRAMES     512u
 #define PLAYER_FMT_MP3        0x0055u
+#define PLAYER_FMT_M4A        0x4D34u
 
 /*
  * Main playback buffers:
@@ -89,21 +92,25 @@ static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
 #define g_mp3_anchors  (g_openfw_mode_scratch.mp3.anchors)
 #define g_mp3_dec      (g_openfw_mode_scratch.mp3.dec)
 #define g_mp3_scratch  (g_openfw_mode_scratch.mp3.scratch)
+#define g_m4a_ws       (g_openfw_mode_scratch.m4a)
 _Static_assert(sizeof(g_mono_tx) == PLAYER_DAC_CHUNK_FRAMES * 2u * sizeof(int16_t),
                "player scratch mono_tx size mismatch");
 _Static_assert(sizeof(g_mp3_mono_tx) == PLAYER_MP3_TX_FRAMES * 2u * sizeof(int16_t),
                "mp3 scratch mono_tx size mismatch");
+_Static_assert(sizeof(g_m4a_ws.mid.io.u.mono_tx) == PLAYER_M4A_TX_FRAMES * 2u * sizeof(int16_t),
+               "m4a scratch mono_tx size mismatch");
 #else
-static uint8_t             g_file_buf[4096] __attribute__((aligned(4)));
-static int16_t             g_dec_pcm[4096]  __attribute__((aligned(4)));
-static int16_t             g_mono_tx[PLAYER_DAC_CHUNK_FRAMES * 2u] __attribute__((aligned(4)));
-static uint8_t             g_mp3_in_buf[2048] __attribute__((aligned(4)));
-static int16_t             g_mp3_dec_pcm[MP3_MAX_SAMPLES_PER_FRAME] __attribute__((aligned(4)));
-static int16_t             g_mp3_mono_tx[PLAYER_MP3_TX_FRAMES * 2u] __attribute__((aligned(4)));
-static player_mp3_anchor_t g_mp3_recent[PLAYER_MP3_RECENT_CAP];
-static player_mp3_anchor_t g_mp3_anchors[PLAYER_MP3_ANCHOR_CAP];
-static mp3_dec_t           g_mp3_dec;
-static mp3_scratch_t       g_mp3_scratch;
+static uint8_t              g_file_buf[4096] __attribute__((aligned(4)));
+static int16_t              g_dec_pcm[4096]  __attribute__((aligned(4)));
+static int16_t              g_mono_tx[PLAYER_DAC_CHUNK_FRAMES * 2u] __attribute__((aligned(4)));
+static uint8_t              g_mp3_in_buf[2048] __attribute__((aligned(4)));
+static int16_t              g_mp3_dec_pcm[MP3_MAX_SAMPLES_PER_FRAME] __attribute__((aligned(4)));
+static int16_t              g_mp3_mono_tx[PLAYER_MP3_TX_FRAMES * 2u] __attribute__((aligned(4)));
+static player_mp3_anchor_t  g_mp3_recent[PLAYER_MP3_RECENT_CAP];
+static player_mp3_anchor_t  g_mp3_anchors[PLAYER_MP3_ANCHOR_CAP];
+static mp3_dec_t            g_mp3_dec;
+static mp3_scratch_t        g_mp3_scratch;
+static openfw_m4a_scratch_t g_m4a_ws;
 #endif
 
 /* 1-sector alignment cache for sequential WAV reads so unaligned data chunks (e.g. data_offset=60
@@ -672,7 +679,25 @@ typedef struct {
     uint8_t              io_err;
 } player_mp3_rt_t;
 
-static player_mp3_rt_t g_mp3_rt;
+typedef struct {
+    exfat_vol_t         *vol;
+    const exfat_entry_t *ent;
+    m4a_stream_info_t    info;
+    uint32_t             cur_fidx;
+    uint32_t             scrub_cur_fidx;
+    uint8_t              bad_frame_run;
+    uint8_t              scrub_seq_valid;
+    uint8_t              own_ctx_tag;
+    uint8_t              last_chap_idx;
+    uint8_t              eof;
+} player_m4a_rt_t;
+
+static union {
+    player_mp3_rt_t mp3;
+    player_m4a_rt_t m4a;
+} g_codec_rt;
+#define g_mp3_rt (g_codec_rt.mp3)
+#define g_m4a_rt (g_codec_rt.m4a)
 
 static int player_mp3_probe_read_cb(void *user, uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
 {
@@ -2112,6 +2137,154 @@ static int player_mp3_catchup_index(wav_stream_info_t *winfo, ui_model_t *m, uin
     return 1;
 }
 
+static int player_m4a_read_cb(void *user, uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
+{
+    const player_m4a_rt_t *rt = (const player_m4a_rt_t *)user;
+    return wav_read_aligned(rt->vol, rt->ent, offset, dst, len, out_got);
+}
+
+static uint32_t m4a_fidx_net_start(uint32_t fidx)
+{
+    uint64_t raw  = (uint64_t)fidx * (uint64_t)M4A_SAMPLES_PER_FRAME;
+    uint64_t lead = (uint64_t)g_m4a_rt.info.lead_skip;
+    uint64_t net  = (raw > lead) ? (raw - lead) : 0ull;
+    return (net > (uint64_t)g_m4a_rt.info.total_samples) ? g_m4a_rt.info.total_samples : (uint32_t)net;
+}
+
+static uint32_t m4a_net_to_fidx(uint32_t net_sample)
+{
+    if (g_m4a_rt.info.sample_count == 0u) {
+        return 0u;
+    }
+    uint64_t raw  = (uint64_t)net_sample + (uint64_t)g_m4a_rt.info.lead_skip;
+    uint64_t fidx = raw / (uint64_t)M4A_SAMPLES_PER_FRAME;
+    return (fidx >= (uint64_t)g_m4a_rt.info.sample_count) ? (g_m4a_rt.info.sample_count - 1u) : (uint32_t)fidx;
+}
+
+static void player_m4a_format_chap_tag(char *dst, int cap, uint32_t idx_1based, uint32_t total)
+{
+    if (!dst || cap <= 0) return;
+    char tmp[16];
+    int  p = 0;
+    uint32_t vals[2] = { idx_1based, total };
+    for (int v = 0; v < 2; v++) {
+        if (v == 1) {
+            if (p + 1 >= cap) break;
+            dst[p++] = '/';
+        }
+        uint32_t x = vals[v];
+        int n = 0;
+        do {
+            tmp[n++] = (char)('0' + (x % 10u));
+            x /= 10u;
+        } while (x > 0u && n < (int)sizeof(tmp));
+        while (n > 0 && p + 1 < cap) {
+            dst[p++] = tmp[--n];
+        }
+    }
+    dst[p] = '\0';
+}
+
+static int player_m4a_sync_chapter_tag(ui_model_t *m, uint32_t heard_sample)
+{
+    if (!m || !g_m4a_rt.own_ctx_tag || g_m4a_ws.demux.chap_cnt <= 1u) {
+        return 0;
+    }
+    uint8_t ch = m4a_chapter_for_sample(&g_m4a_ws.demux, heard_sample);
+    if (ch != g_m4a_rt.last_chap_idx || m->play_ctx_tag[0] == '\0') {
+        g_m4a_rt.last_chap_idx = ch;
+        player_m4a_format_chap_tag(m->play_ctx_tag, (int)sizeof(m->play_ctx_tag),
+                                   (uint32_t)ch + 1u, (uint32_t)g_m4a_ws.demux.chap_cnt);
+        return 1;
+    }
+    return 0;
+}
+
+static int m4a_decode_next(uint32_t *io_fidx, int16_t *out_pcm)
+{
+    uint64_t lead    = (uint64_t)g_m4a_rt.info.lead_skip;
+    uint64_t net_lim = lead + (uint64_t)g_m4a_rt.info.total_samples;
+    uint32_t nch     = (uint32_t)g_m4a_rt.info.channels;
+
+    while (*io_fidx < g_m4a_rt.info.sample_count) {
+        uint32_t fidx      = *io_fidx;
+        uint64_t raw_start = (uint64_t)fidx * (uint64_t)M4A_SAMPLES_PER_FRAME;
+        if (raw_start >= net_lim) {
+            *io_fidx = g_m4a_rt.info.sample_count;
+            return 0;
+        }
+        uint32_t off = 0u, sz = 0u, got = 0u;
+        if (m4a_demux_locate(&g_m4a_ws.demux, &g_m4a_rt.info, player_m4a_read_cb, &g_m4a_rt,
+                             fidx, &off, &sz) != 0) {
+            return -1;
+        }
+        if (wav_read_aligned(g_m4a_rt.vol, g_m4a_rt.ent, (uint64_t)off,
+                             g_m4a_ws.mid.io.in_buf, sz, &got) != 0 || got != sz) {
+            return -1;
+        }
+        *io_fidx = fidx + 1u;
+
+        int dec_n = m4a_aac_decode_frame(&g_m4a_ws, sz);
+        if (dec_n < 0) {
+            if (fidx == 0u || ++g_m4a_rt.bad_frame_run > 16u) {
+                return -1;
+            }
+            m4a_aac_dec_reset(&g_m4a_ws.dec);
+            for (uint32_t i = 0u; i < M4A_SAMPLES_PER_FRAME * nch; i++) {
+                out_pcm[i] = 0;
+            }
+            dec_n = (int)M4A_SAMPLES_PER_FRAME;
+        } else {
+            g_m4a_rt.bad_frame_run = 0u;
+        }
+
+        uint64_t raw_end = raw_start + (uint64_t)(uint32_t)dec_n;
+        if (raw_end <= lead) {
+            continue;
+        }
+        if (raw_end > net_lim) {
+            raw_end = net_lim;
+        }
+        uint32_t head_trim  = (raw_start < lead) ? (uint32_t)(lead - raw_start) : 0u;
+        uint32_t out_frames = (uint32_t)(raw_end - (raw_start + (uint64_t)head_trim));
+        if (out_frames == 0u) {
+            continue;
+        }
+        if (head_trim > 0u) {
+            for (uint32_t i = 0u; i < out_frames * nch; i++) {
+                out_pcm[i] = out_pcm[(head_trim * nch) + i];
+            }
+        }
+        return (int)out_frames;
+    }
+    return 0;
+}
+
+static int player_m4a_seek(uint32_t target, uint32_t *data_off, uint32_t *played_frames)
+{
+    g_m4a_rt.scrub_seq_valid = 0u;
+    g_m4a_rt.bad_frame_run   = 0u;
+    uint32_t want_fidx = m4a_net_to_fidx(target);
+    m4a_aac_dec_reset(&g_m4a_ws.dec);
+    if (want_fidx > 0u) {
+        uint32_t pre_off = 0u, pre_sz = 0u, pre_got = 0u;
+        if (m4a_demux_locate(&g_m4a_ws.demux, &g_m4a_rt.info, player_m4a_read_cb, &g_m4a_rt,
+                             want_fidx - 1u, &pre_off, &pre_sz) != 0) {
+            return -1;
+        }
+        if (wav_read_aligned(g_m4a_rt.vol, g_m4a_rt.ent, (uint64_t)pre_off,
+                             g_m4a_ws.mid.io.in_buf, pre_sz, &pre_got) != 0 || pre_got != pre_sz) {
+            return -1;
+        }
+        (void)m4a_aac_decode_frame(&g_m4a_ws, pre_sz);
+    }
+    g_m4a_rt.cur_fidx = want_fidx;
+    g_m4a_rt.eof      = 0u;
+    *data_off         = 0u;
+    *played_frames    = m4a_fidx_net_start(want_fidx);
+    return 0;
+}
+
 static int player_seek_to_frame(const wav_stream_info_t *winfo, uint64_t target,
                                 uint32_t *data_off, uint32_t *played_frames)
 {
@@ -2120,6 +2293,9 @@ static int player_seek_to_frame(const wav_stream_info_t *winfo, uint64_t target,
     }
     if (winfo->format_tag == PLAYER_FMT_MP3) {
         return player_mp3_seek((uint32_t)target, data_off, played_frames);
+    }
+    if (winfo->format_tag == PLAYER_FMT_M4A) {
+        return player_m4a_seek((uint32_t)target, data_off, played_frames);
     }
     uint64_t off64;
     if (winfo->format_tag == WAV_FMT_PCM) {
@@ -2343,6 +2519,40 @@ static int scrub_load(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
         s->cache_start  = cur_net;
         s->cache_frames = (uint32_t)n;
         g_mp3_rt.scrub_seq_valid = 1u;
+        if (frame < s->cache_start || (frame - s->cache_start) >= s->cache_frames) {
+            return 0;
+        }
+        return 1;
+    }
+    if (w->format_tag == PLAYER_FMT_M4A) {
+        if (frame >= w->total_samples) {
+            return 0;
+        }
+        uint32_t want_fidx = m4a_net_to_fidx(frame);
+        uint32_t f_net     = m4a_fidx_net_start(want_fidx);
+        if (!g_m4a_rt.scrub_seq_valid || g_m4a_rt.scrub_cur_fidx != want_fidx) {
+            uint32_t dummy_off = 0u, actual_pf = 0u;
+            if (player_m4a_seek(f_net, &dummy_off, &actual_pf) < 0) {
+                g_m4a_rt.scrub_seq_valid = 0u;
+                s->read_error = 1;
+                return 0;
+            }
+            g_m4a_rt.scrub_cur_fidx = g_m4a_rt.cur_fidx;
+        }
+        uint32_t cur_net = m4a_fidx_net_start(g_m4a_rt.scrub_cur_fidx);
+        int n = m4a_decode_next(&g_m4a_rt.scrub_cur_fidx, g_m4a_ws.dec_pcm);
+        if (n < 0) {
+            g_m4a_rt.scrub_seq_valid = 0u;
+            s->read_error = 1;
+            return 0;
+        }
+        if (n == 0) {
+            g_m4a_rt.scrub_seq_valid = 0u;
+            return 0;
+        }
+        s->cache_start  = cur_net;
+        s->cache_frames = (uint32_t)n;
+        g_m4a_rt.scrub_seq_valid = 1u;
         if (frame < s->cache_start || (frame - s->cache_start) >= s->cache_frames) {
             return 0;
         }
@@ -2958,32 +3168,65 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             return 0;
         }
     } else {
+        int m4a_ok = 0;
 #if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
-        openfw_mode_scratch_zero(&g_openfw_mode_scratch.mp3, (uint32_t)sizeof(g_openfw_mode_scratch.mp3));
-#endif
-        g_mp3_rt.vol = vol;
-        g_mp3_rt.ent = &wav_ent;
-        if (mp3_probe_stream(player_mp3_probe_read_cb, &g_mp3_rt, wav_ent.size,
-                             g_mp3_in_buf, (uint32_t)sizeof(g_mp3_in_buf), &g_mp3_rt.info) != 0) {
-            return 0;
+        openfw_mode_scratch_zero(&g_openfw_mode_scratch.m4a, (uint32_t)sizeof(g_openfw_mode_scratch.m4a));
+#else
+        for (uint32_t zi = 0u; zi < (uint32_t)sizeof(g_m4a_ws); zi++) {
+            ((uint8_t *)&g_m4a_ws)[zi] = 0u;
         }
-        player_mp3_index_init();
-        mp3_dec_init(&g_mp3_dec);
-        for (unsigned b = 0u; b < 4u; b++) g_mp3_dec.header[b] = g_mp3_rt.info.mpeg_hdr[b];
-        winfo = (wav_stream_info_t){
-            .format_tag        = PLAYER_FMT_MP3,
-            .channels          = g_mp3_rt.info.channels,
-            .sample_rate       = g_mp3_rt.info.sample_rate,
-            .bits_per_sample   = 16u,
-            .block_align       = 1u,
-            .samples_per_block = g_mp3_rt.info.samples_per_frame,
-            .data_offset       = g_mp3_rt.info.audio_offset,
-            .data_bytes        = g_mp3_rt.info.audio_bytes,
-            .total_samples     = g_mp3_rt.info.total_samples,
-            .duration_ms       = g_mp3_rt.info.duration_ms,
-        };
-        if (winfo.total_samples == 0u || winfo.data_bytes == 0u) {
-            return 0;
+#endif
+        g_m4a_rt = (player_m4a_rt_t){ .vol = vol, .ent = &wav_ent };
+        if (m4a_probe_stream(player_m4a_read_cb, &g_m4a_rt, wav_ent.size,
+                             g_m4a_ws.mid.io.in_buf, 512u, &g_m4a_rt.info) == 0 &&
+            m4a_demux_init(&g_m4a_ws.demux, &g_m4a_rt.info, player_m4a_read_cb, &g_m4a_rt,
+                           g_m4a_ws.mid.io.in_buf, (uint32_t)sizeof(g_m4a_ws.mid.io.in_buf)) == 0) {
+            m4a_aac_dec_init(&g_m4a_ws.dec, &g_m4a_rt.info);
+            winfo = (wav_stream_info_t){
+                .format_tag        = PLAYER_FMT_M4A,
+                .channels          = g_m4a_rt.info.channels,
+                .sample_rate       = g_m4a_rt.info.sample_rate,
+                .bits_per_sample   = 16u,
+                .block_align       = 1u,
+                .samples_per_block = g_m4a_rt.info.samples_per_frame,
+                .data_offset       = 0u,
+                .data_bytes        = g_m4a_rt.info.file_size,
+                .total_samples     = g_m4a_rt.info.total_samples,
+                .duration_ms       = g_m4a_rt.info.duration_ms,
+            };
+            if (winfo.total_samples == 0u || winfo.data_bytes == 0u) {
+                return 0;
+            }
+            m4a_ok = 1;
+        }
+        if (!m4a_ok) {
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+            openfw_mode_scratch_zero(&g_openfw_mode_scratch.mp3, (uint32_t)sizeof(g_openfw_mode_scratch.mp3));
+#endif
+            g_mp3_rt.vol = vol;
+            g_mp3_rt.ent = &wav_ent;
+            if (mp3_probe_stream(player_mp3_probe_read_cb, &g_mp3_rt, wav_ent.size,
+                                 g_mp3_in_buf, (uint32_t)sizeof(g_mp3_in_buf), &g_mp3_rt.info) != 0) {
+                return 0;
+            }
+            player_mp3_index_init();
+            mp3_dec_init(&g_mp3_dec);
+            for (unsigned b = 0u; b < 4u; b++) g_mp3_dec.header[b] = g_mp3_rt.info.mpeg_hdr[b];
+            winfo = (wav_stream_info_t){
+                .format_tag        = PLAYER_FMT_MP3,
+                .channels          = g_mp3_rt.info.channels,
+                .sample_rate       = g_mp3_rt.info.sample_rate,
+                .bits_per_sample   = 16u,
+                .block_align       = 1u,
+                .samples_per_block = g_mp3_rt.info.samples_per_frame,
+                .data_offset       = g_mp3_rt.info.audio_offset,
+                .data_bytes        = g_mp3_rt.info.audio_bytes,
+                .total_samples     = g_mp3_rt.info.total_samples,
+                .duration_ms       = g_mp3_rt.info.duration_ms,
+            };
+            if (winfo.total_samples == 0u || winfo.data_bytes == 0u) {
+                return 0;
+            }
         }
     }
 
@@ -3128,11 +3371,24 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     }
     const int16_t *pcm_buf = (winfo.format_tag == PLAYER_FMT_MP3)
                            ? g_mp3_dec_pcm
-                           : ((winfo.format_tag == WAV_FMT_PCM)
-                              ? (const int16_t *)(const void *)g_file_buf
-                              : g_dec_pcm);
-    int16_t *tx_buf        = (winfo.format_tag == PLAYER_FMT_MP3) ? g_mp3_mono_tx : g_mono_tx;
-    uint32_t tx_cap_frames = (winfo.format_tag == PLAYER_FMT_MP3) ? PLAYER_MP3_TX_FRAMES : PLAYER_DAC_CHUNK_FRAMES;
+                           : ((winfo.format_tag == PLAYER_FMT_M4A)
+                              ? g_m4a_ws.dec_pcm
+                              : ((winfo.format_tag == WAV_FMT_PCM)
+                                 ? (const int16_t *)(const void *)g_file_buf
+                                 : g_dec_pcm));
+    int16_t *tx_buf        = (winfo.format_tag == PLAYER_FMT_MP3)
+                           ? g_mp3_mono_tx
+                           : ((winfo.format_tag == PLAYER_FMT_M4A) ? g_m4a_ws.mid.io.u.mono_tx : g_mono_tx);
+    uint32_t tx_cap_frames = (winfo.format_tag == PLAYER_FMT_MP3)
+                           ? PLAYER_MP3_TX_FRAMES
+                           : ((winfo.format_tag == PLAYER_FMT_M4A) ? PLAYER_M4A_TX_FRAMES : PLAYER_DAC_CHUNK_FRAMES);
+    if (winfo.format_tag == PLAYER_FMT_M4A && !m->play_is_shuffle &&
+        m->play_item_total <= 1u && m->play_ctx_tag[0] == '\0' &&
+        g_m4a_ws.demux.chap_cnt > 1u) {
+        g_m4a_rt.own_ctx_tag   = 1u;
+        g_m4a_rt.last_chap_idx = 0xFFu;
+        (void)player_m4a_sync_chapter_tag(m, played_frames + skip_frames);
+    }
     uint32_t buf_pos       = 0u;
     uint32_t buf_frames    = 0u;
     uint8_t  peak_l_pct    = 0u;
@@ -3821,38 +4077,76 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 seek_stop_pending = 1u;
                 ui_dirty = 1;
             }
-        } else if (act == PLAYER_ACT_TRACK_PREV) {
+        } else if (act == PLAYER_ACT_TRACK_PREV || act == PLAYER_ACT_TRACK_NEXT) {
             uint32_t heard_now = scrub.speed ? scrub_heard(&scrub, winfo.total_samples)
                                              : (eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames));
-            uint32_t pos_sec_now = frames_to_ms(heard_now, winfo.sample_rate) / 1000u;
-            if (pos_sec_now >= 3u) {
+            int      has_m4a_chaps = (winfo.format_tag == PLAYER_FMT_M4A && g_m4a_ws.demux.chap_cnt > 1u) ? 1 : 0;
+            int      do_seek       = 0;
+            uint32_t seek_target   = 0u;
+
+            if (act == PLAYER_ACT_TRACK_PREV) {
+                if (has_m4a_chaps) {
+                    uint8_t  cur_ch   = m4a_chapter_for_sample(&g_m4a_ws.demux, heard_now);
+                    uint32_t ch_start = g_m4a_ws.demux.chap_starts[cur_ch];
+                    uint32_t into_sec = frames_to_ms((heard_now > ch_start) ? (heard_now - ch_start) : 0u,
+                                                     winfo.sample_rate) / 1000u;
+                    if (into_sec >= 3u) {
+                        do_seek     = 1;
+                        seek_target = ch_start;
+                    } else if (cur_ch > 0u) {
+                        do_seek     = 1;
+                        seek_target = g_m4a_ws.demux.chap_starts[cur_ch - 1u];
+                    } else {
+                        file_dir = -1;
+                    }
+                } else {
+                    uint32_t pos_sec_now = frames_to_ms(heard_now, winfo.sample_rate) / 1000u;
+                    if (pos_sec_now >= 3u) {
+                        do_seek     = 1;
+                        seek_target = 0u;
+                    } else {
+                        file_dir = -1;
+                    }
+                }
+            } else { /* PLAYER_ACT_TRACK_NEXT */
+                if (has_m4a_chaps && !eof_reached) {
+                    uint8_t cur_ch = m4a_chapter_for_sample(&g_m4a_ws.demux, heard_now);
+                    if ((uint32_t)cur_ch + 1u < (uint32_t)g_m4a_ws.demux.chap_cnt) {
+                        do_seek     = 1;
+                        seek_target = g_m4a_ws.demux.chap_starts[cur_ch + 1u];
+                    } else {
+                        file_dir = 1;
+                    }
+                } else {
+                    file_dir = 1;
+                }
+            }
+
+            if (do_seek) {
                 if (scrub.speed) {
                     if (scrub_stop(&scrub, &winfo, &data_off, &played_frames, &skip_frames, &buf_pos, &buf_frames) < 0) {
                         goto playback_done;
                     }
                 }
                 aout_flush();
-                if (player_seek_to_frame(&winfo, 0u, &data_off, &played_frames) < 0) {
+                if (player_seek_to_frame(&winfo, (uint64_t)seek_target, &data_off, &played_frames) < 0) {
                     goto playback_done;
                 }
                 buf_pos             = 0u;
                 buf_frames          = 0u;
-                skip_frames         = 0u;
+                skip_frames         = (seek_target > played_frames) ? (seek_target - played_frames) : 0u;
                 eof_reached         = 0;
                 paused              = 0;
                 last_tr_sig         = 0u;
-                m->play_pos_sec     = 0u;
-                m->play_pos_ms      = 0u;
+                m->play_pos_ms      = frames_to_ms(seek_target, winfo.sample_rate);
+                m->play_pos_sec     = m->play_pos_ms / 1000u;
                 m->play_state       = 0u;
                 m->play_scrub_speed = 0;
+                (void)player_m4a_sync_chapter_tag(m, seek_target);
                 aout_set_mute(0);
                 PA_SET(!hp_in);
                 ui_dirty            = 1;
-            } else {
-                file_dir = -1;
             }
-        } else if (act == PLAYER_ACT_TRACK_NEXT) {
-            file_dir = 1;
         } else if (act == PLAYER_ACT_JUMP_BACK || act == PLAYER_ACT_JUMP_FWD) {
             /* A tap at 1x, playing or paused: UI_JUMP_SEC back or forward, clamped to the file. Paused stays
              * paused. Past the end is the End state (and the next track in an autoplay folder); from the end,
@@ -3900,6 +4194,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     if (winfo.format_tag == PLAYER_FMT_MP3) {
                         g_mp3_rt.in_len = 0u;
                         g_mp3_rt.eof    = 1u;
+                    } else if (winfo.format_tag == PLAYER_FMT_M4A) {
+                        g_m4a_rt.eof    = 1u;
                     }
                 } else {
                     if (player_seek_to_frame(&winfo, (uint64_t)target, &data_off, &played_frames) < 0) {
@@ -4033,6 +4329,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         if (winfo.format_tag == PLAYER_FMT_MP3) {
                             g_mp3_rt.in_len = 0u;
                             g_mp3_rt.eof    = 1u;
+                        } else if (winfo.format_tag == PLAYER_FMT_M4A) {
+                            g_m4a_rt.eof    = 1u;
                         }
                         aout_flush();
                     }
@@ -4092,6 +4390,37 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         }
                         if ((uint64_t)played_frames + (uint64_t)decoded_frames > (uint64_t)winfo.total_samples) {
                             player_mp3_sync_duration(&winfo, m, &dur_ms, played_frames + decoded_frames);
+                        }
+                    } else if (winfo.format_tag == PLAYER_FMT_M4A) {
+                        if (g_m4a_rt.eof || played_frames >= winfo.total_samples) {
+                            g_m4a_rt.eof = 1u;
+                            if (aout_is_busy()) break;
+                            eof_reached = 1;
+                            peak_l_pct  = 0u;
+                            peak_r_pct  = 0u;
+                            PA_SET(0);
+                            ui_dirty    = 1;
+                            break;
+                        }
+                        int dec_n = m4a_decode_next(&g_m4a_rt.cur_fidx, g_m4a_ws.dec_pcm);
+                        if (dec_n < 0) {
+                            goto playback_done;
+                        }
+                        if (dec_n == 0) {
+                            g_m4a_rt.eof = 1u;
+                            if (aout_is_busy()) break;
+                            eof_reached = 1;
+                            peak_l_pct  = 0u;
+                            peak_r_pct  = 0u;
+                            PA_SET(0);
+                            ui_dirty    = 1;
+                            break;
+                        }
+                        any_audio_decoded = 1;
+                        decoded_frames    = (uint32_t)dec_n;
+                        if (decoded_frames > winfo.total_samples - played_frames) {
+                            decoded_frames = winfo.total_samples - played_frames;
+                            g_m4a_rt.eof   = 1u;
                         }
                     } else {
                         if (data_off >= winfo.data_bytes || played_frames >= winfo.total_samples) {
@@ -4315,6 +4644,11 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             m->play_pos_sec     = pos_ms / 1000u;
             m->play_pos_ms      = pos_ms;
             m->play_dur_ms      = dur_ms;
+            if (winfo.format_tag == PLAYER_FMT_M4A) {
+                uint32_t ch_heard = eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames);
+                if (scrub.speed) ch_heard = scrub_heard(&scrub, winfo.total_samples);
+                (void)player_m4a_sync_chapter_tag(m, ch_heard);
+            }
             m->play_state       = scrub.speed ? 0u : eof_reached ? 2u : (paused ? 1u : 0u);
             m->play_scrub_speed = (int8_t)(scrub.speed && scrub.target != 1 ? scrub.target : 0);
             m->play_vol_hi      = (last_vol_ms != 0u && (uint32_t)(now - last_vol_ms) < PLAYER_VOL_SHOW_MS) ? 1u : 0u;
@@ -4366,7 +4700,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             (scrub.speed || paused || eof_reached || buf_pos < buf_frames ||
             (aout_is_busy() && ((winfo.format_tag == PLAYER_FMT_MP3)
                                 ? (int)g_mp3_rt.eof
-                                : (data_off >= winfo.data_bytes || played_frames >= winfo.total_samples))))) {
+                                : ((winfo.format_tag == PLAYER_FMT_M4A)
+                                   ? (int)g_m4a_rt.eof
+                                   : (data_off >= winfo.data_bytes || played_frames >= winfo.total_samples)))))) {
             OPENFW_TASK_WAIT();
         }
     }

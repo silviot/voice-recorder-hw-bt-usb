@@ -396,7 +396,7 @@
       </div>
 
       <div class="hints">
-        <strong>Try it:</strong> Press <strong>OK</strong> (<code>Enter</code>/<code>O</code>) to open <em>Files</em> and play <code>cassini-final-moments.wav</code> (the Cassini mission's final moments with synced 4-speaker captions — tap <strong>← / →</strong> to jump 10 s, hold them to enter the speed dial at 2×, then tap for 4× and faster; OK returns to 1×), drop your own <code>.mp3</code> / <code>.wav</code> / <code>.cwx</code> files into the virtual microSD card on the right, or flip the <strong>REC</strong> switch (<code>R</code>) to record with the live 128-pt FFT Mel spectrogram. Hold <strong>Power</strong> (<code>P</code>/<code>Space</code>) for 2 s to power off.
+        <strong>Try it:</strong> Press <strong>OK</strong> (<code>Enter</code>/<code>O</code>) to open <em>Files</em> and play <code>cassini-final-moments.wav</code> (the Cassini mission's final moments with synced 4-speaker captions — tap <strong>← / →</strong> to jump 10 s, hold them to enter the speed dial at 2×, then tap for 4× and faster; OK returns to 1×), drop your own <code>.mp3</code> / <code>.m4a</code> / <code>.m4b</code> / <code>.wav</code> / <code>.cwx</code> files into the virtual microSD card on the right, or flip the <strong>REC</strong> switch (<code>R</code>) to record with the live 128-pt FFT Mel spectrogram. Hold <strong>Power</strong> (<code>P</code>/<code>Space</code>) for 2 s to power off.
       </div>
     </section>
 
@@ -453,10 +453,10 @@
               <option value="/record">Recordings (/record)</option>
               <option value="/record-ns">No-Sync (/record-ns)</option>
             </select>
-            <button id="btn-import-sd" class="btn-mini" type="button">Import .mp3 / .wav</button>
-            <input id="sd-file-input" type="file" accept=".mp3,.wav,.cwx,audio/mpeg,audio/wav" multiple hidden />
+            <button id="btn-import-sd" class="btn-mini" type="button">Import .mp3 / .m4b / .wav</button>
+            <input id="sd-file-input" type="file" accept=".mp3,.m4a,.m4b,.wav,.cwx,audio/mpeg,audio/mp4,audio/x-m4a,audio/x-m4b,audio/wav" multiple hidden />
           </div>
-          <div class="muted">Drop <code>.mp3</code>, <code>.wav</code>, or <code>.cwx</code> files here to write to the 32 MiB exFAT card.</div>
+          <div class="muted">Drop <code>.mp3</code>, <code>.m4a</code>, <code>.m4b</code>, <code>.wav</code>, or <code>.cwx</code> files here to write to the 32 MiB exFAT card.</div>
         </div>
         <div id="sd-files" class="muted">Mounting exFAT volume…</div>
       </div>

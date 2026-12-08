@@ -101,7 +101,8 @@ static int has_wav_ext_ci(const char *s, int len)
     if (c3 >= 'A' && c3 <= 'Z') c3 = (char)(c3 + ('a' - 'A'));
     return (c0 == '.' &&
             ((c1 == 'w' && c2 == 'a' && c3 == 'v') ||
-             (c1 == 'm' && c2 == 'p' && c3 == '3'))) ? 1 : 0;
+             (c1 == 'm' && c2 == 'p' && c3 == '3') ||
+             (c1 == 'm' && c2 == '4' && (c3 == 'a' || c3 == 'b')))) ? 1 : 0;
 }
 
 static int is_generic_recording_name(const char *name)

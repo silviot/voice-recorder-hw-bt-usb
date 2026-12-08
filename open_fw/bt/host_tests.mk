@@ -207,7 +207,7 @@ test-bt-hp:
 	@# packet while the app task is descheduled (silicon 2026-11-25, docs/BT_A2DP_HP_SESSION.md)
 	$(BT_HP_CC) $(BT_CTRL_TEST_CFLAGS) $(BT_CTRL_BD_DEFS) $(BT_CTRL_BD_INCS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 \
 		-DAOUT_HOST_TEST -Iinclude -Isrc/ui tests/test_player_bt.c src/player.c src/audio_out.c bt_port/hp_sink.c \
-		src/ui/ui_i18n.c src/wav.c src/mp3.c src/cwx.c -lm -o $(BT_HP_TEST_DIR)/test_player_bt
+		src/ui/ui_i18n.c src/wav.c src/mp3.c src/m4a.c src/cwx.c -lm -o $(BT_HP_TEST_DIR)/test_player_bt
 	$(BT_HP_TEST_DIR)/test_player_bt
 	@# the RTOS self-test (T_HPCORE, test-qemu-bt) checks the ARM output against the same golden
 	python3 -c "import re,sys; a=re.search(r'HP_SELFTEST_GOLDEN (0x[0-9A-Fa-f]+)u', open('bt_port/hp_selftest.h').read()).group(1); \

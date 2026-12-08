@@ -21,9 +21,11 @@
 #include "openfw_usb_msc.h"
 #include "openfw_wav.h"
 #include "openfw_mp3.h"
+#include "openfw_m4a.h"
 #include "openfw_xrec.h"
 #include "openfw_xrec_z.h"
 #include "mp3_test_vec.h"
+#include "m4a_test_vec.h"
 
 static void put_le16(uint8_t *p, uint16_t v)
 {
@@ -8028,6 +8030,157 @@ static void test_mp3_probe_and_browse(void)
     printf("  [PASS] MP3 stream probing, golden PCM, 8k mixed, LAME gapless, VBRI, chained ID3/APE, and stem dedup\n");
 }
 
+typedef struct {
+    const uint8_t *data;
+    uint32_t       len;
+} mem_m4a_t;
+
+static int mem_m4a_read_cb(void *user, uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
+{
+    const mem_m4a_t *m = (const mem_m4a_t *)user;
+    if (offset >= (uint64_t)m->len) {
+        *out_got = 0u;
+        return -1;
+    }
+    uint32_t avail = m->len - (uint32_t)offset;
+    uint32_t take  = (len < avail) ? len : avail;
+    memcpy(dst, m->data + offset, take);
+    *out_got = take;
+    return 0;
+}
+
+static void test_m4a_probe_decode_and_browse(void)
+{
+    static openfw_m4a_scratch_t ws;
+    uint8_t pbuf[512];
+
+    /* 1. Reject non-MP4 streams (WAV, MP3, empty, truncated, >= 4 GiB) cleanly */
+    {
+        mem_m4a_t mp3_m = { g_test_mp3_16k_mono, (uint32_t)sizeof(g_test_mp3_16k_mono) };
+        m4a_stream_info_t bad;
+        assert(m4a_probe_stream(mem_m4a_read_cb, &mp3_m, mp3_m.len, pbuf, sizeof(pbuf), &bad) < 0);
+        assert(m4a_probe_stream(mem_m4a_read_cb, &mp3_m, 16u, pbuf, sizeof(pbuf), &bad) < 0);
+        assert(m4a_probe_stream(mem_m4a_read_cb, &mp3_m, 0x100000000ull, pbuf, sizeof(pbuf), &bad) < 0);
+    }
+
+    /* 2. 22.05 kHz stereo transient .m4a (EIGHT_SHORT + ONLY_LONG + M/S + TNS): golden PCM parity vs FFmpeg */
+    {
+        mem_m4a_t m2 = { g_test_m4a_22k_stereo, (uint32_t)sizeof(g_test_m4a_22k_stereo) };
+        m4a_stream_info_t info;
+        assert(m4a_probe_stream(mem_m4a_read_cb, &m2, m2.len, pbuf, sizeof(pbuf), &info) == 0);
+        assert(info.sample_rate == 22050u && info.channels == 2u && info.aot == 2u);
+        assert(m4a_demux_init(&ws.demux, &info, mem_m4a_read_cb, &m2, ws.mid.io.in_buf, sizeof(ws.mid.io.in_buf)) == 0);
+        m4a_aac_dec_init(&ws.dec, &info);
+
+        uint32_t ref_total_frames = (uint32_t)(sizeof(g_test_m4a_22k_ref_pcm) / (2u * sizeof(int16_t)));
+        uint32_t skip_rem         = info.lead_skip;
+        uint32_t out_pos          = 0u;
+        double   sig_e            = 0.0;
+        double   err_e            = 0.0;
+        int32_t  max_diff         = 0;
+
+        for (uint32_t fidx = 0u; fidx < info.sample_count; fidx++) {
+            uint32_t off = 0u, sz = 0u, got = 0u;
+            assert(m4a_demux_locate(&ws.demux, &info, mem_m4a_read_cb, &m2, fidx, &off, &sz) == 0);
+            assert(mem_m4a_read_cb(&m2, off, ws.mid.io.in_buf, sz, &got) == 0 && got == sz);
+            assert(m4a_aac_decode_frame(&ws, sz) == 1024);
+
+            uint32_t s0 = 0u;
+            if (skip_rem > 0u) {
+                uint32_t sk = (skip_rem > 1024u) ? 1024u : skip_rem;
+                s0 = sk;
+                skip_rem -= sk;
+            }
+            uint32_t cnt = 1024u - s0;
+            if (out_pos + cnt > info.total_samples) {
+                cnt = info.total_samples - out_pos;
+            }
+            for (uint32_t i = 0u; i < cnt && (out_pos + i) < ref_total_frames; i++) {
+                for (uint32_t c = 0u; c < 2u; c++) {
+                    int32_t got_s = ws.dec_pcm[(s0 + i) * 2u + c];
+                    int32_t ref_s = g_test_m4a_22k_ref_pcm[(out_pos + i) * 2u + c];
+                    int32_t d     = (got_s > ref_s) ? (got_s - ref_s) : (ref_s - got_s);
+                    if (d > max_diff) max_diff = d;
+                    sig_e += (double)ref_s * (double)ref_s;
+                    err_e += (double)d * (double)d;
+                }
+            }
+            out_pos += cnt;
+        }
+        assert(out_pos == info.total_samples);
+        assert(sig_e > 1e8 && err_e * 1e9 < sig_e); /* SNR > 90 dB (~109.5 dB across ONLY_LONG+8SHORT+TNS+MS+IS) */
+        assert(max_diff <= 1);
+    }
+
+    /* 3. 16 kHz 3-chapter .m4b: QuickTime tref/chap extraction + PNS decode + corruption guards */
+    {
+        mem_m4a_t b1 = { g_test_m4b_16k_3chap, (uint32_t)sizeof(g_test_m4b_16k_3chap) };
+        m4a_stream_info_t info;
+        assert(m4a_probe_stream(mem_m4a_read_cb, &b1, b1.len, pbuf, sizeof(pbuf), &info) == 0);
+        assert(info.sample_rate == 16000u && info.channels == 1u);
+        assert(m4a_demux_init(&ws.demux, &info, mem_m4a_read_cb, &b1, ws.mid.io.in_buf, sizeof(ws.mid.io.in_buf)) == 0);
+        assert(ws.demux.chap_cnt == 3u);
+        assert(ws.demux.chap_starts[0] == 0u);
+        assert(ws.demux.chap_starts[1] >= 55000u && ws.demux.chap_starts[1] <= 57000u); /* ~3.5 s * 16000 */
+        assert(ws.demux.chap_starts[2] >= 66000u && ws.demux.chap_starts[2] <= 68500u); /* ~4.2 s * 16000 */
+        assert(m4a_chapter_for_sample(&ws.demux, 0u) == 0u);
+        assert(m4a_chapter_for_sample(&ws.demux, 50000u) == 0u);
+        assert(m4a_chapter_for_sample(&ws.demux, 60000u) == 1u);
+        assert(m4a_chapter_for_sample(&ws.demux, 72000u) == 2u);
+
+        /* Decode all frames of PNS-enabled 16 kHz 3-chapter .m4b and verify healthy signal energy */
+        m4a_aac_dec_init(&ws.dec, &info);
+        double b1_nrg = 0.0;
+        for (uint32_t f = 0u; f < info.sample_count; f++) {
+            uint32_t off = 0u, sz = 0u, got = 0u;
+            assert(m4a_demux_locate(&ws.demux, &info, mem_m4a_read_cb, &b1, f, &off, &sz) == 0);
+            assert(mem_m4a_read_cb(&b1, off, ws.mid.io.in_buf, sz, &got) == 0 && got == sz);
+            assert(m4a_aac_decode_frame(&ws, sz) == 1024);
+            for (uint32_t i = 0u; i < 1024u; i++) {
+                double s = (double)ws.dec_pcm[i];
+                b1_nrg += s * s;
+            }
+        }
+        assert(b1_nrg > 1e10);
+
+        /* Random backward & forward demux seeks land at identical byte offsets as sequential walk */
+        uint32_t off10_seq = 0u, sz10_seq = 0u;
+        for (uint32_t f = 0u; f <= 10u; f++) {
+            assert(m4a_demux_locate(&ws.demux, &info, mem_m4a_read_cb, &b1, f, &off10_seq, &sz10_seq) == 0);
+        }
+        uint32_t off_end = 0u, sz_end = 0u, off10_rnd = 0u, sz10_rnd = 0u;
+        assert(m4a_demux_locate(&ws.demux, &info, mem_m4a_read_cb, &b1, info.sample_count - 1u, &off_end, &sz_end) == 0);
+        assert(m4a_demux_locate(&ws.demux, &info, mem_m4a_read_cb, &b1, 10u, &off10_rnd, &sz10_rnd) == 0);
+        assert(off10_rnd == off10_seq && sz10_rnd == sz10_seq);
+
+        /* Corrupt/fuzzed raw AAC frame bitstreams must never crash or overrun under ASan/UBSan */
+        m4a_aac_dec_init(&ws.dec, &info);
+        for (uint32_t seed = 1u; seed <= 64u; seed++) {
+            uint32_t r = seed * 2654435761u;
+            uint32_t flen = 1u + (r % 96u);
+            for (uint32_t b = 0u; b < flen; b++) {
+                r = r * 1664525u + 1013904223u;
+                ws.mid.io.in_buf[b] = (uint8_t)(r >> 24);
+            }
+            (void)m4a_aac_decode_frame(&ws, flen);
+        }
+    }
+
+    /* 4. Browse filter & library scanner recognize .m4b (Books) and .m4a (Music) */
+    {
+        assert(openfw_is_playable_audio_name("book.m4b") == 1);
+        assert(openfw_is_playable_audio_name("track.M4A") == 1);
+        assert(openfw_stem_len("01 Intro.m4b") == 8);
+        exfat_entry_t e_ok  = { .name = "Novel.m4b", .size = 1024u, .is_dir = 0u };
+        exfat_entry_t e_min = { .name = "Tiny.m4a",  .size = 16u,   .is_dir = 0u };
+        assert(openfw_is_listable_wav_entry(&e_ok) == 1);
+        assert(openfw_is_listable_wav_entry(&e_min) == 0);
+        assert(openfw_unprobed_duration_sec(&e_ok) == 0u);
+    }
+
+    printf("  [PASS] M4A/M4B streaming MP4 demuxer, chapters, 22.05k stereo transient AAC-LC parity, fuzz & browse\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -8081,6 +8234,7 @@ int main(int argc, char **argv)
     test_bt_log_persistence();
     test_bt_phone_review_policy();
     test_mp3_probe_and_browse();
+    test_m4a_probe_decode_and_browse();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

@@ -169,7 +169,7 @@ CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/sdio.c src/audio_dma.c src/audio_dac.c src/audio_dsp.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
              src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
-             src/exp_runner.c src/crypto.c src/wav.c src/mp3.c src/cwx.c src/exfat.c \
+             src/exp_runner.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c \
              src/persist.c src/apmem.c src/main.c
 ifeq ($(LOGS),1)
 CORE_SRCS += src/hsprobe_log.c src/hsprobe.c
@@ -185,6 +185,7 @@ endif
 OBJS      := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 $(BUILD_DIR)/audio_out.o: CFLAGS += -Ibt_port
 $(BUILD_DIR)/mp3.o: CFLAGS := $(patsubst -Os,-O2,$(CFLAGS))
+$(BUILD_DIR)/m4a.o: CFLAGS := $(patsubst -Os,-O2 -fno-unroll-loops,$(CFLAGS))
 $(BUILD_DIR)/ui/ui_screens.o: CFLAGS += -fno-jump-tables
 
 # FreeRTOS kernel + glue (ARM link only; not part of WASM/host builds)
@@ -376,10 +377,10 @@ $(BUILD_DIR)/lvgl_host/%.o: $(LVGL_DIR)/%.c include/lv_conf.h include/board_conf
 $(BUILD_DIR)/liblvgl_host.a: $(LVGL_HOST_OBJS)
 	$(AR) rcs $@ $^
 
-$(BUILD_DIR)/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
+$(BUILD_DIR)/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: src/%.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_mp3.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 	@if [ "$(notdir $<)" = "ui_fonts.c" ]; then \
@@ -411,12 +412,12 @@ $(BUILD_DIR)/xip.bin: $(BUILD_DIR)/open_fw.elf
 $(BUILD_DIR)/open_fw_firm.bin: $(BUILD_DIR)/ram_boot.bin $(BUILD_DIR)/xip.bin tools/pack_firm.py
 	python3 tools/pack_firm.py --ram-boot $(BUILD_DIR)/ram_boot.bin --xip $(BUILD_DIR)/xip.bin --out-firm $@
 
-test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_cpu1_ipc.h tests/test_cpu1_ipc.c tests/test_xrec_rec.c src/bench_meas.c src/crypto.c src/wav.c src/mp3.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c | $(BUILD_DIR)
+test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_cpu1_ipc.h tests/test_cpu1_ipc.c tests/test_xrec_rec.c src/bench_meas.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/m4a_tables.h src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_CPU1_IPC_HOST_ATOMIC=1 -pthread tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc
 	$(BUILD_DIR)/test_cpu1_ipc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc_volatile
 	$(BUILD_DIR)/test_cpu1_ipc_volatile
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_core.c src/crypto.c src/wav.c src/mp3.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c -o $(BUILD_DIR)/test_core
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_core.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c -o $(BUILD_DIR)/test_core
 	$(BUILD_DIR)/test_core
 	dd if=/dev/zero of=$(BUILD_DIR)/test_exfat.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_exfat.img
@@ -500,7 +501,7 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 	$(BUILD_DIR)/ui_gallery_bin_nologs $(UI_GALLERY_DIR)_nologs --langs none --check
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio_dsp.c src/audio_dsp.c -lm -o $(BUILD_DIR)/test_audio_dsp
 	$(BUILD_DIR)/test_audio_dsp
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c src/player.c src/ui/ui_i18n.c src/wav.c src/mp3.c src/cwx.c -o $(BUILD_DIR)/test_player
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c src/player.c src/ui/ui_i18n.c src/wav.c src/mp3.c src/m4a.c src/cwx.c -o $(BUILD_DIR)/test_player
 	$(BUILD_DIR)/test_player
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_audio_bt_mmio.c \
 		src/audio_dma.c src/audio_dac.c src/audio_dsp.c src/recorder.c src/bt_rf.c \
@@ -514,7 +515,7 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 	@# Cross-mode g_openfw_mode_scratch union overlap guard (recorder.c + player.c under OPENFW_HOST_MODE_SCRATCH)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_HOST_MODE_SCRATCH tests/test_audio_bt_mmio.c \
 		src/audio_dma.c src/audio_dac.c src/audio_dsp.c src/recorder.c src/player.c src/ui/ui_i18n.c \
-		src/bt_rf.c src/wav.c src/mp3.c src/cwx.c src/exfat.c src/rtc.c src/wdt_timer.c \
+		src/bt_rf.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c src/rtc.c src/wdt_timer.c \
 		-o $(BUILD_DIR)/test_audio_bt_mmio_scratch
 	dd if=/dev/zero of=$(BUILD_DIR)/test_rec_exfat.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_rec_exfat.img
@@ -653,11 +654,11 @@ $(WASM_BUILD_DIR)/lvgl/%.o: $(LVGL_DIR)/%.c include/lv_conf.h include/board_conf
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_LVGL_CFLAGS) -c $< -o $@
 
-$(WASM_BUILD_DIR)/src/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_browse_filter.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
+$(WASM_BUILD_DIR)/src/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_browse_filter.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
 
-$(WASM_BUILD_DIR)/%.o: %.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_browse_filter.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_mp3.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
+$(WASM_BUILD_DIR)/%.o: %.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_browse_filter.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
 

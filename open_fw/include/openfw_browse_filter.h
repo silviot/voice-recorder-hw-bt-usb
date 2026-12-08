@@ -143,10 +143,17 @@ static inline int openfw_is_ignored_dir_name(const char *name)
     return 0;
 }
 
+static inline int openfw_is_m4a_name(const char *name)
+{
+    return (openfw_browse_ends_with_ci(name, ".m4a") ||
+            openfw_browse_ends_with_ci(name, ".m4b")) ? 1 : 0;
+}
+
 static inline int openfw_is_playable_audio_name(const char *name)
 {
     return (openfw_browse_ends_with_ci(name, ".wav") ||
-            openfw_browse_ends_with_ci(name, ".mp3")) ? 1 : 0;
+            openfw_browse_ends_with_ci(name, ".mp3") ||
+            openfw_is_m4a_name(name)) ? 1 : 0;
 }
 
 static inline int openfw_is_listable_wav_entry(const exfat_entry_t *e)
@@ -160,12 +167,15 @@ static inline int openfw_is_listable_wav_entry(const exfat_entry_t *e)
     if (openfw_browse_ends_with_ci(e->name, ".mp3") && e->size >= 24ull && e->size < 0xFFFFFFFFull) {
         return 1;
     }
+    if (openfw_is_m4a_name(e->name) && e->size >= 32ull && e->size < 0xFFFFFFFFull) {
+        return 1;
+    }
     return 0;
 }
 
 static inline uint32_t openfw_unprobed_duration_sec(const exfat_entry_t *e)
 {
-    if (!e || openfw_browse_ends_with_ci(e->name, ".mp3")) {
+    if (!e || openfw_browse_ends_with_ci(e->name, ".mp3") || openfw_is_m4a_name(e->name)) {
         return 0u;
     }
     return (e->size > 44ull) ? ((uint32_t)(e->size - 44ull) / 32000u) : 0u;
