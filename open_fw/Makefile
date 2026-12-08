@@ -177,10 +177,15 @@ CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
              src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
              src/exp_runner.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c \
-             src/persist.c src/apmem.c src/main.c
+             src/persist.c src/apmem.c src/media_probe.c src/main.c
 ifeq ($(LOGS),1)
 CORE_SRCS += src/hsprobe_log.c src/hsprobe.c
 endif
+# Native app simulator uses platform stubs in place of hardware startup.
+.PHONY: print-sim-sources
+print-sim-sources:
+	@printf '%s\n' $(filter-out src/startup.c,$(CORE_SRCS))
+
 SRCS      := $(CORE_SRCS)
 ifeq ($(BT),1)
 SRCS      += src/audio_out.c   # output dispatch DAC / headset / both (include/audio_out.h; BT=0 aliases the DAC)
@@ -506,6 +511,8 @@ test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c incl
 		$(BUILD_DIR)/liblvgl_host.a -lm -o $(BUILD_DIR)/ui_gallery_bin_nologs
 	@mkdir -p $(UI_GALLERY_DIR)_nologs
 	$(BUILD_DIR)/ui_gallery_bin_nologs $(UI_GALLERY_DIR)_nologs --langs none --check
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_media_probe.c src/media_probe.c src/wav.c src/mp3.c src/m4a.c -o $(BUILD_DIR)/test_media_probe
+	$(BUILD_DIR)/test_media_probe
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio_dsp.c src/audio_dsp.c -lm -o $(BUILD_DIR)/test_audio_dsp
 	$(BUILD_DIR)/test_audio_dsp
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c src/player.c src/ui/ui_i18n.c src/wav.c src/mp3.c src/m4a.c src/cwx.c -o $(BUILD_DIR)/test_player

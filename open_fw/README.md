@@ -21,6 +21,7 @@ open_fw/
 │   ├── audio_dac.c           # Stereo DAC0/DAC1 DMAC CH0 playback, PB30 speaker PA & 32-step log volume
 │   ├── audio_dsp.c           # Clean-room Voice Clarity / ASR Raw / Bypass DSP + VOR gate
 │   ├── recorder.c            # Checkpointed WAV recording state machine (+ Auto-PGA clip protection)
+│   ├── media_probe.c        # CPU0 browser: read duration/channels and check whether an entry can play
 │   ├── player.c              # WAV (PCM/IMA-ADPCM), MP3, & M4A/M4B (AAC-LC + chapters) player with WSOLA speed dial & CWX captions
 │   ├── audio_out.c           # BT=1 output dispatch (DAC / BT A2DP headset / Both)
 │   ├── wav.c / mp3.c / m4a.c / cwx.c # WAV, FPU MP3, streaming MP4/AAC-LC decoder/demuxer & CWX1 timed-word engine
@@ -38,6 +39,14 @@ open_fw/
 ├── tools/                    # FIRM packer, LVGL font & EEZ generators, QEMU runner & patch
 └── third_party/lvgl/         # Auto-fetched pinned LVGL v9.2.2 (gitignored)
 ```
+
+### Following a file from storage to screen
+
+1. `src/main.c` owns the mounted volume and browser selection. It uses `include/openfw_browse_filter.h` for naming, filtering and ordering, and `src/media_probe.c` to inspect a file on CPU0.
+2. The browser puts duration and channel information into the UI model. `src/cpu1_ui.c` hands a snapshot to the renderer in `src/ui/`; the renderer never opens the file.
+3. When playback starts, `src/player.c` owns decoding and output. `src/apmem.c` and `src/persist.c` store resume and selection state. A displayed duration is not proof that the file has a playable audio payload.
+
+For shared app code, add the source to `CORE_SRCS` in `Makefile`. The ARM build, WebAssembly emulator and native app simulator use this list; the simulators replace ARM startup with their platform glue.
 
 ## Build & Test Commands
 

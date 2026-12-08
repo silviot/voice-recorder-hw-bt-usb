@@ -8,6 +8,8 @@ Out of the box, the hardware packs dual differential microphones, 64 GB of stora
 
 **`open_fw`** replaces the factory firmware cleanly from scratch in C99 + **LVGL v9.2.2**.
 
+**Start here:** [Build and test without hardware](#quick-start) · [Firmware source map](open_fw/README.md#directory-structure) · [Host tools](tools/README.md) · [Engineering rules](AGENTS.md)
+
 ---
 
 ## Project Status

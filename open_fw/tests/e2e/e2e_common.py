@@ -596,17 +596,10 @@ class ProbeManager:
 
     def get_fw_sim(self, san: bool = False, bt: bool = False) -> Path:
         name = f"e2e_fw_sim{'_bt1' if bt else ''}{'_san' if san else ''}"
-        core_rel = [
-            "src/wdt_timer.c", "src/rtc.c", "src/uart.c", "src/pmu.c",
-            "src/keys.c", "src/lcd_st7735s.c", "src/cpu1_ui.c", "src/ui_spectrogram.c",
-            "src/ui/ui_port.c", "src/ui/ui_theme.c", "src/ui/ui_fonts.c", "src/ui/ui_i18n.c", "src/ui/ui_screens.c",
-            "src/ui/eez/ui.c", "src/ui/eez/screens.c", "src/ui/eez/styles.c", "src/ui/eez/images.c",
-            "src/sdio.c", "src/audio_dma.c", "src/audio_dac.c", "src/audio_dsp.c",
-            "src/usb_scsi.c", "src/usb_musb.c", "src/bt_rf.c",
-            "src/xrec_proto.c", "src/xrec_z.c", "src/recorder.c", "src/player.c",
-            "src/exp_runner.c", "src/crypto.c", "src/wav.c", "src/mp3.c", "src/cwx.c", "src/exfat.c",
-            "src/persist.c", "src/apmem.c", "src/hsprobe_log.c", "src/hsprobe.c", "src/main.c",
-        ]
+        core_rel = subprocess.check_output(
+            ["make", "-s", "--no-print-directory", "BT=0", "LOGS=1", "print-sim-sources"],
+            cwd=OPEN_FW_DIR, text=True,
+        ).splitlines()
         extra_cflags = ["-DOPENFW_HOST_MMIO"]
         if bt:
             core_rel.append("src/ui/ui_i18n_bt.c")
