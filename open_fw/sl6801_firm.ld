@@ -121,8 +121,18 @@ SECTIONS
     ASSERT(_enoinit <= 0x00850000, ".data + .bss + .noinit overflowed into EXP_ARENA")
 
     .exp_arena 0x00850000 (NOLOAD) : ALIGN(4) {
-        KEEP(*(.exp_arena))
+        *(.exp_arena)
     } > EXP_ARENA
+
+    /* A live experiment loader references the entire arena. The region bound
+     * also makes accidentally enabling both uses a link-time error. */
+    .mp3_fast : ALIGN(4) {
+        _smp3_fast = .;
+        *(.mp3_fast.text .mp3_fast.rodata)
+        . = ALIGN(4);
+        _emp3_fast = .;
+    } > EXP_ARENA AT > XIP
+    _simp3_fast = LOADADDR(.mp3_fast);
 
     .exp_out 0x00858000 (NOLOAD) : ALIGN(4) {
         KEEP(*(.exp_out))

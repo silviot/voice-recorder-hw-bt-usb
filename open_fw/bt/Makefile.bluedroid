@@ -59,6 +59,14 @@ FW_PORT_SRCS := $(ROOT)/bt_port/bt_port_fw_stubs.c $(ROOT)/bt_port/bt_port_glue.
 HP_PURE_SRCS := $(ROOT)/bt_port/hp_sink.c $(ROOT)/bt_port/hp_tx.c $(ROOT)/bt_port/hp_selftest.c
 FW_PORT_SRCS += $(HP_PURE_SRCS) $(ROOT)/bt_port/hp_sbc.c $(ROOT)/bt_port/hp_tx_bd.c
 $(patsubst $(ROOT)/%.c,$(BUILD_DIR)/%.o,$(HP_PURE_SRCS)): CFLAGS += -Wextra -Werror
+# Only normal firmware can keep the FIR tables beside the decoder in the upload arena.
+HP_TAPS_FLAGS := $(if $(filter 1,$(DEV_EXP)),,-DOPENFW_HP_TAPS_IN_SRAM)
+$(BUILD_DIR)/bt_port/hp_sink.o: CFLAGS += $(HP_TAPS_FLAGS)
+$(BUILD_DIR)/bt_port/hp_sink.o: $(BUILD_DIR)/.hp_taps_flags
+$(BUILD_DIR)/.hp_taps_flags: probe-flags-force
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(HP_TAPS_FLAGS)' > $@.tmp
+	@if cmp -s $@.tmp $@ 2>/dev/null; then rm -f $@.tmp; else mv $@.tmp $@; fi
 # RW-BT ROM bring-up moved verbatim from the deleted legacy src/bt_hci.c (plan step 9): built like the firmware's own
 # sources (freestanding, no builtins: its copy loops stay loops); its .bss (g_bt_heap) stays in main SRAM (sl6801_firm.ld).
 ROM_BRINGUP_SRC := $(ROOT)/bt_port/bt_rom_bringup.c

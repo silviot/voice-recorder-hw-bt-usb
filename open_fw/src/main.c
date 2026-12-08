@@ -7519,6 +7519,7 @@ static void stop_fg_rec_on_error(uint32_t now_ms, int was_active_before,
     }
 }
 
+#if OPENFW_ENABLE_USB_EXP
 static const openfw_exp_api_t k_exp_api = {
     .magic                 = OPENFW_EXP_ABI_MAGIC,
     .arena_base            = 0,
@@ -7570,6 +7571,7 @@ static const openfw_exp_api_t k_exp_api = {
     .bt_xrec_get_status    = bt_xrec_get_status,
 #endif
 };
+#endif
 
 #if defined(OPENFW_HCI_PROBE) && OPENFW_HCI_PROBE
 /* bt_port/hci_probe.c: plan M5 Exp 1 stage A (make BT=1 HCI_PROBE=1). Hooks kept below M:1289 (docs cite lines). */
@@ -7874,8 +7876,10 @@ int openfw_main(void)
     }
     openfw_log_putc('\n');
     usb_msc_set_audio_cfg_cb(main_usb_audio_cfg_cb);
+#if OPENFW_ENABLE_USB_EXP
     openfw_exp_bind_fs(&g_exfat_vol, &g_sd_mounted);
     openfw_exp_init_api(&k_exp_api);
+#endif
 
     ui_screen_id_t scr          = UI_SCR_HOME;
     ui_screen_id_t prev_scr     = UI_SCR_HOME;

@@ -1487,6 +1487,15 @@ def check_elf_bss_hi(elf_path: Path, bt: Optional[int] = None) -> Tuple[bool, st
         ):
             errors.append(f".bt_fast={bt_fast}")
 
+        if "g_exp_arena" not in syms:
+            # The normal BT image uses the idle upload arena for MP3 + A2DP.
+            hot_symbols = ["L3_decode", "mp3d_synth_granule", "g_l3_huff_tabs"]
+            if "hp_rs_process" in syms:
+                hot_symbols += ["hp_rsg_up_taps", "hp_rsg_down_taps"]
+            for name in hot_symbols:
+                if not 0x00850000 <= syms.get(name, 0) < 0x00858000:
+                    errors.append(f"{name} outside playback SRAM")
+
     ok = len(errors) == 0
     return ok, (
         f"g_file_dirs={has_g_file_dirs}, _ebss_hi={hex(bss_hi_end) if bss_hi_end is not None else None}, "

@@ -2,7 +2,15 @@
  * SPDX-License-Identifier: MIT */
 #include "hp_sink.h"
 #include <string.h>
+/* Reading two rows per output sample from uncached flash competes with the
+ * player on 44.1 -> 48 kHz stereo. The normal BT image has SRAM for the taps. */
+#if defined(OPENFW_HP_TAPS_IN_SRAM)
+#pragma clang section rodata=".mp3_fast.rodata"
+#endif
 #include "hp_rs_taps.h"
+#if defined(OPENFW_HP_TAPS_IN_SRAM)
+#pragma clang section rodata=""
+#endif
 
 _Static_assert((HP_RS_HIST & (HP_RS_HIST - 1u)) == 0u, "history must be a power of two");
 _Static_assert(HP_RS_HIST >= HP_RS3_TAPS && HP_RS_HIST >= HP_RSG_TAPS, "history shorter than the filters");

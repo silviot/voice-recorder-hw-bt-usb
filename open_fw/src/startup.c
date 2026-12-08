@@ -432,6 +432,11 @@ __attribute__((noinline)) static void bt_static_init(void)
     for (volatile uint32_t *dst = &_sbt_fast; dst < &_ebt_fast; dst++, src++) {
         *dst = *src;
     }
+    extern uint32_t _simp3_fast, _smp3_fast, _emp3_fast;
+    src = &_simp3_fast;
+    for (volatile uint32_t *dst = &_smp3_fast; dst < &_emp3_fast; dst++, src++) {
+        *dst = *src;
+    }
     for (volatile uint32_t *dst = &_sbt_bss; dst < &_ebt_bss; dst++) {
         *dst = 0u;
     }

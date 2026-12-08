@@ -9,6 +9,16 @@
  */
 #include "openfw_mp3.h"
 
+/* The BT image uses the idle experiment arena for Layer III decode and synthesis.
+ * Experiment-enabled images reserve that SRAM for uploaded code. */
+#if defined(__arm__) && OPENFW_BT_BLUEDROID && !OPENFW_ENABLE_USB_EXP && !defined(OPENFW_HOST_MMIO)
+#define MP3_HOT __attribute__((section(".mp3_fast.text"), noinline))
+#define MP3_TABLE __attribute__((section(".mp3_fast.rodata")))
+#else
+#define MP3_HOT
+#define MP3_TABLE
+#endif
+
 #define MP3_SHORT_BLOCK_TYPE   2u
 #define MP3_STOP_BLOCK_TYPE    3u
 #define MP3_MODE_MONO          3u
@@ -594,7 +604,7 @@ static void L3_decode_scalefactors(const uint8_t *hdr, uint8_t *ist_pos, mp3_bs_
     }
 }
 
-static const float g_pow43[129 + 16] = {
+static const float g_pow43[129 + 16] MP3_TABLE = {
     0.0f,-1.0f,-2.519842f,-4.326749f,-6.349604f,-8.549880f,-10.902724f,-13.390518f,-16.000000f,-18.720754f,-21.544347f,-24.463781f,-27.473142f,-30.567351f,-33.741992f,-36.993181f,
     0.0f,1.0f,2.519842f,4.326749f,6.349604f,8.549880f,10.902724f,13.390518f,16.000000f,18.720754f,21.544347f,24.463781f,27.473142f,30.567351f,33.741992f,36.993181f,
     40.317474f,43.711787f,47.173345f,50.699631f,54.288352f,57.937408f,61.644865f,65.408941f,69.227979f,73.100443f,77.024898f,81.000000f,85.024491f,89.097188f,93.216975f,97.382800f,
@@ -625,7 +635,7 @@ static float L3_pow_43(int x)
     return g_pow43[16 + idx] * (1.0f + frac * ((4.0f / 3.0f) + frac * (2.0f / 9.0f))) * (float)mult;
 }
 
-static const int16_t g_l3_huff_tabs[] = {
+static const int16_t g_l3_huff_tabs[] MP3_TABLE = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     785,785,785,785,784,784,784,784,513,513,513,513,513,513,513,513,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,
     -255,1313,1298,1282,785,785,785,785,784,784,784,784,769,769,769,769,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,290,288,
@@ -1006,7 +1016,7 @@ static void L3_dct3_9(float *y)
     y[8] = s4 + s7;
 }
 
-static void L3_imdct36(float *grbuf, float *overlap, const float *window, int nbands)
+static MP3_HOT void L3_imdct36(float *grbuf, float *overlap, const float *window, int nbands)
 {
     static const float g_twid9[18] = {
         0.73727734f,0.79335334f,0.84339145f,0.88701083f,0.92387953f,0.95371695f,0.97629601f,0.99144486f,0.99904822f,
@@ -1152,7 +1162,7 @@ static int L3_restore_reservoir(mp3_dec_t *h, const mp3_bs_t *bs, mp3_scratch_t 
     return h->reserv >= main_data_begin;
 }
 
-static void L3_decode(mp3_dec_t *h, mp3_scratch_t *s, mp3_gr_info_t *gr_info,
+static MP3_HOT void L3_decode(mp3_dec_t *h, mp3_scratch_t *s, mp3_gr_info_t *gr_info,
                       int nch, const uint8_t *bs_end_guard)
 {
     for (int ch = 0; ch < nch; ch++) {
@@ -1282,7 +1292,7 @@ static inline int16_t mp3d_scale_pcm(float sample)
     return (int16_t)s;
 }
 
-static void mp3d_synth_pair(int16_t *pcm, int nch, const float *z)
+static MP3_HOT void mp3d_synth_pair(int16_t *pcm, int nch, const float *z)
 {
     float a;
     a  = (z[14 * 64] - z[0])       * 29.0f;
@@ -1309,7 +1319,7 @@ static void mp3d_synth_pair(int16_t *pcm, int nch, const float *z)
 
 static void mp3d_synth(const float *xl, const float *xr, int16_t *dstl, int nch, float *lins)
 {
-    static const float g_win[15 * 16] = {
+    static const float g_win[15 * 16] MP3_TABLE = {
         -1.0f,26.0f,-31.0f,208.0f,218.0f,401.0f,-519.0f,2063.0f,2000.0f,4788.0f,-5517.0f,7134.0f,5959.0f,35640.0f,-39336.0f,74992.0f,
         -1.0f,24.0f,-35.0f,202.0f,222.0f,347.0f,-581.0f,2080.0f,1952.0f,4425.0f,-5879.0f,7640.0f,5288.0f,33791.0f,-41176.0f,74856.0f,
         -1.0f,21.0f,-38.0f,196.0f,225.0f,294.0f,-645.0f,2087.0f,1893.0f,4063.0f,-6237.0f,8092.0f,4561.0f,31947.0f,-43006.0f,74630.0f,
@@ -1385,7 +1395,7 @@ static void mp3d_synth(const float *xl, const float *xr, int16_t *dstl, int nch,
 }
 
 /* Note: grbuf is a flat float[2 * 580] buffer with stride 580 between ch0 and ch1 */
-static void mp3d_synth_granule(mp3_dec_t *dec, float *grbuf, int nbands, int nch, int16_t *pcm)
+static MP3_HOT void mp3d_synth_granule(mp3_dec_t *dec, float *grbuf, int nbands, int nch, int16_t *pcm)
 {
     if (nch == 2 && dec->last_nch == 1u) {
         for (int k = 1; k < 15 * 64; k += 2) {
