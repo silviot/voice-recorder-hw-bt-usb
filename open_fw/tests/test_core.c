@@ -13,6 +13,7 @@
 #include "openfw_apmem.h"
 #include "openfw_bt_ui_pace.h"
 #include "openfw_browse_scan.h"
+#include "openfw_browse_nav.h"
 #include "openfw_power_policy.h"
 #include "openfw_crypto.h"
 #include "openfw_cwx.h"
@@ -8211,6 +8212,41 @@ static void test_m4a_probe_decode_and_browse(void)
     printf("  [PASS] M4A/M4B streaming MP4 demuxer, chapters, 22.05k stereo transient AAC-LC parity, fuzz & browse\n");
 }
 
+/* Root cursors belong to the three lists, not to the folder last opened under each. */
+static void test_browse_root_navigation(void)
+{
+    browse_nav_t nav = {0};
+    browse_cursor_t cursor;
+    assert(browse_at_root(&nav, OPENFW_LIB_FILES));
+    browse_remember_root(&nav, 12, 10);
+
+    cursor = browse_open_root(&nav, OPENFW_LIB_BOOKS);
+    assert(cursor.selected == 0 && cursor.scroll == 0);
+    browse_remember_root(&nav, 5, 3);
+    strcpy(nav.dir, "/audiobooks/Austen/Emma");
+    browse_remember_root(&nav, 22, 20); /* chapter, not a root */
+    assert(browse_back(&nav, &cursor));
+    assert(browse_at_root(&nav, OPENFW_LIB_BOOKS) && cursor.selected == 5 && cursor.scroll == 3);
+    assert(!browse_back(&nav, &cursor)); /* exit to Home */
+
+    browse_open_root(&nav, OPENFW_LIB_MUSIC);
+    browse_remember_root(&nav, 7, 6);
+    nav.loose_only = 1u; /* same path as root, different rows */
+    assert(!browse_at_root(&nav, OPENFW_LIB_MUSIC));
+    browse_remember_root(&nav, 2, 1);
+    assert(browse_back(&nav, &cursor));
+    assert(browse_at_root(&nav, OPENFW_LIB_MUSIC) && cursor.selected == 7 && cursor.scroll == 6);
+
+    cursor = browse_open_root(&nav, OPENFW_LIB_FILES);
+    assert(cursor.selected == 12 && cursor.scroll == 10);
+    strcpy(nav.dir, "/record-ns/one/two");
+    assert(browse_back(&nav, &cursor) && strcmp(nav.dir, "/record-ns/one") == 0);
+    assert(cursor.selected == 0 && cursor.scroll == 0);
+    assert(browse_back(&nav, &cursor) && browse_at_root(&nav, OPENFW_LIB_FILES));
+    assert(cursor.selected == 12 && cursor.scroll == 10);
+    assert(!browse_back(&nav, &cursor));
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -8250,6 +8286,7 @@ int main(int argc, char **argv)
     test_auto_poweroff_policy();
     test_completed_sync_idle();
     test_browse_filter();
+    test_browse_root_navigation();
     test_m2_structs_and_entry_dir();
     test_m2_natcmp_title_strip_and_utf8();
     test_m2_2level_scan_and_merged_files();

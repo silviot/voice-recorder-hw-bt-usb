@@ -169,7 +169,7 @@ EEZ_SRCS  := src/ui/eez/ui.c src/ui/eez/screens.c src/ui/eez/styles.c src/ui/eez
 
 # CORE_SRCS: every image (and, minus startup.c, the WASM build, which is pinned to the no-BT configuration). The
 # Bluetooth phone/headphones modes are bt_port/ (bt/firmware.mk, BT=1); xrec_proto.c is their XREC protocol.
-BROWSE_SRCS := src/browse_list.c src/browse_library.c src/browse_recordings.c
+BROWSE_SRCS := src/browse_nav.c src/browse_list.c src/browse_library.c src/browse_recordings.c
 CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/keys.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c \
              src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_screens.c \

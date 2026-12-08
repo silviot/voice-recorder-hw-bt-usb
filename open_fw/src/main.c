@@ -23,6 +23,7 @@
 #include "openfw.h"
 #include "openfw_ui.h"
 #include "openfw_browse_scan.h"
+#include "openfw_browse_nav.h"
 #include "openfw_bt_ui_pace.h"            /* BT phone-mode screen pacing (pure, host-tested in test_core) */
 #include "openfw_power_policy.h"
 #include "ui/ui_port.h"
@@ -123,14 +124,12 @@ static openfw_persist_loc_v2_t g_loc_v2 = {
     .version    = OPENFW_PERSIST_LOC_VERSION,
     .active_lib = OPENFW_LIB_FILES,
 };
-static char             g_browse_dir[MENU_DIR_CAP] = "";
-static char             g_browse_root[16] = "";
+static browse_nav_t     g_browse;
 /* One-entry cache of "does this folder contain .autoplay" (-1 = unknown) */
 static uint64_t         g_autoplay_dir_hash = 0ULL;
 static int8_t           g_autoplay_state = -1;
 static uint16_t         g_music_album_cnt = 0u;
 static music_shuffle_t  g_music_shuffle;
-static uint8_t          g_browse_loose_only = 0u;
 static uint8_t          g_browse_dir_truncated = 0u;
 static uint8_t          g_libs_stats_valid  = 0u;
 static uint8_t          g_wav_probe_pending = 0u;
@@ -194,12 +193,6 @@ int openfw_is_fg_rec_active(void)
 {
     return g_fg_rec_active ? 1 : 0;
 }
-static int              g_rec_file_sel = 0;
-static int              g_rec_file_scroll = 0;
-static int              g_books_file_sel = 0;
-static int              g_books_file_scroll = 0;
-static int              g_music_file_sel = 0;
-static int              g_music_file_scroll = 0;
 static uint8_t          g_books_root_restored = 0u;
 static uint8_t          g_music_root_restored = 0u;
 static uint32_t         g_sd_free_mb   = 0u;
@@ -1080,8 +1073,8 @@ static void crash_bc_update_ex(ui_screen_id_t scr, const char *override_tag)
         crash_bc_set_tag(override_tag);
     } else if (scr == UI_SCR_PLAYER) {
         crash_bc_set_tag(g_ui.play_file.filename);
-    } else if (scr == UI_SCR_FILES && g_browse_dir[0] != '\0') {
-        crash_bc_set_tag(g_browse_dir);
+    } else if (scr == UI_SCR_FILES && g_browse.dir[0] != '\0') {
+        crash_bc_set_tag(g_browse.dir);
     } else if (scr == UI_SCR_USB) {
         crash_bc_set_tag("USB_MSC");
     } else if (scr == UI_SCR_BT) {
@@ -1258,7 +1251,7 @@ static const char *loc_active_dir(void)
 
 static void entry_dir(int idx, char *out, int cap)
 {
-    openfw_entry_dir(g_files, g_ui.file_count, g_browse_dir, g_browse_root, idx, out, cap);
+    openfw_entry_dir(g_files, g_ui.file_count, g_browse.dir, browse_root_path(g_browse.library), idx, out, cap);
 }
 
 static int resolve_grouped_root_sel(int is_music_root, int total_count)
@@ -1282,13 +1275,13 @@ static int resolve_grouped_root_sel(int is_music_root, int total_count)
     if (cur->dir[0] == '\0') {
         return 0;
     }
-    const char *root_ref = (g_browse_root[0] != '\0') ? g_browse_root : g_browse_dir;
+    const char *root_ref = (g_browse.library != OPENFW_LIB_FILES) ? browse_root_path(g_browse.library) : g_browse.dir;
     for (int i = 0; i < total_count; i++) {
         if (g_files[i].is_header || g_files[i].mark == UI_MARK_SHUFFLE) {
             continue;
         }
         char ed[MENU_DIR_CAP];
-        openfw_entry_dir(g_files, total_count, g_browse_dir, root_ref, i, ed, (int)sizeof(ed));
+        openfw_entry_dir(g_files, total_count, g_browse.dir, root_ref, i, ed, (int)sizeof(ed));
         if (!openfw_browse_eq_ci(ed, cur->dir)) {
             continue;
         }
@@ -1702,7 +1695,7 @@ static int find_file_under_root(const char *root_dir, const char *filename,
 static void reconcile_files_cursor_in_list(void)
 {
     openfw_lib_cursor_t *fc = &g_loc_v2.lib[OPENFW_LIB_FILES];
-    if (g_browse_dir[0] != '\0' || !fc->valid || fc->filename[0] == '\0') {
+    if (g_browse.dir[0] != '\0' || !fc->valid || fc->filename[0] == '\0') {
         return;
     }
     int match_idx = -1;
@@ -1736,7 +1729,7 @@ static void reconcile_files_cursor_in_list(void)
 
 static void select_default_last_from_files(void)
 {
-    if (g_ui.file_count <= 0 || g_ui.has_last || g_browse_dir[0] != '\0') {
+    if (g_ui.file_count <= 0 || g_ui.has_last || g_browse.dir[0] != '\0') {
         return;
     }
     for (int i = 0; i < g_ui.file_count; i++) {
@@ -2147,38 +2140,10 @@ static int folder_collect_wav_cb(const exfat_entry_t *entry, void *user)
 
 static int dir_has_autoplay_cached(const char *dir);
 
-/* Step up one folder toward tile root ("" for Files, "/audiobooks" for Books, "/music" for Music). */
-static int step_up_browse_dir(char *dir, const char *root)
+static void apply_browse_cursor(browse_cursor_t cursor)
 {
-    if (!dir || dir[0] == '\0') {
-        return 0;
-    }
-    if (g_browse_loose_only) {
-        g_browse_loose_only = 0u;
-        copy_cstr(dir, MENU_DIR_CAP, "/music");
-        return 1;
-    }
-    if (root && root[0] != '\0') {
-        if (openfw_browse_eq_ci(dir, root)) {
-            return 0;
-        }
-        copy_cstr(dir, MENU_DIR_CAP, root);
-        return 1;
-    }
-    int last_slash = -1;
-    for (int i = 0; dir[i] != '\0'; i++) {
-        if (dir[i] == '/') last_slash = i;
-    }
-    if (last_slash <= 0) {
-        dir[0] = '\0';
-    } else {
-        dir[last_slash] = '\0';
-        if (openfw_browse_eq_ci(dir, "/record") || openfw_browse_eq_ci(dir, "/record-ns") ||
-            openfw_browse_eq_ci(dir, "/audiobooks") || openfw_browse_eq_ci(dir, "/music")) {
-            dir[0] = '\0';
-        }
-    }
-    return 1;
+    g_ui.file_sel = cursor.selected;
+    g_ui.file_scroll = cursor.scroll;
 }
 
 static uint8_t home_find_tile_index(const ui_model_t *m, uint8_t tile_id)
@@ -2240,18 +2205,10 @@ static void handle_sd_unmounted_state(uint8_t focused_tile_id)
     g_apm_pend.pending      = 0u;
     g_apm_pend.failed       = 0u;
     g_autoplay_state        = -1;
-    g_browse_dir[0]         = '\0';
-    g_browse_root[0]        = '\0';
-    g_browse_loose_only     = 0u;
+    g_browse                = (browse_nav_t){0};
     g_browse_dir_truncated  = 0u;
     g_books_root_restored   = 0u;
     g_music_root_restored   = 0u;
-    g_rec_file_sel          = 0;
-    g_rec_file_scroll       = 0;
-    g_books_file_sel        = 0;
-    g_books_file_scroll     = 0;
-    g_music_file_sel        = 0;
-    g_music_file_scroll     = 0;
     g_ui.files              = g_files;
     g_ui.file_count         = 0;
     g_ui.file_sel           = 0;
@@ -2303,14 +2260,14 @@ static void reload_files_and_sd_stats(void)
     int cwx_overflow = 0;
 
     exfat_entry_t browse_ent;
-    if (g_browse_dir[0] != '\0' &&
-        (exfat_find_path(&g_exfat_vol, g_browse_dir, &browse_ent) != 0 || !browse_ent.is_dir)) {
-        copy_cstr(g_browse_dir, (int)sizeof(g_browse_dir), g_browse_root);
-        g_browse_loose_only = 0u;
-        if (g_browse_dir[0] != '\0' &&
-            (exfat_find_path(&g_exfat_vol, g_browse_dir, &browse_ent) != 0 || !browse_ent.is_dir)) {
-            g_browse_dir[0]  = '\0';
-            g_browse_root[0] = '\0';
+    if (g_browse.dir[0] != '\0' &&
+        (exfat_find_path(&g_exfat_vol, g_browse.dir, &browse_ent) != 0 || !browse_ent.is_dir)) {
+        copy_cstr(g_browse.dir, (int)sizeof(g_browse.dir), browse_root_path(g_browse.library));
+        g_browse.loose_only = 0u;
+        if (g_browse.dir[0] != '\0' &&
+            (exfat_find_path(&g_exfat_vol, g_browse.dir, &browse_ent) != 0 || !browse_ent.is_dir)) {
+            g_browse.dir[0]  = '\0';
+            g_browse.library = OPENFW_LIB_FILES;
         }
     }
     if (!g_sd_card.initialized) {
@@ -2318,15 +2275,15 @@ static void reload_files_and_sd_stats(void)
         return;
     }
 
-    int is_books_root = (openfw_browse_eq_ci(g_browse_dir, "/audiobooks") && !g_browse_loose_only) ? 1 : 0;
-    int is_music_root = (openfw_browse_eq_ci(g_browse_dir, "/music") && !g_browse_loose_only) ? 1 : 0;
+    int is_books_root = (openfw_browse_eq_ci(g_browse.dir, "/audiobooks") && !g_browse.loose_only) ? 1 : 0;
+    int is_music_root = (openfw_browse_eq_ci(g_browse.dir, "/music") && !g_browse.loose_only) ? 1 : 0;
 
     if (is_books_root || is_music_root) {
         g_ui.files_is_grouped = 1u;
         copy_cstr(g_ui.files_title, (int)sizeof(g_ui.files_title),
                   is_books_root ? ui_tr_lang(g_ui.cfg.lang, UI_STR_AUDIOBOOKS)
                                 : ui_tr_lang(g_ui.cfg.lang, UI_STR_TILE_MUSIC));
-        total_count = openfw_scan_library_root(&g_exfat_vol, g_browse_dir, is_music_root,
+        total_count = openfw_scan_library_root(&g_exfat_vol, g_browse.dir, is_music_root,
                                                g_files, locs, MENU_MAX_FILES,
                                                is_music_root ? g_ui.music_tracks : 0u,
                                                is_books_root ? main_load_book_summary : 0,
@@ -2399,11 +2356,11 @@ static void reload_files_and_sd_stats(void)
             g_ui.file_scroll      = 0;
             g_music_root_restored = 1u;
         }
-    } else if (g_browse_dir[0] != '\0') {
-        if (g_browse_loose_only) {
+    } else if (g_browse.dir[0] != '\0') {
+        if (g_browse.loose_only) {
             copy_cstr(g_ui.files_title, (int)sizeof(g_ui.files_title), "Loose tracks");
         } else {
-            openfw_format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), g_browse_dir);
+            openfw_format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), g_browse.dir);
         }
 
         folder_wav_ctx_t ctx = {
@@ -2416,7 +2373,7 @@ static void reload_files_and_sd_stats(void)
             .count        = 0,
             .max_items    = MENU_MAX_FILES,
             .dir_ent      = &browse_ent,
-            .dir_path     = g_browse_dir,
+            .dir_path     = g_browse.dir,
             .has_apmem    = 0u,
             .truncated    = 0u,
         };
@@ -2433,19 +2390,19 @@ static void reload_files_and_sd_stats(void)
         openfw_compute_title_strips(g_files, total_count, g_ui.files_title);
 
         if (cwx_overflow && total_count > 0 && total_count <= MENU_MAX_CWX) {
-            openfw_match_dir_cwx(&g_exfat_vol, &browse_ent, g_browse_dir,
+            openfw_match_dir_cwx(&g_exfat_vol, &browse_ent, g_browse.dir,
                                  g_files, total_count, cwx_hashes, -1, wdt_feed);
         }
 
-        int in_books   = openfw_browse_starts_with_ci(g_browse_dir, "/audiobooks");
-        int in_music   = openfw_browse_starts_with_ci(g_browse_dir, "/music");
+        int in_books   = openfw_browse_starts_with_ci(g_browse.dir, "/audiobooks");
+        int in_music   = openfw_browse_starts_with_ci(g_browse.dir, "/music");
         uint16_t done_ch = 0u;
         int pos_io_err = 0;
         for (int i = 0; i < total_count; i++) {
             if (!cwx_overflow) {
                 int has_cwx = 0;
                 if (cwx_count > 0) {
-                    uint64_t h = openfw_hash_dir_stem_ci(g_browse_dir, g_files[i].filename);
+                    uint64_t h = openfw_hash_dir_stem_ci(g_browse.dir, g_files[i].filename);
                     for (int c = 0; c < cwx_count; c++) {
                         if (cwx_hashes[c] == h) {
                             has_cwx = 1;
@@ -2457,7 +2414,7 @@ static void reload_files_and_sd_stats(void)
             }
         }
         if (in_music && g_loc_v2.lib[OPENFW_LIB_MUSIC].valid &&
-            openfw_browse_eq_ci(g_browse_dir, g_loc_v2.lib[OPENFW_LIB_MUSIC].dir) &&
+            openfw_browse_eq_ci(g_browse.dir, g_loc_v2.lib[OPENFW_LIB_MUSIC].dir) &&
             g_loc_v2.lib[OPENFW_LIB_MUSIC].filename[0] != '\0') {
             for (int i = 0; i < total_count; i++) {
                 if (!g_files[i].is_dir && !g_files[i].is_header &&
@@ -2480,7 +2437,7 @@ static void reload_files_and_sd_stats(void)
                     btags[k]  = locs[base + k].size;
                     bpos[k]   = 0u;
                 }
-                int brc = apmem_load_book_batch(&g_exfat_vol, g_browse_dir,
+                int brc = apmem_load_book_batch(&g_exfat_vol, g_browse.dir,
                                                 bnames, btags, (uint32_t)chunk, bpos);
                 if (brc == -2) {
                     pos_io_err = 1;
@@ -2506,7 +2463,7 @@ static void reload_files_and_sd_stats(void)
         if (in_books && ctx.has_apmem && !recorder_is_active() && total_count > 0 &&
             list_rc == 0 && !ctx.truncated && !pos_io_err && g_sd_card.initialized) {
             apmem_book_summary_t sum = {0};
-            int sum_rc  = apmem_load_book_summary(&g_exfat_vol, g_browse_dir, &sum);
+            int sum_rc  = apmem_load_book_summary(&g_exfat_vol, g_browse.dir, &sum);
             if (sum_rc != -2) {
                 int sum_ok  = (sum_rc == 0);
                 int bad_cur = (sum.cur_chapter_1based == 0u || sum.cur_chapter_1based > (uint16_t)total_count);
@@ -2524,7 +2481,7 @@ static void reload_files_and_sd_stats(void)
                         }
                         sum.cur_chapter_1based = first_play ? first_play : 1u;
                     }
-                    (void)apmem_save_book_summary(&g_exfat_vol, g_browse_dir, &sum);
+                    (void)apmem_save_book_summary(&g_exfat_vol, g_browse.dir, &sum);
                 }
             }
         }
@@ -2566,22 +2523,18 @@ static void reload_files_and_sd_stats(void)
                                              g_ui.file_scroll, MENU_VISIBLE_ROWS,
                                              g_ui.files_is_grouped ? 1 : 0);
     sync_files_sel_counts();
-    if (is_books_root) {
-        g_books_file_sel    = g_ui.file_sel;
-        g_books_file_scroll = g_ui.file_scroll;
-    } else if (is_music_root) {
-        g_music_file_sel    = g_ui.file_sel;
-        g_music_file_scroll = g_ui.file_scroll;
+    if (is_books_root || is_music_root) {
+        browse_remember_root(&g_browse, g_ui.file_sel, g_ui.file_scroll);
     }
 
-    if (g_browse_dir[0] != '\0' && !g_ui.files_is_grouped) {
+    if (g_browse.dir[0] != '\0' && !g_ui.files_is_grouped) {
         probe_selected_wav_now();
     }
 
     if (g_apm_pend.pending && !dir_has_autoplay_cached(g_apm_pend.dir)) {
         g_apm_pend.pending = 0u;
     }
-    if (g_ui.has_last && g_browse_dir[0] == '\0') {
+    if (g_ui.has_last && g_browse.dir[0] == '\0') {
         const char *ldir = loc_active_dir();
         int last_ok = 0;
         int match_idx = -1;
@@ -2662,7 +2615,7 @@ static void reload_files_and_sd_stats(void)
         }
     }
     select_default_last_from_files();
-    if (g_browse_dir[0] == '\0') {
+    if (g_browse.dir[0] == '\0') {
         g_ui.rec_count       = (uint16_t)total_count;
         g_ui.rec_count_valid = 1u;
     }
@@ -2780,13 +2733,9 @@ static void probe_microsd_internal(int log_uart)
 static void prepend_saved_recording_fast(const char *saved_name, uint32_t rec_s,
                                          uint8_t rec_ch, uint32_t committed_bytes)
 {
-    if (g_browse_dir[0] != '\0') {
+    if (g_browse.dir[0] != '\0') {
         apm_save_focus_sel();
-        g_browse_dir[0]     = '\0';
-        g_browse_root[0]    = '\0';
-        g_browse_loose_only = 0u;
-        g_ui.file_sel       = g_rec_file_sel;
-        g_ui.file_scroll    = g_rec_file_scroll;
+        apply_browse_cursor(browse_open_root(&g_browse, OPENFW_LIB_FILES));
         reload_files_and_sd_stats();
         for (int i = 0; i < g_ui.file_count; i++) {
             char ed[MENU_DIR_CAP];
@@ -5600,7 +5549,7 @@ static int sync_book_summary_for_dir(const char *dir, uint16_t cur_ch_1based, in
         return 0;
     }
     apmem_book_summary_t sum = {0};
-    if (g_browse_dir[0] != '\0' && openfw_browse_eq_ci(g_browse_dir, dir) && g_ui.file_count > 0 &&
+    if (g_browse.dir[0] != '\0' && openfw_browse_eq_ci(g_browse.dir, dir) && g_ui.file_count > 0 &&
         !g_browse_dir_truncated && cur_ch_1based <= (uint16_t)MENU_MAX_FILES) {
         uint16_t tot = 0u, done = 0u;
         for (int i = 0; i < g_ui.file_count; i++) {
@@ -5947,17 +5896,17 @@ static void apm_end_track(int rc)
 static void apm_save_focus_sel(void)
 {
     char ed[MENU_DIR_CAP];
-    if (!g_sd_mounted || g_apm.failed >= APM_MAX_FAILS || recorder_is_active() || g_browse_dir[0] == '\0' ||
+    if (!g_sd_mounted || g_apm.failed >= APM_MAX_FAILS || recorder_is_active() || g_browse.dir[0] == '\0' ||
         g_ui.file_sel < 0 || g_ui.file_sel >= g_ui.file_count ||
         g_files[g_ui.file_sel].is_dir || g_files[g_ui.file_sel].is_header ||
         g_files[g_ui.file_sel].mark == UI_MARK_SHUFFLE) {
         return;
     }
     entry_dir(g_ui.file_sel, ed, (int)sizeof(ed));
-    if (!openfw_browse_eq_ci(ed, g_browse_dir) || !dir_has_autoplay_cached(g_browse_dir)) {
+    if (!openfw_browse_eq_ci(ed, g_browse.dir) || !dir_has_autoplay_cached(g_browse.dir)) {
         return;
     }
-    if (apmem_save_focus(&g_exfat_vol, g_browse_dir, g_files[g_ui.file_sel].filename) != 0) {
+    if (apmem_save_focus(&g_exfat_vol, g_browse.dir, g_files[g_ui.file_sel].filename) != 0) {
         if (g_apm.failed < 255u) {
             g_apm.failed++;
         }
@@ -5966,14 +5915,14 @@ static void apm_save_focus_sel(void)
     }
 }
 
-/* Just entered g_browse_dir: focus the folder's last focused track. */
+/* Just entered g_browse.dir: focus the folder's last focused track. */
 static void apm_focus_on_enter(void)
 {
-    if (!g_sd_mounted || g_browse_dir[0] == '\0' || g_ui.file_count <= 0) {
+    if (!g_sd_mounted || g_browse.dir[0] == '\0' || g_ui.file_count <= 0) {
         return;
     }
-    int has_apm  = dir_has_autoplay_cached(g_browse_dir);
-    int in_books = openfw_browse_starts_with_ci(g_browse_dir, "/audiobooks");
+    int has_apm  = dir_has_autoplay_cached(g_browse.dir);
+    int in_books = openfw_browse_starts_with_ci(g_browse.dir, "/audiobooks");
     if (!has_apm && !in_books) {
         return;
     }
@@ -5982,17 +5931,17 @@ static void apm_focus_on_enter(void)
     name[0] = '\0';
     apmem_book_summary_t sum = {0};
     if (has_apm) {
-        if (apmem_load_focus(&g_exfat_vol, g_browse_dir, name, (uint32_t)sizeof(name)) != 0) {
+        if (apmem_load_focus(&g_exfat_vol, g_browse.dir, name, (uint32_t)sizeof(name)) != 0) {
             name[0] = '\0';
         }
-        if (in_books && apmem_load_book_summary(&g_exfat_vol, g_browse_dir, &sum) != 0) {
+        if (in_books && apmem_load_book_summary(&g_exfat_vol, g_browse.dir, &sum) != 0) {
             sum.cur_chapter_1based = 0u;
         }
     }
 
     const char *loc_fn = NULL;
     if (in_books && g_loc_v2.lib[OPENFW_LIB_BOOKS].valid &&
-        openfw_browse_eq_ci(g_loc_v2.lib[OPENFW_LIB_BOOKS].dir, g_browse_dir)) {
+        openfw_browse_eq_ci(g_loc_v2.lib[OPENFW_LIB_BOOKS].dir, g_browse.dir)) {
         loc_fn = g_loc_v2.lib[OPENFW_LIB_BOOKS].filename;
     }
 
@@ -6134,7 +6083,7 @@ static void play_file_at_index(int start_idx)
         int in_books = openfw_browse_starts_with_ci(cur_dir, "/audiobooks");
         int in_music = openfw_browse_starts_with_ci(cur_dir, "/music");
         uint16_t item_idx = 0u, item_total = 0u;
-        if (g_browse_dir[0] != '\0' && !g_ui.files_is_grouped && openfw_browse_eq_ci(cur_dir, g_browse_dir)) {
+        if (g_browse.dir[0] != '\0' && !g_ui.files_is_grouped && openfw_browse_eq_ci(cur_dir, g_browse.dir)) {
             item_idx   = (uint16_t)(idx + 1);
             item_total = (uint16_t)g_ui.file_count;
         } else if (g_files[idx].loose_root) {
@@ -6152,7 +6101,7 @@ static void play_file_at_index(int start_idx)
         g_ui.play_item_idx     = item_idx;
         g_ui.play_item_total   = item_total;
         g_ui.play_ctx_tag[0]   = '\0';
-        if (in_music && (g_files[idx].loose_root || g_browse_loose_only || openfw_browse_eq_ci(cur_dir, "/music"))) {
+        if (in_music && (g_files[idx].loose_root || g_browse.loose_only || openfw_browse_eq_ci(cur_dir, "/music"))) {
             g_files[idx].loose_root = 1u;
             copy_cstr(g_ui.play_ctx_title, (int)sizeof(g_ui.play_ctx_title), "Loose tracks");
         } else {
@@ -6761,32 +6710,17 @@ static void play_named_file(const char *dir, ui_file_entry_t *entry)
                       (dir_has_autoplay_cached(dir) ||
                        openfw_browse_starts_with_ci(dir, "/audiobooks") ||
                        openfw_browse_starts_with_ci(dir, "/music"))) ? 1 : 0;
-    if ((is_rec_dir && (g_browse_dir[0] != '\0' || g_browse_root[0] != '\0' || g_ui.files_is_grouped)) ||
-        (is_lib_dir && (!openfw_browse_eq_ci(g_browse_dir, dir) || g_ui.files_is_grouped ||
-                        (openfw_browse_eq_ci(dir, "/music") && !g_browse_loose_only)))) {
-        if (g_browse_dir[0] == '\0' && g_browse_root[0] == '\0') {
-            g_rec_file_sel    = g_ui.file_sel;
-            g_rec_file_scroll = g_ui.file_scroll;
-        } else if (openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-            g_books_file_sel    = g_ui.file_sel;
-            g_books_file_scroll = g_ui.file_scroll;
-        } else if (openfw_browse_eq_ci(g_browse_dir, "/music") && !g_browse_loose_only) {
-            g_music_file_sel    = g_ui.file_sel;
-            g_music_file_scroll = g_ui.file_scroll;
-        }
+    if ((is_rec_dir && (g_browse.dir[0] != '\0' || g_browse.library != OPENFW_LIB_FILES || g_ui.files_is_grouped)) ||
+        (is_lib_dir && (!openfw_browse_eq_ci(g_browse.dir, dir) || g_ui.files_is_grouped ||
+                        (openfw_browse_eq_ci(dir, "/music") && !g_browse.loose_only)))) {
+        browse_remember_root(&g_browse, g_ui.file_sel, g_ui.file_scroll);
         uint32_t resume = openfw_browse_starts_with_ci(dir, "/music") ? 0u : target.resume_sec;
         if (is_rec_dir) {
-            g_browse_root[0]    = '\0';
-            g_browse_dir[0]     = '\0';
-            g_browse_loose_only = 0u;
-            g_ui.file_sel       = g_rec_file_sel;
-            g_ui.file_scroll    = g_rec_file_scroll;
+            apply_browse_cursor(browse_open_root(&g_browse, OPENFW_LIB_FILES));
         } else {
-            copy_cstr(g_browse_root, (int)sizeof(g_browse_root),
-                      openfw_browse_starts_with_ci(dir, "/audiobooks") ? "/audiobooks" :
-                      (openfw_browse_starts_with_ci(dir, "/music") ? "/music" : ""));
-            g_browse_loose_only = openfw_browse_eq_ci(dir, "/music") ? 1u : 0u;
-            copy_cstr(g_browse_dir, (int)sizeof(g_browse_dir), dir);
+            g_browse.library = lib_from_dir(dir);
+            g_browse.loose_only = openfw_browse_eq_ci(dir, "/music") ? 1u : 0u;
+            copy_cstr(g_browse.dir, (int)sizeof(g_browse.dir), dir);
             g_ui.file_sel       = 0;
             g_ui.file_scroll    = 0;
         }
@@ -6896,7 +6830,7 @@ static void play_named_file(const char *dir, ui_file_entry_t *entry)
 static void delete_selected_file(uint32_t now_ms)
 {
     if (!g_sd_mounted || g_ui.file_sel < 0 || g_ui.file_sel >= g_ui.file_count ||
-        g_browse_dir[0] != '\0' || g_browse_root[0] != '\0') {
+        g_browse.dir[0] != '\0' || g_browse.library != OPENFW_LIB_FILES) {
         return;
     }
     int sel = g_ui.file_sel;
@@ -7041,13 +6975,9 @@ static void delete_selected_file(uint32_t now_ms)
 static void salvage_stopped_recording(uint32_t now_ms, int allow_bg_start)
 {
     const char *saved_name = recorder_get_filename();
-    if (g_browse_dir[0] != '\0') {
+    if (g_browse.dir[0] != '\0') {
         apm_save_focus_sel();
-        g_browse_dir[0]     = '\0';
-        g_browse_root[0]    = '\0';
-        g_browse_loose_only = 0u;
-        g_ui.file_sel       = g_rec_file_sel;
-        g_ui.file_scroll    = g_rec_file_scroll;
+        apply_browse_cursor(browse_open_root(&g_browse, OPENFW_LIB_FILES));
     }
     if (g_boot_scan_deferred) {
         complete_deferred_boot_scan();
@@ -7967,13 +7897,9 @@ int openfw_main(void)
                     } else {
                         int found_split = 0;
                         if (recorder_get_split_count() > 0u) {
-                            if (g_browse_dir[0] != '\0') {
+                            if (g_browse.dir[0] != '\0') {
                                 apm_save_focus_sel();
-                                g_browse_dir[0]     = '\0';
-                                g_browse_root[0]    = '\0';
-                                g_browse_loose_only = 0u;
-                                g_ui.file_sel       = g_rec_file_sel;
-                                g_ui.file_scroll    = g_rec_file_scroll;
+                                apply_browse_cursor(browse_open_root(&g_browse, OPENFW_LIB_FILES));
                             }
                             reload_files_and_sd_stats();
                             for (int i = 0; i < g_ui.file_count; i++) {
@@ -8402,62 +8328,14 @@ int openfw_main(void)
                                     ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_NOTHING_PLAYED), UI_COL_AMBER, t, 1500u);
                                     dirty = 1;
                                 }
-                            } else if (picked == UI_HOME_TILE_FILES) {
-                                /* Fast zero-SD switch when cached Recordings root is already loaded. */
-                                if (g_browse_dir[0] != '\0' || g_browse_root[0] != '\0') {
-                                    if (openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-                                        g_books_file_sel    = g_ui.file_sel;
-                                        g_books_file_scroll = g_ui.file_scroll;
-                                    } else if (openfw_browse_eq_ci(g_browse_dir, "/music") && !g_browse_loose_only) {
-                                        g_music_file_sel    = g_ui.file_sel;
-                                        g_music_file_scroll = g_ui.file_scroll;
-                                    }
-                                    g_browse_root[0]    = '\0';
-                                    g_browse_dir[0]     = '\0';
-                                    g_browse_loose_only = 0u;
-                                    g_ui.file_sel       = g_rec_file_sel;
-                                    g_ui.file_scroll    = g_rec_file_scroll;
-                                    reload_files_and_sd_stats();
-                                }
-                                scr         = UI_SCR_FILES;
-                                g_ui_screen = (uint32_t)scr;
-                                dirty       = 1;
-                            } else if (picked == UI_HOME_TILE_BOOKS) {
-                                if (g_browse_root[0] == '\0' && g_browse_dir[0] == '\0') {
-                                    g_rec_file_sel    = g_ui.file_sel;
-                                    g_rec_file_scroll = g_ui.file_scroll;
-                                } else if (openfw_browse_eq_ci(g_browse_dir, "/music") && !g_browse_loose_only) {
-                                    g_music_file_sel    = g_ui.file_sel;
-                                    g_music_file_scroll = g_ui.file_scroll;
-                                }
-                                if (!openfw_browse_eq_ci(g_browse_root, "/audiobooks") ||
-                                    !openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-                                    copy_cstr(g_browse_root, (int)sizeof(g_browse_root), "/audiobooks");
-                                    copy_cstr(g_browse_dir, (int)sizeof(g_browse_dir), "/audiobooks");
-                                    g_browse_loose_only = 0u;
-                                    g_ui.file_sel       = g_books_file_sel;
-                                    g_ui.file_scroll    = g_books_file_scroll;
-                                    reload_files_and_sd_stats();
-                                }
-                                scr         = UI_SCR_FILES;
-                                g_ui_screen = (uint32_t)scr;
-                                dirty       = 1;
-                            } else if (picked == UI_HOME_TILE_MUSIC) {
-                                if (g_browse_root[0] == '\0' && g_browse_dir[0] == '\0') {
-                                    g_rec_file_sel    = g_ui.file_sel;
-                                    g_rec_file_scroll = g_ui.file_scroll;
-                                } else if (openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-                                    g_books_file_sel    = g_ui.file_sel;
-                                    g_books_file_scroll = g_ui.file_scroll;
-                                }
-                                if (!openfw_browse_eq_ci(g_browse_root, "/music") ||
-                                    !openfw_browse_eq_ci(g_browse_dir, "/music") ||
-                                    g_browse_loose_only) {
-                                    copy_cstr(g_browse_root, (int)sizeof(g_browse_root), "/music");
-                                    copy_cstr(g_browse_dir, (int)sizeof(g_browse_dir), "/music");
-                                    g_browse_loose_only = 0u;
-                                    g_ui.file_sel       = g_music_file_sel;
-                                    g_ui.file_scroll    = g_music_file_scroll;
+                            } else if (picked == UI_HOME_TILE_FILES || picked == UI_HOME_TILE_BOOKS ||
+                                       picked == UI_HOME_TILE_MUSIC) {
+                                uint8_t lib = picked == UI_HOME_TILE_BOOKS ? OPENFW_LIB_BOOKS :
+                                              picked == UI_HOME_TILE_MUSIC ? OPENFW_LIB_MUSIC : OPENFW_LIB_FILES;
+                                /* Reopening the cached root must not touch the SD card. */
+                                if (!browse_at_root(&g_browse, lib)) {
+                                    browse_remember_root(&g_browse, g_ui.file_sel, g_ui.file_scroll);
+                                    apply_browse_cursor(browse_open_root(&g_browse, lib));
                                     reload_files_and_sd_stats();
                                 }
                                 scr         = UI_SCR_FILES;
@@ -8551,31 +8429,11 @@ int openfw_main(void)
                     if (rising || repeat) {
                         if (key == KEY_BACK) {
                             g_wav_probe_pending = 0u;
-                            if (openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-                                g_books_file_sel    = g_ui.file_sel;
-                                g_books_file_scroll = g_ui.file_scroll;
-                            } else if (openfw_browse_eq_ci(g_browse_dir, "/music") && !g_browse_loose_only) {
-                                g_music_file_sel    = g_ui.file_sel;
-                                g_music_file_scroll = g_ui.file_scroll;
-                            } else if (g_browse_dir[0] == '\0') {
-                                g_rec_file_sel    = g_ui.file_sel;
-                                g_rec_file_scroll = g_ui.file_scroll;
-                            }
+                            browse_remember_root(&g_browse, g_ui.file_sel, g_ui.file_scroll);
                             apm_save_focus_sel();
-                            if (step_up_browse_dir(g_browse_dir, g_browse_root)) {
-                                if (g_browse_dir[0] == '\0') {
-                                    g_ui.file_sel    = g_rec_file_sel;
-                                    g_ui.file_scroll = g_rec_file_scroll;
-                                } else if (openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-                                    g_ui.file_sel    = g_books_file_sel;
-                                    g_ui.file_scroll = g_books_file_scroll;
-                                } else if (openfw_browse_eq_ci(g_browse_dir, "/music")) {
-                                    g_ui.file_sel    = g_music_file_sel;
-                                    g_ui.file_scroll = g_music_file_scroll;
-                                } else {
-                                    g_ui.file_sel    = 0;
-                                    g_ui.file_scroll = 0;
-                                }
+                            browse_cursor_t cursor;
+                            if (browse_back(&g_browse, &cursor)) {
+                                apply_browse_cursor(cursor);
                                 reload_files_and_sd_stats();
                                 ui_model_nav(&g_ui, UI_NAV_BACK);
                             } else {
@@ -8593,7 +8451,7 @@ int openfw_main(void)
                                                                          g_ui.file_sel, g_ui.file_scroll,
                                                                          MENU_VISIBLE_ROWS, 0);
                                 sync_files_sel_counts();
-                                if (g_browse_dir[0] != '\0' && !g_ui.files_is_grouped) {
+                                if (g_browse.dir[0] != '\0' && !g_ui.files_is_grouped) {
                                     if (repeat) {
                                         g_wav_probe_pending  = 1u;
                                         g_wav_probe_deadline = t + OPENFW_WAV_DEBOUNCE_MS;
@@ -8615,7 +8473,7 @@ int openfw_main(void)
                                                                          MENU_VISIBLE_ROWS,
                                                                          g_ui.files_is_grouped ? 1 : 0);
                                 sync_files_sel_counts();
-                                if (g_browse_dir[0] != '\0' && !g_ui.files_is_grouped) {
+                                if (g_browse.dir[0] != '\0' && !g_ui.files_is_grouped) {
                                     g_wav_probe_pending  = 1u;
                                     g_wav_probe_deadline = t + OPENFW_WAV_DEBOUNCE_MS;
                                 }
@@ -8631,7 +8489,7 @@ int openfw_main(void)
                                /* Hold OK = Delete, for a recording in the Recordings list only. Anywhere else
                                 * (a folder, Books, Music) a long press falls through to the release below and
                                 * opens or plays like a short one, instead of doing nothing. */
-                               g_browse_dir[0] == '\0' && g_browse_root[0] == '\0' &&
+                               g_browse.dir[0] == '\0' && g_browse.library == OPENFW_LIB_FILES &&
                                g_ui.file_count > 0 && !g_files[g_ui.file_sel].is_dir &&
                                !g_files[g_ui.file_sel].is_header &&
                                g_files[g_ui.file_sel].mark != UI_MARK_SHUFFLE) {
@@ -8648,8 +8506,7 @@ int openfw_main(void)
                         if (g_ui.file_count > 0) {
                             if (g_files[g_ui.file_sel].mark == UI_MARK_SHUFFLE) {
                                 g_wav_probe_pending = 0u;
-                                g_music_file_sel    = g_ui.file_sel;
-                                g_music_file_scroll = g_ui.file_scroll;
+                                browse_remember_root(&g_browse, g_ui.file_sel, g_ui.file_scroll);
                                 run_music_shuffle();
                                 g_vbus_cache_valid = 0;
                                 if (!pmu_is_vbus_present() || vbus_present_cached(millis()) != prev_vbus) {
@@ -8661,24 +8518,15 @@ int openfw_main(void)
                                 modal_done  = 1;
                             } else if (g_files[g_ui.file_sel].is_dir) {
                                 g_wav_probe_pending = 0u;
-                                if (g_browse_dir[0] == '\0') {
-                                    g_rec_file_sel    = g_ui.file_sel;
-                                    g_rec_file_scroll = g_ui.file_scroll;
-                                } else if (openfw_browse_eq_ci(g_browse_dir, "/audiobooks")) {
-                                    g_books_file_sel    = g_ui.file_sel;
-                                    g_books_file_scroll = g_ui.file_scroll;
-                                } else if (openfw_browse_eq_ci(g_browse_dir, "/music") && !g_browse_loose_only) {
-                                    g_music_file_sel    = g_ui.file_sel;
-                                    g_music_file_scroll = g_ui.file_scroll;
-                                }
+                                browse_remember_root(&g_browse, g_ui.file_sel, g_ui.file_scroll);
                                 if (g_files[g_ui.file_sel].loose_root) {
-                                    g_browse_loose_only = 1u;
-                                    copy_cstr(g_browse_dir, (int)sizeof(g_browse_dir), "/music");
+                                    g_browse.loose_only = 1u;
+                                    copy_cstr(g_browse.dir, (int)sizeof(g_browse.dir), "/music");
                                 } else {
-                                    g_browse_loose_only = 0u;
+                                    g_browse.loose_only = 0u;
                                     char next_dir[MENU_DIR_CAP];
                                     entry_dir(g_ui.file_sel, next_dir, (int)sizeof(next_dir));
-                                    copy_cstr(g_browse_dir, (int)sizeof(g_browse_dir), next_dir);
+                                    copy_cstr(g_browse.dir, (int)sizeof(g_browse.dir), next_dir);
                                 }
                                 g_ui.file_sel    = 0;
                                 g_ui.file_scroll = 0;

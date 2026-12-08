@@ -42,7 +42,7 @@ open_fw/
 
 ### Following a file from storage to screen
 
-1. `src/main.c` owns the mounted volume and browser selection. The [scan API](include/openfw_browse_scan.h) walks exFAT on CPU0: `src/browse_library.c` handles Books and Music, `src/browse_recordings.c` merges Recordings and matches transcript sidecars. The [list API](include/openfw_browse_list.h) orders, labels and navigates the resulting rows without storage I/O. `src/media_probe.c` inspects individual audio files.
+1. `src/main.c` owns the mounted volume; `src/browse_nav.c` remembers each Home tile’s list selection and scroll offset in RAM (separate from playback bookmarks). The [scan API](include/openfw_browse_scan.h) walks exFAT on CPU0: `src/browse_library.c` handles Books and Music, `src/browse_recordings.c` merges Recordings and matches transcript sidecars. The [list API](include/openfw_browse_list.h) orders, labels and navigates the resulting rows without storage I/O. `src/media_probe.c` inspects individual audio files.
 2. The browser puts duration and channel information into the UI model. `src/cpu1_ui.c` hands a snapshot to the renderer in `src/ui/`; the renderer never opens the file.
 3. When playback starts, `src/player.c` owns decoding and output. `src/apmem.c` and `src/persist.c` store resume and selection state. A displayed duration is not proof that the file has a playable audio payload.
 
