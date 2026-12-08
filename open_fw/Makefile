@@ -169,6 +169,7 @@ EEZ_SRCS  := src/ui/eez/ui.c src/ui/eez/screens.c src/ui/eez/styles.c src/ui/eez
 
 # CORE_SRCS: every image (and, minus startup.c, the WASM build, which is pinned to the no-BT configuration). The
 # Bluetooth phone/headphones modes are bt_port/ (bt/firmware.mk, BT=1); xrec_proto.c is their XREC protocol.
+BROWSE_SRCS := src/browse_list.c src/browse_library.c src/browse_recordings.c
 CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/keys.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c \
              src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_screens.c \
@@ -177,7 +178,7 @@ CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
              src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
              src/exp_runner.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c \
-             src/persist.c src/apmem.c src/media_probe.c src/main.c
+             $(BROWSE_SRCS) src/persist.c src/apmem.c src/media_probe.c src/main.c
 ifeq ($(LOGS),1)
 CORE_SRCS += src/hsprobe_log.c src/hsprobe.c
 endif
@@ -424,12 +425,18 @@ $(BUILD_DIR)/xip.bin: $(BUILD_DIR)/open_fw.elf
 $(BUILD_DIR)/open_fw_firm.bin: $(BUILD_DIR)/ram_boot.bin $(BUILD_DIR)/xip.bin tools/pack_firm.py
 	python3 tools/pack_firm.py --ram-boot $(BUILD_DIR)/ram_boot.bin --xip $(BUILD_DIR)/xip.bin --out-firm $@
 
-test-host: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a tests/test_core.c include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_cpu1_ipc.h tests/test_cpu1_ipc.c tests/test_xrec_rec.c src/bench_meas.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/m4a_tables.h src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c | $(BUILD_DIR)
+# Used by both the host suite and the QEMU screenshot SD fixture builder.
+TEST_CORE_SRCS := tests/test_core.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c \
+                  src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c $(BROWSE_SRCS)
+.PHONY: build-test-core
+build-test-core: | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) $(TEST_CORE_SRCS) -o $(BUILD_DIR)/test_core
+
+test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_CPU1_IPC_HOST_ATOMIC=1 -pthread tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc
 	$(BUILD_DIR)/test_cpu1_ipc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc_volatile
 	$(BUILD_DIR)/test_cpu1_ipc_volatile
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_core.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c -o $(BUILD_DIR)/test_core
 	$(BUILD_DIR)/test_core
 	dd if=/dev/zero of=$(BUILD_DIR)/test_exfat.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_exfat.img

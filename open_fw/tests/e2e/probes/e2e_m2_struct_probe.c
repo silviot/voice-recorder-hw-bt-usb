@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include "openfw_browse_filter.h"
+#include "openfw_browse_list.h"
 #include "openfw_ui.h"
 
 _Static_assert(sizeof(ui_file_entry_t) <= 88u, "ui_file_entry_t must be <= 88 bytes");

@@ -12,7 +12,7 @@
 
 #include "openfw_apmem.h"
 #include "openfw_bt_ui_pace.h"
-#include "openfw_browse_filter.h"
+#include "openfw_browse_scan.h"
 #include "openfw_power_policy.h"
 #include "openfw_crypto.h"
 #include "openfw_cwx.h"

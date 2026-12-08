@@ -42,7 +42,7 @@ open_fw/
 
 ### Following a file from storage to screen
 
-1. `src/main.c` owns the mounted volume and browser selection. It uses `include/openfw_browse_filter.h` for naming, filtering and ordering, and `src/media_probe.c` to inspect a file on CPU0.
+1. `src/main.c` owns the mounted volume and browser selection. The [scan API](include/openfw_browse_scan.h) walks exFAT on CPU0: `src/browse_library.c` handles Books and Music, `src/browse_recordings.c` merges Recordings and matches transcript sidecars. The [list API](include/openfw_browse_list.h) orders, labels and navigates the resulting rows without storage I/O. `src/media_probe.c` inspects individual audio files.
 2. The browser puts duration and channel information into the UI model. `src/cpu1_ui.c` hands a snapshot to the renderer in `src/ui/`; the renderer never opens the file.
 3. When playback starts, `src/player.c` owns decoding and output. `src/apmem.c` and `src/persist.c` store resume and selection state. A displayed duration is not proof that the file has a playable audio payload.
 
@@ -152,7 +152,7 @@ Other files and folders at disk root `/` (including stock/OS folders such as `DB
 A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ignored: bonds are not migrated
 (docs/BLUETOOTH_BLUEDROID_PLAN.md D8), so phones and headsets pair again once.
 
-### File Browser Rules (`src/main.c`, `src/ui/ui_screens.c`, `include/openfw_browse_filter.h`)
+### File Browser Rules
 - **Dedicated Home libraries (`Recordings`, `Books` & `Music`):** Disk root `/` is ignored. The **Recordings** Home tile opens **Files**, merging `/record/` and `/record-ns/` (`.wav` and `.mp3`, deduplicating matching `<stem>.wav` + `<stem>.mp3` pairs in favor of `.wav`, sorted newest-first). The **Books** (`/audiobooks/`) and **Music** (`/music/`) Home tiles appear automatically whenever at least one playable `.wav` or `.mp3` exists in that library; **Last** resumes whichever recording, audiobook chapter, or music track/shuffle was played most recently, seamlessly migrating saved resume offsets and timestamps when a lossless `<stem>.wav` recording is replaced by a compressed `<stem>.mp3`.
 - **Transitive empty- & system-folder filtering:** Any directory tree with zero listable `.wav` files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.
 - **Inside a folder (`OK` to enter, `BACK` to step up):** Shows any non-empty nested subfolders first, followed by `.wav` files sorted **ascending (A–Z)** so audiobook chapters play in order; pressing `BACK` steps cleanly up nested folders to the enclosing library root (`Files` or `Books`) before returning Home. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.

@@ -1,0 +1,128 @@
+/* Synchronous exFAT scans. CPU0 owns storage; never call from an LVGL callback.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef OPENFW_BROWSE_SCAN_H
+#define OPENFW_BROWSE_SCAN_H
+
+#include "openfw_browse_list.h"
+
+typedef void (*openfw_browse_wdt_fn_t)(void);
+
+typedef int (*openfw_book_summary_fn_t)(const exfat_vol_t *vol, const char *dir,
+                                        uint16_t *total_ch, uint16_t *done_ch, uint16_t *cur_ch);
+
+
+/* Directory discovery and mixed WAV/MP3 counts. */
+int openfw_dir_has_wav_sibling(const exfat_vol_t *vol,
+                               const exfat_entry_t *dir_ent,
+                               const char *mp3_name);
+uint32_t openfw_dedup_mixed_audio_count(const exfat_vol_t *vol,
+                                        const exfat_entry_t *dir_ent,
+                                        uint32_t total_audio,
+                                        uint32_t mp3_seen,
+                                        openfw_browse_wdt_fn_t wdt_fn);
+int openfw_dir_inspect_wavs(const exfat_vol_t *vol,
+                            const exfat_entry_t *dir_entry,
+                            const char *dir_path,
+                            int max_path_cap,
+                            openfw_browse_wdt_fn_t wdt_fn,
+                            uint32_t *out_direct_wavs);
+uint16_t openfw_count_media_root_wavs(const exfat_vol_t *vol,
+                                      const char *root_dir,
+                                      int max_path_cap,
+                                      uint16_t max_items,
+                                      openfw_browse_wdt_fn_t wdt_fn);
+
+/* Resumable batches keep the exFAT dir_walk stack off nested walks. */
+typedef struct {
+    uint64_t       size;
+    uint32_t       first_cluster;
+    uint8_t        no_fat_chain;
+    uint8_t        name_len;
+    rtc_datetime_t dt;
+    char           name[64];
+} openfw_dir_batch_item_t;
+
+typedef struct {
+    openfw_dir_batch_item_t *batch;
+    int                      cnt;
+    int                      cap;
+    exfat_dir_pos_t          next_pos;
+    uint32_t                 direct_wavs;
+    uint32_t                 direct_mp3s;
+    uint8_t                  has_apmem;
+    int                      prefix_len;
+    int                      max_path_cap;
+    openfw_browse_wdt_fn_t   wdt_fn;
+} openfw_dir_batch_ctx_t;
+
+int openfw_dir_batch_cb(const exfat_entry_t *entry, const exfat_dir_pos_t *next, void *user);
+
+typedef struct {
+    uint32_t               wavs;
+    uint8_t                has_apmem;
+    openfw_browse_wdt_fn_t wdt_fn;
+    uint32_t               mp3s;
+} openfw_leaf_count_ctx_t;
+
+int openfw_leaf_count_cb(const exfat_entry_t *entry, void *user);
+
+/* Books and Music. */
+int openfw_scan_library_stats(const exfat_vol_t *vol,
+                              const char *root_dir,
+                              int is_music,
+                              uint16_t *out_works,
+                              uint16_t *out_authors,
+                              uint16_t *out_tracks,
+                              uint32_t *album_locs,
+                              uint16_t *album_n,
+                              uint16_t album_cap,
+                              uint16_t *out_album_cnt,
+                              openfw_browse_wdt_fn_t wdt_fn);
+int openfw_scan_library_root(const exfat_vol_t *vol,
+                             const char *root_dir,
+                             int is_music,
+                             ui_file_entry_t *items,
+                             openfw_wav_loc_t *locs,
+                             int max_items,
+                             uint16_t music_total_tracks,
+                             openfw_book_summary_fn_t book_sum_fn,
+                             openfw_browse_wdt_fn_t wdt_fn);
+int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
+                                    uint16_t skip_albums,
+                                    uint32_t rem,
+                                    uint16_t *out_alb_idx,
+                                    uint16_t *out_trk_idx,
+                                    uint16_t *out_alb_tracks,
+                                    int *out_loose_rt,
+                                    char *out_dir,
+                                    int dir_cap,
+                                    char *out_ctx_artist,
+                                    int artist_cap,
+                                    exfat_entry_t *out_dir_ent,
+                                    openfw_browse_wdt_fn_t wdt_fn);
+
+/* Recordings and .cwx sidecars. */
+void openfw_match_dir_cwx(const exfat_vol_t *vol,
+                          const exfat_entry_t *dir_ent,
+                          const char *dir_path,
+                          ui_file_entry_t *items,
+                          int count,
+                          uint64_t *target_hashes,
+                          int target_in_record,
+                          openfw_browse_wdt_fn_t wdt_fn);
+int openfw_scan_merged_files(const exfat_vol_t *vol,
+                             ui_file_entry_t *items,
+                             openfw_wav_loc_t *locs,
+                             int max_items,
+                             uint64_t *cwx_hashes,
+                             int cwx_cap,
+                             int *out_cwx_count,
+                             int *out_cwx_overflow,
+                             openfw_browse_wdt_fn_t wdt_fn);
+int openfw_count_record_unsynced(const exfat_vol_t *vol,
+                                 uint64_t *scratch_hashes,
+                                 int scratch_cap,
+                                 openfw_browse_wdt_fn_t wdt_fn);
+
+#endif /* OPENFW_BROWSE_SCAN_H */

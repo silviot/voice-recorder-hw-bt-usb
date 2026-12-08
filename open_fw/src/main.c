@@ -22,7 +22,7 @@
 #include "sl6801_regs.h"
 #include "openfw.h"
 #include "openfw_ui.h"
-#include "openfw_browse_filter.h"
+#include "openfw_browse_scan.h"
 #include "openfw_bt_ui_pace.h"            /* BT phone-mode screen pacing (pure, host-tested in test_core) */
 #include "openfw_power_policy.h"
 #include "ui/ui_port.h"
@@ -2030,33 +2030,6 @@ static void load_persisted_state_fast_rec(void)
     ui_i18n_set_lang(g_ui.cfg.lang);
 }
 
-static uint64_t hash_dir_stem_ci(const char *dir, const char *name)
-{
-    uint64_t h = 14695981039346656037ULL;
-    if (dir) {
-        for (const char *p = dir; *p != '\0'; p++) {
-            uint8_t c = (uint8_t)*p;
-            if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + ('a' - 'A'));
-            h ^= c;
-            h *= 1099511628211ULL;
-        }
-    }
-    h ^= 0xFFu;
-    h *= 1099511628211ULL;
-    int len = 0;
-    while (name && name[len] != '\0') {
-        len++;
-    }
-    int stem_len = (len >= 4) ? (len - 4) : len;
-    for (int i = 0; i < stem_len; i++) {
-        uint8_t c = (uint8_t)name[i];
-        if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + ('a' - 'A'));
-        h ^= c;
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
-
 static void sort_file_range_nat_asc(ui_file_entry_t *items, wav_loc_t *locs, int lo, int hi)
 {
     for (int i = lo + 1; i <= hi; i++) {
@@ -2104,7 +2077,7 @@ static int folder_collect_wav_cb(const exfat_entry_t *entry, void *user)
     }
     if (openfw_browse_ends_with_ci(entry->name, ".cwx")) {
         if (ctx->cwx_count < ctx->cwx_cap) {
-            ctx->cwx_hashes[ctx->cwx_count++] = hash_dir_stem_ci(ctx->dir_path, entry->name);
+            ctx->cwx_hashes[ctx->cwx_count++] = openfw_hash_dir_stem_ci(ctx->dir_path, entry->name);
         } else {
             ctx->cwx_overflow = 1;
         }
@@ -2170,11 +2143,6 @@ static int folder_collect_wav_cb(const exfat_entry_t *entry, void *user)
     dst->parent_hdr_idx = 0xFFu;
     openfw_wav_loc_pack(&ctx->locs[idx], entry);
     return 0;
-}
-
-static void format_browse_title(char *dst, int cap, const char *path)
-{
-    openfw_format_browse_title(dst, cap, path);
 }
 
 static int dir_has_autoplay_cached(const char *dir);
@@ -2435,7 +2403,7 @@ static void reload_files_and_sd_stats(void)
         if (g_browse_loose_only) {
             copy_cstr(g_ui.files_title, (int)sizeof(g_ui.files_title), "Loose tracks");
         } else {
-            format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), g_browse_dir);
+            openfw_format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), g_browse_dir);
         }
 
         folder_wav_ctx_t ctx = {
@@ -2477,7 +2445,7 @@ static void reload_files_and_sd_stats(void)
             if (!cwx_overflow) {
                 int has_cwx = 0;
                 if (cwx_count > 0) {
-                    uint64_t h = hash_dir_stem_ci(g_browse_dir, g_files[i].filename);
+                    uint64_t h = openfw_hash_dir_stem_ci(g_browse_dir, g_files[i].filename);
                     for (int c = 0; c < cwx_count; c++) {
                         if (cwx_hashes[c] == h) {
                             has_cwx = 1;

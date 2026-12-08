@@ -123,31 +123,10 @@ def build_sample_exfat_sd(sd_path: Path, *, cc: str | None = None) -> None:
         raise RuntimeError("No host C compiler (cc/gcc/clang) found to compile test_core")
 
     openfw_dir = REPO_ROOT / "open_fw"
-    core_srcs = [
-        openfw_dir / "tests" / "test_core.c",
-        openfw_dir / "src" / "crypto.c",
-        openfw_dir / "src" / "wav.c",
-        openfw_dir / "src" / "cwx.c",
-        openfw_dir / "src" / "exfat.c",
-        openfw_dir / "src" / "persist.c",
-        openfw_dir / "src" / "apmem.c",
-        openfw_dir / "src" / "usb_scsi.c",
-        openfw_dir / "src" / "xrec_proto.c",
-        openfw_dir / "src" / "xrec_z.c",
-    ]
-    inc_flags = [
-        f"-I{openfw_dir / 'include'}",
-        f"-I{openfw_dir / 'src' / 'ui'}",
-        f"-I{openfw_dir / 'src' / 'ui' / 'eez'}",
-    ]
-    lvgl_dir = openfw_dir / "third_party" / "lvgl"
-    if lvgl_dir.is_dir():
-        inc_flags.extend([f"-I{lvgl_dir}", "-DLV_CONF_INCLUDE_SIMPLE=1"])
-
     with tempfile.TemporaryDirectory(prefix="openfw_test_core_") as tc_td:
         test_core = Path(tc_td) / "test_core"
         subprocess.run(
-            [compiler, "-O2", "-Wall", "-Wextra", "-Werror", *inc_flags, *(str(s) for s in core_srcs), "-o", str(test_core)],
+            ["make", "-C", str(openfw_dir), "build-test-core", f"BUILD_DIR={tc_td}", f"HOST_CC={compiler}"],
             check=True,
         )
         subprocess.run(
