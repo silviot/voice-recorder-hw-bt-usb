@@ -307,6 +307,7 @@ uint32_t hp_tx_start(hp_tx_t *t)
     t->seen_drop_req = HP_LD(&t->drop_req);
     t->send_failing = 0u;
     t->stalled = 0u;
+    t->bp_blocked = 0u;
     t->started = 1u;
     publish(t, now, cur);
     return t->tick_ms_eff;
@@ -327,6 +328,7 @@ void hp_tx_stop(hp_tx_t *t, int reason)
     }
     freeze(t, cur, snap, 1u);
     t->started = 0u;
+    t->bp_blocked = 0u;
     rebase(t, cur);
     publish(t, now, cur);
 }
@@ -370,13 +372,19 @@ void hp_tx_tick(hp_tx_t *t)
     }
     t->credit += (uint64_t)el * t->conn_rate;
     uint64_t cmax = t->credit_max;
-    if (!HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u) {
+    int real_waiting = !HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u;
+    if (real_waiting && t->bp_blocked) {
         uint64_t bp_max = (uint64_t)HP_BP_CREDIT_MS * t->conn_rate * 1000ull;
         if (bp_max > cmax) {
             cmax = bp_max;
         }
     }
     if (t->credit > cmax) {
+        if (real_waiting && t->bp_blocked) {
+            uint64_t need0 = (uint64_t)t->fpp * t->spf * US_PER_S;
+            uint64_t lost_pk = need0 ? (t->credit - cmax + need0 - 1ull) / need0 : 1ull;
+            HP_ST(&t->clip_pkts, (uint16_t)(HP_LD(&t->clip_pkts) + (uint16_t)(lost_pk > 0xFFu ? 0xFFu : lost_pk)));
+        }
         t->credit = cmax;   /* credit clamp (step 2; extended under back-pressure while real audio waits) */
     }
 
@@ -386,6 +394,7 @@ void hp_tx_tick(hp_tx_t *t)
         int drop = (dr != t->seen_drop_req) || t->tun.flush_drops_txq;
         t->seen_flush_req = fr;
         t->seen_drop_req = dr;
+        t->bp_blocked = 0u;
         if (t->credit > t->credit_max) {
             t->credit = t->credit_max;   /* never burst pre-flush back-pressure credit into post-seek audio */
         }
@@ -402,8 +411,12 @@ void hp_tx_tick(hp_tx_t *t)
     uint32_t room = qlen >= t->tun.txq_cap ? 0u : t->tun.txq_cap - qlen;
     const uint64_t need = (uint64_t)t->fpp * t->spf * US_PER_S;
     const uint8_t out_ch = hp_sbc_channels(&t->cfg);
+    uint32_t pkt_cap = t->tun.max_pkt_per_tick;
+    if (real_waiting && t->bp_blocked && t->credit > t->credit_max && HP_BP_PKT_PER_TICK > pkt_cap) {
+        pkt_cap = HP_BP_PKT_PER_TICK;   /* refill audio_tx_q + sink jitter buffer rapidly once RF clears */
+    }
     uint32_t n = 0;
-    while (n < t->tun.max_pkt_per_tick && t->credit >= need && room > 0u) {
+    while (n < pkt_cap && t->credit >= need && room > 0u) {
         /* rev 3: check and allocate before touching PCM, so a refusal never strands audio */
         if (t->ops.can_send && !t->ops.can_send(t->ops.ctx)) {
             t->st.can_send_no++;
@@ -462,6 +475,8 @@ void hp_tx_tick(hp_tx_t *t)
     if (n > t->st.max_burst) {
         t->st.max_burst = n;
     }
+    t->bp_blocked = (real_waiting && !HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u && t->credit >= need)
+                        ? 1u : 0u;
     cur = t->sink->c_seen_gen;
 
     /* Credit-stall watchdog (§4.6): stop (rewind snapshot) and tell the session. Also armed when audio_tx_q is full

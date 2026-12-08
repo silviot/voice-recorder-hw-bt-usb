@@ -22,12 +22,14 @@
 #define HP_MAX_BITPOOL        35u   /* advertised max (SEP caps): high quality while fitting 12 frames/pkt on MTU 1008 */
 #define HP_TXQ_PKT_CAP        4u    /* = MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ + 1 (bt_port_prefix.h, Bluedroid patch 0034) */
 #define HP_MAX_PKT_PER_TICK   2u
+#define HP_BP_PKT_PER_TICK    4u    /* catch-up burst cap (= HP_TXQ_PKT_CAP) while draining back-pressure credit */
 #define HP_CREDIT_TICKS       4u    /* 80 ms: a BTC tick held up < 80 ms by higher-priority tasks loses no air time
                                        * (silicon 2026-11-25: with 2, 3.3 % of the stream was lost to late ticks) */
-#define HP_BP_CREDIT_MS       240u  /* back-pressure catch-up cap while unmuted real PCM waits in hp_sink: prevents
-                                       * 150-400 ms RF fades (audio_tx_q full) from ratcheting the sink buffer empty */
+#define HP_BP_CREDIT_MS       1000u /* back-pressure catch-up cap while unmuted real PCM waits in hp_sink: prevents
+                                       * multi-fade RF episodes (field bt.log 2026-12-08: 827 ms clipped at 240 ms)
+                                       * from ratcheting the sink's internal jitter buffer down to empty */
 #define HP_LAT_MS             150u  /* used until the sink sends a delay report */
-#define HP_STALL_MS           800u
+#define HP_STALL_MS           2500u /* > sub-second/2 s body-shadow RF fades (no premature 0406 disconnect), < 4 s */
 #define HP_SPEECH_BP          24u   /* per-packet bitpool for sources <= 16 kHz (177 kbps SBC; halves packet rate) */
 #define HP_FPP_MAX            15u   /* 4-bit frame count in the A2DP SBC media payload header */
 #define HP_DOWN_PKTS_MAX      10u   /* BTA a2d_list <= 1, L2CAP <= 5, controller <= 4 credits (rev 3) */
@@ -92,6 +94,7 @@ typedef struct {
     hp_tx_ops_t ops;
     hp_sink_t  *sink;
     hp_tx_tun_t tun;          /* effective values */
+    uint16_t clip_pkts;       /* real-audio packet equivalents clipped at HP_BP_CREDIT_MS (0 B padding slot) */
     /* configuration (BTC) */
     hp_sbc_cfg_t cfg, cfg_next;
     uint8_t  cfg_valid, cfg_pending;
@@ -99,8 +102,7 @@ typedef struct {
     uint32_t audio_mtu, conn_rate, spf;   /* spf = PCM frames per SBC frame */
     uint32_t fpp, frame_len_max, tick_ms_eff;
     /* pacer (BTC) */
-    uint8_t  started, send_failing, stalled;   /* send_failing: send() refused since send_fail_us (stall after
-                                                 * stall_ms) */
+    uint8_t  started, send_failing, stalled, bp_blocked; /* bp_blocked: prior tick ended with unspent real credit */
     int64_t  send_fail_us;
     int64_t  last_us;
     uint64_t credit;          /* PCM frames x 1e6 (exact integer credit) */

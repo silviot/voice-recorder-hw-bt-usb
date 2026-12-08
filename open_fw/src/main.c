@@ -284,7 +284,7 @@ static uint32_t g_hp_quiet_since_ms;   /* headset connected, nothing streaming, 
  * the top of the loop (not from inside bt_bg_stop: stack depth); never while a recording is open or the REC switch is
  * on, never while audio plays. */
 #if OPENFW_LOGS
-#define BT_LOG_MIDSESSION_BYTES 3072u
+#define BT_LOG_MIDSESSION_BYTES 2048u
 static openfw_bt_log_pos_t g_btlog_pos;   /* the ring position already in bt.log */
 static openfw_bt_log_keep_t g_btlog_keep OPENFW_NOINIT;   /* g_btlog_pos, kept across a soft reboot */
 static uint8_t  g_btlog_dirty;       /* a Bluetooth session ran since the last append */
@@ -329,9 +329,25 @@ static void bt_log_service(int rec_active)
         bt_log_flush();
     }
 }
+
+static void bt_log_track_boundary(void)
+{
+    if ((g_bt_bg.active || bt_hp_active()) &&
+        (uint32_t)(g_openfw_log.write_idx - g_btlog_pos.widx) >= BT_LOG_MIDSESSION_BYTES &&
+        !recorder_is_active() && !keys_read_rec_switch() && !audio_dac_is_busy()) {
+        bt_status_t st;
+        bt_xrec_get_status(&st);
+        if (!st.spp_open && !st.xfer_active) {
+            g_btlog_dirty = 1u;
+            bt_log_flush();
+            g_btlog_dirty = 1u;
+        }
+    }
+}
 #else
 static void bt_log_flush(void) {}
 static void bt_log_service(int rec_active) { (void)rec_active; }
+static void bt_log_track_boundary(void) {}
 #endif
 
 static int bt_bg_busy_for_poweroff(uint32_t now_ms)
@@ -877,7 +893,8 @@ int bt_lowbatt_poll(uint32_t now)
 #include "../bt_port/hp_tx_bd.h"
 static struct {
     uint32_t at, hb_at;
-    uint32_t pkts, pads, late, cs, lost, dry, rs, fl;
+    uint32_t pkts, pads, late, cs, lost, dry, rs, fl, nocp;
+    uint16_t clip;
 } g_hh;
 
 void bt_hp_health(uint32_t now, int ev, int hs)
@@ -892,22 +909,26 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     aout_stats_t a;
     aout_get_stats(&a);
     if (t->st.pkts < g_hh.pkts || t->st.pad_pkts < g_hh.pads || t->st.tick_late < g_hh.late ||
-        t->st.can_send_no < g_hh.cs || t->st.tx_lost_sbc < g_hh.lost) {
-        g_hh.pkts = g_hh.pads = g_hh.late = g_hh.cs = g_hh.lost = 0u;   /* a new session reset hp_tx's counters */
+        t->st.can_send_no < g_hh.cs || t->st.tx_lost_sbc < g_hh.lost || t->st.nocp_gap_max_ms < g_hh.nocp) {
+        g_hh.pkts = g_hh.pads = g_hh.late = g_hh.cs = g_hh.lost = g_hh.nocp = 0u;
+        g_hh.clip = 0u;   /* a new session reset hp_tx's counters */
     }
     uint32_t d_pk = t->st.pkts - g_hh.pkts, d_pad = t->st.pad_pkts - g_hh.pads, d_late = t->st.tick_late - g_hh.late;
     uint32_t d_cs = t->st.can_send_no - g_hh.cs, d_lost = t->st.tx_lost_sbc - g_hh.lost;
+    uint32_t d_clip = (uint16_t)(HP_LD(&t->clip_pkts) - g_hh.clip);
     uint32_t d_dry = a.dac_dry - g_hh.dry, d_rs = a.dac_resync_frames - g_hh.rs, d_fl = a.early_flips - g_hh.fl;
+    int nocp_up = t->st.nocp_gap_max_ms > g_hh.nocp && t->st.nocp_gap_max_ms >= 250u;
     if (ev == 3) {
         g_hh.at = now ? now : 1u;     /* the first tick after the resume waits its 10 s */
         goto baselines;
     }
     if (ev == 0) {
         g_hh.at = now ? now : 1u;
-        int trouble = (d_pad | d_late | d_cs | d_lost | d_dry | d_rs | d_fl) != 0u;
+        int trouble = (d_pad | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u || nocp_up;
         int beat = bt_hp_streaming() && (g_hh.hb_at == 0u || (uint32_t)(now - g_hh.hb_at) >= 300000u);
         if (!trouble && !beat) {
             g_hh.pkts = t->st.pkts;   /* quiet stretch: the next line counts from here */
+            g_hh.nocp = t->st.nocp_gap_max_ms;
             return;
         }
     }
@@ -925,6 +946,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" late=");  openfw_log_u32(d_late);
     openfw_log_puts(" cs=");    openfw_log_u32(d_cs);
     openfw_log_puts(" lost=");  openfw_log_u32(d_lost);
+    openfw_log_puts(" cl=");    openfw_log_u32(d_clip);
     openfw_log_puts(" dry=");   openfw_log_u32(d_dry);
     openfw_log_puts(" rs=");    openfw_log_u32(d_rs);
     openfw_log_puts(" fl=");    openfw_log_u32(d_fl);
@@ -942,6 +964,8 @@ baselines:
     g_hh.late = t->st.tick_late;
     g_hh.cs   = t->st.can_send_no;
     g_hh.lost = t->st.tx_lost_sbc;
+    g_hh.clip = HP_LD(&t->clip_pkts);
+    g_hh.nocp = t->st.nocp_gap_max_ms;
     g_hh.dry  = a.dac_dry;
     g_hh.rs   = a.dac_resync_frames;
     g_hh.fl   = a.early_flips;
@@ -5895,6 +5919,9 @@ static void apm_player_tick(uint32_t now_ms)
         g_poweroff_activity_ms = now_ms;
 #endif
     } else if (!recorder_is_active()) {
+#if OPENFW_BT_HP
+        bt_log_service(0);
+#endif
         auto_poweroff_poll(UI_SCR_PLAYER, 0, 0);
     }
     if (!openfw_player_audio_started()) {
@@ -6063,6 +6090,11 @@ static uint32_t apm_file_store_pos(const ui_file_entry_t *f, int ended)
 static void apm_end_track(int rc)
 {
     g_ui.play_tick_cb = 0;
+#if OPENFW_BT_HP
+    if (rc != 2) {
+        bt_log_track_boundary();
+    }
+#endif
     if (!g_apm.active) {
         return;
     }

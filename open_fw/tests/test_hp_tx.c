@@ -556,7 +556,7 @@ static void test_stall_watchdog(void)
     run_ms(1000, 1);
     F.nocp_stop = 1;   /* link dead, no detach */
     int fired_ms = -1;
-    for (int ms = 0; ms < 3000; ms += 10) {
+    for (int ms = 0; ms < (int)HP_STALL_MS + 1000; ms += 10) {
         run_ms(10, 1);
         if (fired_ms < 0 && g_events) fired_ms = ms;
     }
@@ -619,7 +619,43 @@ static void test_rf_backpressure_and_watchdog(void)
     CHECK(saw_nudge, "hp_tx_needs_nudge must fire when room == 0 under back-pressure");
     CHECK(g_events == 0 && T.st.stalls == 0, "unexpected stall (%d)", g_events);
     CHECK(T.st.pad_pcm == 0, "ring starved (%u)", T.st.pad_pcm);
+    CHECK(HP_LD(&T.clip_pkts) == 0u, "unexpected clipped packets (%u)", HP_LD(&T.clip_pkts));
     CHECK(fabs(err) < 0.01, "RF fades lost %.2f %% of stream (sink buffer ratcheted down)", err * 100.0);
+
+    /* Field bt.log 2026-12-08 t=993..1013: deeper multi-fade RF episode (8 x 850 ms fades + rapid back-to-back 350 ms
+     * fades separated by only 120 ms, with 6 downstream slots = 1 a2d_list + 5 L2CAP): must neither fire a premature
+     * 800 ms 0406 stall disconnect nor clip pacing credit (old 240 ms / 2 pkt/tick lost 31 packets = 827 ms). */
+    setup(16000, 1, 48000, 10, 35, &tun, 1500, 6);
+    run_ms(500, 1);
+    s0 = T.sent_sbc;
+    for (int k = 0; k < 6; k++) {
+        F.nocp_stop = 1;
+        run_ms(850, 1);
+        F.nocp_stop = 0;
+        run_ms(350, 1);
+        F.nocp_stop = 1;
+        run_ms(350, 1);
+        F.nocp_stop = 0;
+        run_ms(450, 1);
+    }
+    run_ms(500, 1);
+    got = T.sent_sbc - s0;
+    want = expected_frames(12.5, 48000);
+    err = (got - want) / want;
+    printf("  RF multi-fade (6 x [850 ms + 350 ms] fades): %.0f / %.0f SBC frames (%+.2f %%), stalls %u, clip %u, pads %u\n",
+           got, want, err * 100.0, T.st.stalls, HP_LD(&T.clip_pkts), T.st.pad_pcm);
+    CHECK(g_events == 0 && T.st.stalls == 0, "premature 0406 stall on 850 ms RF fade (%d)", g_events);
+    CHECK(HP_LD(&T.clip_pkts) == 0u, "multi-fade clipped %u packets", HP_LD(&T.clip_pkts));
+    CHECK(T.st.pad_pcm == 0, "multi-fade starved ring (%u)", T.st.pad_pcm);
+    CHECK(fabs(err) < 0.01, "multi-fade lost %.2f %% of stream", err * 100.0);
+
+    /* An extreme stall beyond HP_BP_CREDIT_MS + queue (~1.5 s, still < HP_STALL_MS) counts clipped packets in clip_pkts. */
+    F.nocp_stop = 1;
+    run_ms(1600, 1);
+    CHECK(HP_LD(&T.clip_pkts) > 0u, "clip_pkts must record credit clipped past HP_BP_CREDIT_MS");
+    CHECK(g_events == 0 && !T.stalled, "1.6 s fade stayed below HP_STALL_MS (%u ms)", HP_STALL_MS);
+    F.nocp_stop = 0;
+    run_ms(500, 1);
 
     /* Seek / flush while holding elevated back-pressure credit must clamp credit back to credit_max. */
     F.nocp_stop = 1;
@@ -640,7 +676,7 @@ static void test_rf_backpressure_and_watchdog(void)
     F.nocp_stop = 1;
     hp_tx_on_nocp(&T, 8);  /* signalling NOCPs clamp acked_sbc == deq_sbc -> down_sbc == 0 */
     int fired_ms = -1;
-    for (int ms = 0; ms < 2500; ms += 10) {
+    for (int ms = 0; ms < (int)HP_STALL_MS + 1000; ms += 10) {
         run_ms(10, 1);
         if (fired_ms < 0 && g_events) fired_ms = ms;
     }

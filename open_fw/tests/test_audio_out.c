@@ -97,23 +97,51 @@ static int16_t g_ring[16384];   /* 32 KiB heap-like ring (BOTH) */
 static hp_txq_stat_t g_st;
 static struct { int64_t done; uint16_t nf; } g_inflight[256];
 static int g_ih, g_in;
+static uint16_t g_txq_nf[32];
+static int g_qh, g_qn, g_down_cap;
 static int g_ready = 1, g_start_req;
 static uint32_t g_acked_sbc;
 static int64_t f_now(void *c) { (void)c; return g_now; }
 static void *f_alloc(void *c, uint32_t len, uint8_t **d) { (void)c; uint8_t *b = malloc(len); *d = b; return b; }
 static void f_free(void *c, void *b) { (void)c; free(b); }
+static void stack_deq_to_down(void)
+{
+    while (g_qn > 0 && (g_down_cap <= 0 || g_in < g_down_cap)) {
+        uint16_t nf = g_txq_nf[g_qh];
+        g_qh = (g_qh + 1) % 32;
+        g_qn--;
+        g_st.deq_pkts++;
+        g_st.deq_sbc += nf;
+        g_inflight[(g_ih + g_in) % 256].done = g_now + g_delay_us;
+        g_inflight[(g_ih + g_in) % 256].nf = nf;
+        g_in++;
+    }
+}
 static int f_send(void *c, void *b, uint32_t len, uint16_t nf, uint32_t ts)
 {
     (void)c; (void)len; (void)ts;
     free(b);
-    g_st.enq_pkts++; g_st.enq_sbc += nf; g_st.deq_pkts++; g_st.deq_sbc += nf;   /* straight downstream */
-    g_inflight[(g_ih + g_in) % 256].done = g_now + g_delay_us;
-    g_inflight[(g_ih + g_in) % 256].nf = nf;
-    g_in++;
+    g_st.enq_pkts++; g_st.enq_sbc += nf;
+    g_txq_nf[(g_qh + g_qn) % 32] = nf;
+    g_qn++;
+    stack_deq_to_down();
     return HP_SEND_OK;
 }
-static void f_stat(void *c, hp_txq_stat_t *s) { (void)c; *s = g_st; s->qlen = 0; }
-static uint32_t f_drop(void *c) { (void)c; return 0; }
+static void f_stat(void *c, hp_txq_stat_t *s) { (void)c; *s = g_st; s->qlen = (uint32_t)g_qn; }
+static uint32_t f_drop(void *c)
+{
+    (void)c;
+    uint32_t fl = 0;
+    while (g_qn > 0) {
+        uint16_t nf = g_txq_nf[g_qh];
+        g_qh = (g_qh + 1) % 32;
+        g_qn--;
+        g_st.flushed_pkts++;
+        g_st.flushed_sbc += nf;
+        fl += nf;
+    }
+    return fl;
+}
 static const hp_tx_ops_t k_ops = { f_now, NULL, f_alloc, f_free, f_send, f_stat, f_drop, NULL, NULL };
 static int link_ready(void) { return g_ready; }
 static void link_start(void) { g_start_req++; }
@@ -122,12 +150,14 @@ static const aout_bt_link_t k_link = { link_ready, link_start };
 static int g_nocp_hold;
 static void stack_run(void)
 {
-    if (g_nocp_hold) return;
-    while (g_in && g_inflight[g_ih].done <= g_now) {
-        g_acked_sbc += g_inflight[g_ih].nf;
-        hp_tx_on_nocp(&T, 1);
-        g_ih = (g_ih + 1) % 256; g_in--;
+    if (!g_nocp_hold) {
+        while (g_in && g_inflight[g_ih].done <= g_now) {
+            g_acked_sbc += g_inflight[g_ih].nf;
+            hp_tx_on_nocp(&T, 1);
+            g_ih = (g_ih + 1) % 256; g_in--;
+        }
     }
+    stack_deq_to_down();
 }
 
 /* source: a ramp so that every frame's value identifies it (index mod 32768) */
@@ -147,7 +177,7 @@ static void write_some(uint8_t ch)
 static void setup_bt_ring(uint32_t ring_bytes)
 {
     memset(&g_st, 0, sizeof(g_st));
-    g_ih = g_in = 0; g_acked_sbc = 0;
+    g_ih = g_in = 0; g_qh = g_qn = 0; g_acked_sbc = 0;
     hp_sink_init(&S, g_ring, ring_bytes);
     hp_tx_init(&T, &k_ops, &S, NULL);
     hp_sbc_cfg_t c = { 48000, HP_SBC_JOINT_STEREO, 16, 8, HP_SBC_LOUDNESS, 2, 35 };
@@ -855,9 +885,10 @@ static void test_lockstep_drift_and_dry(void)
 /* Field bt.log 2026-12-07 t=2167..2369: 16 kHz mono audiobook in HEADPHONES + jack (route BOTH) over 16 KiB ring.
  * Repeated 250 ms RF retransmission bursts spike p.inflight to ~8-9 packets (~3600 source frames) before NOCPs burst
  * back. pump_dac must NOT flip early 0 -> 1 -> 0 (fl=132 in field log) or starve the DAC (dry=16 in field log). */
-static void test_rf_jitter_case(int64_t delay_us, int hold_ms)
+static void test_rf_jitter_case(int64_t delay_us, int hold_ms, int down_cap)
 {
     g_delay_us = delay_us;
+    g_down_cap = down_cap;
     setup_bt_ring(16384u);
     aout_bt_attach(&T, &S, &k_link, 0);
     aout_set_mode(AOUT_MODE_HEADPHONES);
@@ -884,9 +915,9 @@ static void test_rf_jitter_case(int64_t delay_us, int hold_ms)
         run_ms(1000 - hold_ms, 1);
     }
     aout_get_stats(&s1);
-    printf("  RF jitter (16 kHz mono, link %d ms, 10 x %d ms NOCP holds): early_flips %u, dac_dry %u (%u ms), pads %u\n",
-           (int)(delay_us / 1000), hold_ms, s1.early_flips - s0.early_flips, s1.dac_dry - s0.dac_dry, g_dac_dry_ms,
-           T.st.pad_pcm - pad0);
+    printf("  RF jitter (16 kHz mono, link %d ms, down_cap %d, 10 x %d ms NOCP holds): early_flips %u, dac_dry %u (%u ms), pads %u\n",
+           (int)(delay_us / 1000), down_cap, hold_ms, s1.early_flips - s0.early_flips, s1.dac_dry - s0.dac_dry,
+           g_dac_dry_ms, T.st.pad_pcm - pad0);
     CHECK(s1.early_flips == s0.early_flips, "RF jitter flipped early (%u flips)", s1.early_flips - s0.early_flips);
     CHECK(s1.dac_dry == s0.dac_dry, "RF jitter ran DAC dry (%u edges, %u ms)", s1.dac_dry - s0.dac_dry, g_dac_dry_ms);
     CHECK(T.st.pad_pcm == pad0, "RF jitter starved headset (%u)", T.st.pad_pcm - pad0);
@@ -896,12 +927,16 @@ static void test_rf_jitter_case(int64_t delay_us, int hold_ms)
     aout_set_src_channels(2);
     g_jch = 2;
     g_delay_us = DELAY_US;
+    g_down_cap = 0;
 }
 
 static void test_rf_jitter_no_flip_or_dry(void)
 {
-    test_rf_jitter_case(60000, 250);   /* 60 ms link + 250 ms RF bursts */
-    test_rf_jitter_case(15000, 320);   /* 15 ms silicon link (q=6144/8970) + 320 ms RF bursts */
+    test_rf_jitter_case(60000, 250, 0);   /* 60 ms link + 250 ms RF bursts */
+    test_rf_jitter_case(15000, 320, 0);   /* 15 ms silicon link (q=6144/8970) + 320 ms RF bursts */
+    /* Field bt.log 2026-12-08 t=1003..1013: bounded downstream (1 a2d_list + 5 L2CAP = 6) + 4-pkt audio_tx_q fills to
+     * room == 0 during 480 ms NOCP stalls (bp_src > eff_after; old pump_dac hit bh=0 tr=171 and dry=39). */
+    test_rf_jitter_case(15000, 480, 6);
 }
 
 int main(void)

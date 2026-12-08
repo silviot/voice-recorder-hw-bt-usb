@@ -355,8 +355,12 @@ static void pump_dac(void)
             }
         }
         uint32_t bp_src = hp_tx_app_bp_frames(g_ao.tx);
-        uint32_t adj_after = eff_after > bp_src ? eff_after - bp_src : 0u;
-        uint32_t behind = adj_after > q_dac ? adj_after - q_dac : 0u;
+        /* Virtual unblocked ring depth ahead of (rd + bp_src): invariant across both room == 0 back-pressure stalls
+         * (rd frozen while bp_src grows at 1x) and catch-up bursts (q_ring and bp_src drop together), so long RF
+         * stalls (> eff_after, field bt.log 2026-12-08 t=1003 nocp=319 bh=0 tr=171 dry=39) let tap_rd advance smoothly
+         * into buffered PCM instead of brick-walling at rd and starving the DAC. */
+        uint32_t v_q_ring = q_ring > bp_src ? q_ring - bp_src : 0u;
+        uint32_t behind = eff_after > q_dac ? eff_after - q_dac : 0u;
         uint32_t most = (g_ao.mode == AOUT_MODE_HEADPHONES) ? hp_trail_max(s) : s->cap / 2u;
         uint32_t nom_after = lat_src + rate / 25u;
         uint32_t nom_behind = nom_after > 2u * AOUT_TAP_FRAMES ? nom_after - 2u * AOUT_TAP_FRAMES : 0u;
@@ -379,13 +383,14 @@ static void pump_dac(void)
             if (behind > most) {
                 behind = most;
             }
-            hold = q_ring + behind;
+            hold = v_q_ring + behind;
         }
         if ((uint8_t)early != g_ao.st.last_early) {
             g_ao.st.last_early = (uint8_t)early;
             g_ao.st.early_flips++;
         }
         uint32_t trail = lag > q_ring ? lag - q_ring : 0u;
+        uint32_t v_trail = lag > v_q_ring ? lag - v_q_ring : 0u;
         g_ao.st.last_behind = behind;
         g_ao.st.last_trail  = trail;
         if (q_dac == 0u && !g_ao.muted && !s_dac_was_dry) {
@@ -405,14 +410,14 @@ static void pump_dac(void)
                 return;
             }
             if (!early && q_dac == 0u) {
-                /* Starting from dry in step (R1): feed up to a full chunk from trail (never past the headset's
-                 * reader) instead of a tiny excess n, so slot 0 does not immediately underrun; the next pass then
-                 * tops up slot 1 via the branch below. */
-                want = trail < AOUT_TAP_FRAMES ? trail : AOUT_TAP_FRAMES;
-            } else if (q_dac > 0u && q_ring > 0u && n < AOUT_TAP_FRAMES) {
-                if (!early && q_dac <= AOUT_TAP_FRAMES && trail >= AOUT_TAP_FRAMES) {
-                    /* Down to the active slot (R1): keep 2 full slots queued from trail (moving frames from tap to
-                     * DAC preserves trail + q_dac, i.e. alignment, and never overtakes the headset's reader). */
+                /* Starting from dry in step (R1): feed up to a full chunk from v_trail (never past the virtual
+                 * headset reader) instead of a tiny excess n, so slot 0 does not immediately underrun; the next pass
+                 * then tops up slot 1 via the branch below. */
+                want = v_trail < AOUT_TAP_FRAMES ? v_trail : AOUT_TAP_FRAMES;
+            } else if (q_dac > 0u && v_q_ring > 0u && n < AOUT_TAP_FRAMES) {
+                if (!early && q_dac <= AOUT_TAP_FRAMES && v_trail >= AOUT_TAP_FRAMES) {
+                    /* Down to the active slot (R1): keep 2 full slots queued from v_trail (moving frames from tap to
+                     * DAC preserves v_trail + q_dac, i.e. alignment, and never overtakes the virtual reader). */
                     want = AOUT_TAP_FRAMES;
                 } else {
                     return;   /* coalesce into full 512-frame chunks so the 4 DMA slots are not fragmented */
@@ -420,7 +425,7 @@ static void pump_dac(void)
             } else {
                 want = n < AOUT_TAP_FRAMES ? n : AOUT_TAP_FRAMES;
             }
-        } else if (!early && q_dac > 0u && q_dac <= AOUT_TAP_FRAMES && trail >= AOUT_TAP_FRAMES) {
+        } else if (!early && q_dac > 0u && q_dac <= AOUT_TAP_FRAMES && v_trail >= AOUT_TAP_FRAMES) {
             /* Lockstep top-up with hysteresis (R1): moving a full chunk from tap to DAC leaves trail + q_dac
              * (alignment) unchanged and keeps 2 slots queued so a slightly fast DAC clock does not repeatedly run
              * dry at q_dac == 0; capped by behind so the tap never overtakes the headset reader. Beyond the
