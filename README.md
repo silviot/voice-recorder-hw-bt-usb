@@ -1,22 +1,24 @@
 # Open-source firmware for the SL6801 voice recorder
 
-`open_fw` replaces the factory application on the Smartlink SL6801 clip-on voice recorder (tested on **HW_76 / HW-A1**, [example device](https://de.aliexpress.com/item/1005013194457743.html)). Slide the record switch to capture audio from the two microphones; copy recordings over USB-C or sync them with a paired phone over Classic Bluetooth. The stock bootloader and per-device calibration data stay in place.
+Slide a switch to record, then copy the WAV file to your computer over USB or sync it to a paired phone over Bluetooth. `open_fw` is the **firmware** — the program running inside the recorder — that makes those steps work. It replaces the factory application on the Smartlink SL6801 clip-on recorder (tested on **HW_76 / HW-A1**, [example device](https://de.aliexpress.com/item/1005013194457743.html)).
 
-**Start here:** [Try it without hardware](#quick-start) · [Device controls](#physical-controls--hardware-layout) · [Build and test](open_fw/README.md#build--test-commands) · [Documentation index](docs/README.md)
+**New to firmware? [Make your first recording in a browser](docs/FIRST_RECORDING.md).** No hardware or C toolchain needed. You’ll make a WAV file, see which parts of the demo are JavaScript and which run on the real device, and find the code behind the record switch.
+
+**Already know your way around?** [Quick start](#quick-start) · [Device controls](#physical-controls--hardware-layout) · [Build and test](open_fw/README.md#build--test-commands) · [Documentation index](docs/README.md)
 
 ## Project status
 
 | On the HW_76 | What the firmware does |
 | --- | --- |
-| Recording | Boot straight into recording when the slide switch is active. Capture mono or stereo WAV to exFAT, with automatic gain protection, selectable DSP, optional voice activation, periodic WAV checkpoints and a 2 GiB auto-split. |
-| Playback | Browse Recordings, Books and Music. Play PCM/IMA-ADPCM WAV, MP3 and AAC-LC M4A/M4B, including embedded chapters and optional `.cwx` timed captions. [Resume behavior differs by library.](open_fw/README.md#playback-and-resume) |
-| USB | OpenFW disk mode (`1209:0001`) exposes the card as mass storage. Host tools can also read diagnostics and set the clock without a UART cable. |
-| Bluetooth | The default build includes two distinct Classic modes: MITM-protected pairing for [+XREC v5 phone sync](docs/XREC_PROTOCOL.md), including transfers during recording, and A2DP/AVRCP headphone playback. See the [HW_76 session results](docs/BT_HW_RESULTS.md) for measurements and outstanding observations. |
-| Display | LVGL v9.2.2 renders a 160 × 80 landscape UI on CPU1. CPU0 owns storage and publishes snapshots; the renderer never opens files. |
+| Recording | Start recording at power-on if the switch is already on. Save mono or stereo WAV to the memory card. The recorder can adjust the microphone gain, filter the sound, or record only when it hears a voice. It periodically saves progress and starts a new file at 2 GiB. |
+| Playback | Browse Recordings, Books and Music. Play WAV, MP3 and AAC-LC M4A/M4B files, including audiobook chapters and optional word-timed captions. [How each library remembers your place](open_fw/README.md#playback-and-resume) |
+| USB | In disk mode, the recorder shows up on a computer like a USB drive. [Host tools](tools/README.md) can also read diagnostic logs and set its clock over the same cable. |
+| Bluetooth | Pair with a phone to [sync files](docs/XREC_PROTOCOL.md), even during recording, or switch modes to play audio through wireless headphones. See the [hardware test results](docs/BT_HW_RESULTS.md) for what’s been measured. |
+| Display | The chip has two processor cores. One handles sound and storage; the other draws the menus and live sound display on the 160 × 80 screen. |
 
 ## Quick Start
 
-Run commands from the **repository root** on Linux. Only packaging, ARM QEMU and physical-device workflows need local factory dumps.
+Run commands from the **repository root** (the folder containing this README). The build instructions below target Linux. Trying the browser demo or compiling the application does not require a backup of the factory firmware.
 
 ### Try the firmware in a browser
 
@@ -57,27 +59,30 @@ sudo python3 tools/dev_cycle.py flash
 
 `flash` uses **`dumps/firmware_2M_openfw.bin`**, not a raw write of the entire chip. It can reboot an existing OpenFW device from USB disk mode into DFU. It invalidates `0x00D000` first, programs and verifies the FIRM payload from `0x00E000`, then writes the header sector **last**. Stage-1 `HLKJ` and `PSMP` NVRAM are outside the write range. Keep logging enabled on developer hardware.
 
+![Flash update in three steps: erase the boot header, write and verify the application while the header stays invalid, then write and verify the header.](docs/assets/header-last.svg)
+
+Think of the header as the bootloader’s directions for finding the application. While those directions are missing, a reset takes the recorder back to USB recovery mode (`301a:2800`) instead of starting a half-written program. This update changes the recorder’s internal flash, not the card holding your recordings.
+
 ### Copy recordings or load media
 
 Enter USB disk mode and run `python3 tools/usb_sync.py --dest ~/Recordings/HW_76` to copy `/record/` and matching transcripts with SHA-256 verification. The default leaves originals on the card. To go the other direction, use the [audiobook, music and meeting importers](tools/README.md#importing-media-for-playback). Unmount the volume on the host before leaving USB disk mode.
 
 ## The Hardware & UI
 
-| The Device (`HW_76` / `HW-A1`) | Original Factory Software (QEMU) | `open_fw` Home Screen (QEMU) |
-| :---: | :---: | :---: |
-| <img src="docs/assets/device_photo.png" alt="Clip-on SL6801 voice recorder product photo" width="175"/><br/>*Front & side hardware profile* | <img src="docs/assets/stock_firmware_screen.png" alt="Original stock firmware UI captured in QEMU" width="320"/><br/>*Stock `pen133_2.0.65` UI (captured in QEMU)* | <img src="docs/assets/openfw_qemu_home.png" alt="open_fw Home screen captured in QEMU" width="300"/><br/>*`open_fw` LVGL v9.2.2 landscape UI (captured in QEMU)* |
+One LCD, two orientations. On the left are eight stock firmware screens captured in QEMU; on the right are OpenFW’s Home, Recording, Recordings and USB screens. Each stock panel is **160 × 320** pixels in the image; each OpenFW panel is **320 × 160**. They share one image so they stay at the same magnification when the page resizes.
+
+![Eight portrait stock menu screens beside four landscape OpenFW screens at the same zoom](docs/assets/firmware_comparison.png)
 
 ### Full `open_fw` UI Showcase
 
-Every screen below is rendered directly by the real compiled `open_fw` C firmware (LVGL v9.2.2 + EEZ Studio + ST7735S LCDC driver, captured via `make -C open_fw test-host`):
+The recording screen shows the spectrogram the firmware drew while recording the [Cassini mission-end clip](web_emu/samples/cassini-final-moments.wav) in the browser emulator. The other OpenFW screens were rendered by the native UI tests. See [how to reproduce the captures](docs/EMULATOR_GUIDE.md#reproducing-the-readme-galleries).
 
-<p align="center">
-  <img src="docs/assets/openfw_ui_showcase.png" alt="Cassini OpenFW 12-screen UI showcase rendered from real firmware code" width="900"/>
-</p>
+![Twelve OpenFW screens, including the live Cassini recording, player, transcript, settings and USB disk](docs/assets/openfw_ui_showcase.png)
 
 ### Physical Controls & Hardware Layout
 
 <p align="center">
+  <img src="docs/assets/device_photo.png" alt="Front and side of the clip-on recorder" width="155"/>
   <img src="docs/assets/device_manual_buttons.png" alt="Voice recorder manual diagram showing all buttons and ports" width="760"/>
 </p>
 

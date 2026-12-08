@@ -122,6 +122,42 @@ To inspect or screenshot the **original factory firmware** (`dumps/firmware_2M.b
 python3 tools/run_stock_qemu.py --wait-sec 2.5 --out /tmp/stock_ui.png
 ```
 
+### Reproducing the README galleries
+
+The [stock tour](assets/stock_firmware_screen.png) captures eight menu states from a running QEMU session. With the stock emulator inputs prepared (`rom.bin`, `rom_stub.bin` and a disposable `sd.img` under `/tmp/sl6801_stock_emu/`), run:
+
+```bash
+python3 tools/run_stock_qemu.py --tour --scale 2 --out docs/assets/stock_firmware_screen.png
+```
+
+The [recording frame](assets/openfw_cassini_recording.png) is the emulator’s **native 160 × 80 LCD canvas**, not a plot drawn from the audio file. To retake it without a physical microphone, decode the bundled clip to PCM, start the web emulator, and launch a fresh Chromium session with that WAV as its microphone:
+
+```bash
+ffmpeg -y -i web_emu/samples/cassini-final-moments.wav -ac 1 -ar 48000 -c:a pcm_s16le /tmp/cassini-mic.wav
+python3 web_emu/serve.py
+# In another terminal (use your Chromium executable):
+chromium --user-data-dir="$(mktemp -d)" --use-fake-device-for-media-stream \
+  --use-fake-ui-for-media-stream --use-file-for-fake-audio-capture=/tmp/cassini-mic.wav \
+  http://127.0.0.1:8080/
+```
+
+Leave **Mic Input** on **Live Browser Mic**, click the page, and confirm the mic status says **Live browser mic active** (not *Simulated voice*). Slide **REC** on. After a few seconds of speech, run this in the page’s developer console to save the LCD without the surrounding browser controls:
+
+```js
+const a = document.createElement('a');
+a.download = 'openfw_cassini_recording.png';
+a.href = document.querySelector('#lcd').toDataURL();
+a.click();
+```
+
+Put the result in `docs/assets/`. To rebuild the comparison and showcase from the checked-in captures, only the native UI test sheet is needed (no stock dumps, QEMU or microphone). The compositor uses Pillow and the DejaVu Sans font:
+
+```bash
+make -C open_fw fetch-lvgl
+make -C open_fw test-host
+python3 open_fw/tools/build_doc_gallery.py /tmp/sl6801_openfw/ui_all_screens_bt.ppm
+```
+
 ---
 
 ## 7. Zero-Flash Live Hardware Preview (SRAM Experiments)

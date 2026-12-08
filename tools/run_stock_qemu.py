@@ -12,7 +12,7 @@ patch set to pen133_2.0.65 addresses:
      GDB RSP when the CPU hits the ViewTask creation call at 0x00CE9BA8.
 
 Usage:
-    python3 tools/run_stock_qemu.py --out docs/assets/stock_firmware_screen.png
+    python3 tools/run_stock_qemu.py --tour --out docs/assets/stock_firmware_screen.png
 
 SPDX-License-Identifier: MIT
 """
@@ -273,7 +273,7 @@ def fb_to_image(fb: bytes, scale: int) -> tuple[Image.Image, Image.Image]:
 
 
 def run_tour(emu_dir: Path, patched_flash: Path, scale: int, vbus: str, out_path: Path) -> int:
-    """Boot stock pen133_2.0.65, navigate via QMP KADC keys, and save a 4-panel UI strip."""
+    """Boot stock pen133_2.0.65, navigate via QMP KADC keys, and save an eight-panel contact sheet."""
     gdb_port = run_qemu.free_tcp_port()
     qmp_port = run_qemu.free_tcp_port()
     machine = (
@@ -330,21 +330,26 @@ def run_tour(emu_dir: Path, patched_flash: Path, scale: int, vbus: str, out_path
         gdb.continue_for(2.0)
         snap("Music (main menu)")
 
-        # 2. Navigate RIGHT x2 -> Recorder
+        # Visit the next two main-menu tiles.
         press(KADC_RIGHT)
+        snap("Folder (main menu)")
         press(KADC_RIGHT)
         snap("Recorder (main menu)")
 
         # 3. Navigate RIGHT -> Bluetooth -> ENTER
         press(KADC_RIGHT)
+        snap("Bluetooth (main menu)")
         press(KADC_ENTER, wait=1.0)
         snap("Bluetooth (sub-screen)")
 
         # 4. BACK -> RIGHT -> Settings -> ENTER
         press(KADC_BACK, wait=0.8)
         press(KADC_RIGHT)
+        snap("Settings (main menu)")
         press(KADC_ENTER, wait=1.0)
         snap("Settings (sub-screen)")
+        press(KADC_ENTER, wait=1.0)
+        snap("Language")
 
         gdb.close()
         qmp.close()
@@ -355,14 +360,16 @@ def run_tour(emu_dir: Path, patched_flash: Path, scale: int, vbus: str, out_path
         if stderr:
             print("QEMU stderr tail:", stderr[-300:])
 
-    gap = 8
+    gap = 4 * scale
+    cols = 4
+    rows = (len(frames) + cols - 1) // cols
     w, h = frames[0].size
-    strip = Image.new("RGB", (w * len(frames) + gap * (len(frames) - 1), h), (20, 20, 24))
+    strip = Image.new("RGB", (cols * w + (cols - 1) * gap, rows * h + (rows - 1) * gap), (20, 20, 24))
     for i, im in enumerate(frames):
-        strip.paste(im, (i * (w + gap), 0))
+        strip.paste(im, ((i % cols) * (w + gap), (i // cols) * (h + gap)))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     strip.save(out_path)
-    print(f"Saved {len(frames)}-panel tour strip to {out_path} ({strip.width}x{strip.height})")
+    print(f"Saved {len(frames)}-panel tour sheet to {out_path} ({strip.width}x{strip.height})")
     return 0
 
 
@@ -372,7 +379,7 @@ def main() -> int:
     ap.add_argument("--wait-sec", type=float, default=2.5, help="Seconds to run after ViewTask starts")
     ap.add_argument("--scale", type=int, default=None, help="Integer zoom factor (default: 2 for --tour, 3 otherwise)")
     ap.add_argument("--vbus", choices=("off", "on"), default="off", help="PMU VBUS state (default: off)")
-    ap.add_argument("--tour", action="store_true", help="Navigate menus via QMP and compose a 4-screen horizontal strip")
+    ap.add_argument("--tour", action="store_true", help="Navigate menus via QMP and compose an eight-screen contact sheet")
     args = ap.parse_args()
 
     emu_dir = Path("/tmp/sl6801_stock_emu")

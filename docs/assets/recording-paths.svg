@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="354" viewBox="0 0 560 354" role="img" aria-labelledby="title desc">
+  <title id="title">One recording program, two places to run it</title>
+  <desc id="desc">Read down either column. The browser supplies a simulated switch and audio to the C recorder compiled as WebAssembly. The physical recorder supplies a switch and microphones to the same C recorder compiled for the chip. Both produce a WAV on their respective cards.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#35586b"/></marker>
+  </defs>
+  <style>
+    text { font-family: sans-serif; fill: #183746; text-anchor: middle; }
+    .heading { font-size: 21px; font-weight: bold; }
+    .label { font-size: 18px; }
+    .flow { stroke: #35586b; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+  <rect width="560" height="354" rx="12" fill="#f5f8fa"/>
+  <g class="heading"><text x="142" y="36">In your browser</text><text x="418" y="36">On the recorder</text></g>
+  <g fill="white" stroke="#9db2be">
+    <rect x="16" y="52" width="252" height="62" rx="8"/><rect x="292" y="52" width="252" height="62" rx="8"/>
+    <rect x="16" y="266" width="252" height="70" rx="8"/><rect x="292" y="266" width="252" height="70" rx="8"/>
+  </g>
+  <g class="label"><text x="142" y="78">REC control + browser</text><text x="142" y="101">mic or simulated voice</text>
+    <text x="418" y="78">Slide switch +</text><text x="418" y="101">microphones</text></g>
+  <g class="flow"><path d="M142 115v30"/><path d="M418 115v30"/></g>
+  <rect x="16" y="148" width="528" height="84" rx="8" fill="#194e54"/>
+  <text x="280" y="177" style="font-size:21px;font-weight:bold;fill:white">Same C recording code</text>
+  <path d="M280 190v28" stroke="#93babe"/>
+  <g class="label"><text x="142" y="212" style="fill:white">WebAssembly in a worker</text><text x="418" y="212" style="fill:white">ARM code on the chip</text></g>
+  <g class="flow"><path d="M142 233v30"/><path d="M418 233v30"/></g>
+  <g class="label"><text x="142" y="295">WAV on a virtual card</text><text x="142" y="319">in browser memory</text>
+    <text x="418" y="295">WAV on the recorder’s</text><text x="418" y="319">physical microSD card</text></g>
+</svg>

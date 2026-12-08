@@ -1,6 +1,6 @@
 # Documentation index
 
-For a first build or a browser demo, start with the [project quick start](../README.md#quick-start). Commands in the guides assume the repository root unless noted otherwise.
+**New to embedded development?** [Make your first recording in the browser](FIRST_RECORDING.md), then follow the switch, audio samples and file through the code. For build commands, go to the [project quick start](../README.md#quick-start). Commands in the guides assume the repository root unless noted otherwise.
 
 ## Use the recorder
 

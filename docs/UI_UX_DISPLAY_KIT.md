@@ -4,7 +4,7 @@ This document describes the display hardware, typography, 14-color dark-mode pal
 
 ![Cassini OpenFW 160x80 UI Showcase](assets/openfw_ui_showcase.png)
 
-*(Rendered directly by the real compiled `open_fw` LVGL v9.2.2 + EEZ Studio + ST7735S driver code via `make -C open_fw test-host`.)*
+The recording spectrogram uses the bundled Cassini mission audio captured in the browser emulator. The other panels use the native LVGL renderer. See the [capture recipe](EMULATOR_GUIDE.md#reproducing-the-readme-galleries).
 
 ---
 

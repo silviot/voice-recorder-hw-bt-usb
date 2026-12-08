@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="324" viewBox="0 0 540 324" role="img" aria-labelledby="title desc">
+  <title id="title">Why the boot header is written last</title>
+  <desc id="desc">Time runs down the page. First erase the header at 0x00D000. It stays invalid while the new application is written from 0x00E000 and verified. Only after that succeeds, write and verify the new header. A reset while the header is invalid returns to BootROM instead of starting a partial application.</desc>
+  <style>
+    text { font-family: sans-serif; fill: #183746; text-anchor: middle; }
+    .heading { font-size: 20px; font-weight: bold; }
+    .address { font-family: monospace; font-size: 16px; }
+    .label { font-size: 18px; }
+    .step { font-size: 18px; font-weight: bold; fill: white; }
+  </style>
+  <rect width="540" height="324" rx="12" fill="#f5f8fa"/>
+  <text x="168" y="32" class="heading">Boot header</text><text x="410" y="32" class="heading">Application</text>
+  <text x="168" y="56" class="address">0x00D000</text><text x="410" y="56" class="address">from 0x00E000</text>
+  <!-- One clock, two regions of the recorder's internal flash. -->
+  <path d="M30 91v186" stroke="#35586b" stroke-width="2"/>
+  <g fill="#35586b"><circle cx="30" cy="92" r="15"/><circle cx="30" cy="167" r="15"/><circle cx="30" cy="275" r="15"/></g>
+  <g class="step"><text x="30" y="98">1</text><text x="30" y="173">2</text><text x="30" y="281">3</text></g>
+  <rect x="58" y="72" width="220" height="40" rx="7" fill="white" stroke="#9db2be"/>
+  <text x="168" y="98" class="label">Erase header</text>
+  <rect x="58" y="119" width="220" height="111" rx="7" fill="#fff5de" stroke="#986725" stroke-dasharray="5 3"/>
+  <g class="label"><text x="168" y="154" font-weight="bold">Header stays invalid</text><text x="168" y="184">Reset here returns</text><text x="168" y="208">to BootROM</text></g>
+  <rect x="300" y="119" width="220" height="111" rx="7" fill="white" stroke="#9db2be"/>
+  <g class="label"><text x="410" y="163" font-weight="bold">Write application</text><text x="410" y="193">Read back and verify</text></g>
+  <path d="M410 231v44H284" fill="none" stroke="#35586b" stroke-width="2"/><path d="m286 270-9 5 9 5" fill="#35586b"/>
+  <text x="410" y="302" class="label">Only on success</text>
+  <rect x="58" y="248" width="220" height="54" rx="7" fill="#194e54"/>
+  <text x="168" y="281" class="label" style="fill:white">Write + verify header</text>
+</svg>

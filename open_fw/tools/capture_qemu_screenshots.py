@@ -3,7 +3,7 @@
 Capture a multi-screen tour of real Cassini OpenFW UI screens from the
 SL6801 QEMU emulator via QMP button injection (`kadc-raw-ch1`).
 
-Generates 3x-scaled 160x80 landscape PNGs (480x240) directly from the emulated
+Generates 2x-scaled 160x80 landscape PNGs (320x160) directly from the emulated
 ST7735S RGB565 framebuffer into docs/assets/:
   - openfw_qemu_home.png      (Home 4/5/6-tile launcher)
   - openfw_qemu_files.png     (Files browser with sample recordings)
@@ -347,7 +347,7 @@ def main() -> int:
     ap.add_argument("--flash", type=Path, default=REPO_ROOT / "dumps" / "firmware_2M_openfw.bin")
     ap.add_argument("--rom", type=Path, default=REPO_ROOT / "dumps" / "bootrom_384K.bin")
     ap.add_argument("--out-dir", type=Path, default=ASSETS_DIR)
-    ap.add_argument("--scale", type=int, default=3)
+    ap.add_argument("--scale", type=int, default=2)
     args = ap.parse_args()
 
     qemu_bin = resolve_qemu_bin(args.qemu)
