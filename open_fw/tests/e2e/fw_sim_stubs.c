@@ -1600,6 +1600,7 @@ int aout_jack_only(void) { return 0; }
 int aout_spk_ok(void) { return 1; }   /* the route is always the DAC here (aout_route above) */
 int aout_start(uint32_t src_rate, uint8_t vol_0_31) { return audio_dac_start(src_rate, vol_0_31); }
 int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch) { (void)ch; return audio_dac_write_stereo(pcm, n); }
+int aout_has_read_slack(uint32_t d, uint32_t b) { (void)b; return audio_dac_queued_frames() >= d; }
 int aout_is_busy(void) { return audio_dac_is_busy(); }
 void aout_flush(void) { audio_dac_flush(); }
 uint32_t aout_queued_frames(void) { return audio_dac_queued_frames(); }

@@ -220,6 +220,7 @@ static void test_routes(void)
     uint32_t q = aout_queued_frames();
     CHECK(q == 64u, "queued = ring before START (%u)", q);
     CHECK(aout_is_busy(), "busy while queued");
+    CHECK(aout_has_read_slack(999, 64) && !aout_has_read_slack(1, 65), "BT slack uses PCM ring only");
     aout_flush();
     CHECK(aout_queued_frames() == 0u, "flush: 0 at once");
     aout_set_mute(1);
@@ -380,6 +381,7 @@ static void test_both_drain(int refuse)
           early);
     if (refuse) {
         CHECK(T.lost_src != 0 && aout_queued_frames() == T.lost_src, "rewind debt retained after DAC drains");
+        CHECK(!aout_has_read_slack(0, 1) && !aout_has_read_slack(1, 0), "neither output can play rewind debt");
     }
     /* volume, audit r3 bug 2: an absolute-volume headset at unity must not take the DAC to 31 */
     aout_set_volume_split(9, 31, 0x1FF);

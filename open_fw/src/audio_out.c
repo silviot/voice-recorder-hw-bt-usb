@@ -546,6 +546,21 @@ uint32_t aout_queued_frames(void)
     }
 }
 
+int aout_has_read_slack(uint32_t dac_frames, uint32_t bt_frames)
+{
+    switch (g_ao.route) {
+    case AOUT_ROUTE_BOTH:
+        pump_dac();
+        return audio_dac_queued_frames() >= dac_frames && hp_sink_queued(g_ao.sink) >= bt_frames;
+    case AOUT_ROUTE_BT:
+        return hp_sink_queued(g_ao.sink) >= bt_frames;
+    case AOUT_ROUTE_DAC:
+        return audio_dac_queued_frames() >= dac_frames;
+    default:
+        return 0;
+    }
+}
+
 void aout_set_mute(int muted)
 {
     g_ao.muted = muted ? 1u : 0u;

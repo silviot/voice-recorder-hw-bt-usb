@@ -65,6 +65,8 @@ static unsigned time_limit_ms = 6000;
 static uint32_t synth_frames;    /* >0: stereo file synthesized on read (L = frame % 30000, R = frame / 30000) */
 static int synth_tri;            /* synthesized file is a 200 Hz triangle on both channels instead */
 static int synth_mp3;            /* 1: periodic g_test_mp3_16k_mono; 2: 64 x 360B (80k) + 100,000 x 72B (16k) VBR */
+static int slow_index_io;
+static unsigned slow_index_reads, slow_index_starved;
 static int synth_mp3_corrupt_tail; /* >0: corrupt final 200 B of synth_mp3 stream */
 
 /* play_tick_cb probe */
@@ -321,7 +323,15 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent,
         memcpy(dst, recording + offset, len);
     }
     *got = len;
-    advance(1);
+    /* After the simulated 6 MB jump, these low offsets can only belong to the
+     * background index. Let the DAC keep draining while its SD reads stall. */
+    if (slow_index_io && now_ms >= 12300u && now_ms < 13000u && offset < 4000000u) {
+        slow_index_reads++;
+        advance(20);
+        if (!count) slow_index_starved++;
+    } else {
+        advance(1);
+    }
     return 0;
 }
 static int (*screen_awake_script)(unsigned ms);
@@ -3279,10 +3289,10 @@ static key_id_t mp3_coarse_scrub_600s_immediate_back(unsigned ms)
 static key_id_t mp3_coarse_scrub_600s_catchup_1x(unsigned ms)
 {
     /* Step to 64x (40..3600 ms), silent-scrub to ~600 s nominal, press OK at 12,200 ms, then continue 1x audible
-     * playback across incremental background catch-up until BACK at 18,500 ms */
+     * playback across incremental background catch-up until BACK at 24,500 ms */
     if (ms >= 40u    && ms < 3600u)  return KEY_RIGHT;
     if (ms >= 12200u && ms < 12260u) return KEY_ENTER;
-    if (ms >= 18500u && ms < 18580u) return KEY_BACK;
+    if (ms >= 24500u && ms < 24580u) return KEY_BACK;
     return KEY_NONE;
 }
 
@@ -3805,7 +3815,11 @@ static void test_mp3_playback_and_features(void)
         key_script = mp3_coarse_scrub_600s_catchup_1x;
         stub_keys_reset();
         time_limit_ms = 30000u;
+        slow_index_io = 1;
         assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        slow_index_io = 0;
+        printf("[MP3 seek] slow index reads: %u; reads draining DAC: %u\n", slow_index_reads, slow_index_starved);
+        assert(slow_index_reads > 0u && slow_index_starved == 0u);
         assert(gaps == 0u);
         assert(g_coarse_saw_uncal > 0u);
         assert(g_coarse_saw_cal_after_ok > 0u);

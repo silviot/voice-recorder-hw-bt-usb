@@ -73,7 +73,7 @@ static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
 #if defined(OPENFW_PROFILE_PLAY) && OPENFW_PROFILE_PLAY
 static struct {
     uint64_t start, last_write, io_us, dec_us, io_max, dec_max, gap_max, out_us, out_max;
-    uint32_t blocks, frames, full;
+    uint32_t blocks, frames, full, index_reads;
 } ph;
 
 static void ph_poll(int playing, const wav_stream_info_t *w)
@@ -95,6 +95,7 @@ static void ph_poll(int playing, const wav_stream_info_t *w)
         openfw_log_puts(" dec_ms="); openfw_log_u32((uint32_t)(ph.dec_us / 1000u));
         openfw_log_puts(" io_ms="); openfw_log_u32((uint32_t)(ph.io_us / 1000u));
         openfw_log_puts(" out_ms="); openfw_log_u32((uint32_t)(ph.out_us / 1000u));
+        openfw_log_puts(" idx_rd="); openfw_log_u32(ph.index_reads);
         openfw_log_puts(" full="); openfw_log_u32(ph.full);
         openfw_log_puts(" max_us="); openfw_log_u32((uint32_t)ph.dec_max);
         openfw_log_putc('/'); openfw_log_u32((uint32_t)ph.io_max);
@@ -105,7 +106,7 @@ static void ph_poll(int playing, const wav_stream_info_t *w)
     uint64_t last = ph.start ? ph.last_write : now;
     ph.start = now;
     ph.last_write = last;
-    ph.frames = ph.blocks = ph.full = 0;
+    ph.frames = ph.blocks = ph.full = ph.index_reads = 0;
     ph.out_us = ph.out_max = 0;
     ph.io_us = ph.dec_us = ph.io_max = ph.dec_max = ph.gap_max = 0;
 }
@@ -127,12 +128,14 @@ static void ph_write(int n)
     ph.last_write = now;
     ph.frames += n;
 }
+#define PH_INDEX_READ() do { if (ph.start) ph.index_reads++; } while (0)
 #define PH_BLOCK() do { if (ph.start) ph.blocks++; } while (0)
 #else
 #define ph_poll(playing, w) ((void)0)
 #define ph_write(n) ((void)0)
 #define PH_BEGIN() ((void)0)
 #define PH_END(kind) ((void)0)
+#define PH_INDEX_READ() ((void)0)
 #define PH_BLOCK() ((void)0)
 #endif
 
@@ -2059,6 +2062,7 @@ static int player_mp3_catchup_index(wav_stream_info_t *winfo, ui_model_t *m, uin
         woff = g_mp3_rt.catchup_off;
     }
 
+    uint32_t slice_start_ms = millis();
     uint32_t start_woff    = woff;
     uint32_t win_base      = 0u;
     uint32_t win_len       = 0u;
@@ -2103,6 +2107,19 @@ static int player_mp3_catchup_index(wav_stream_info_t *winfo, ui_model_t *m, uin
         }
         if (win_len == 0u || woff < win_base ||
             (uint64_t)woff + 4ull > (uint64_t)win_base + (uint64_t)win_len) {
+            /* An unbounded pass is only used when sound is stopped. During playback
+             * each 2 KiB window is a separate scheduling decision: leave time to
+             * decode the next MPEG frame and to service both outputs. A slow SD
+             * read can exceed the slice; never chain another behind it. The exact
+             * boundary above is already checkpointed, even when yielding here. */
+            if (max_bytes != UINT32_MAX) {
+                if ((uint32_t)(millis() - slice_start_ms) >= 4u ||
+                    !aout_has_read_slack(winfo->sample_rate * 32u / 1000u,
+                                         winfo->sample_rate * 64u / 1000u)) {
+                    return 0;
+                }
+                PH_INDEX_READ();
+            }
             uint64_t abs_off     = (uint64_t)g_mp3_rt.info.audio_offset + (uint64_t)woff;
             uint64_t aligned_abs = abs_off & ~511ull;
             uint32_t rd_base     = (aligned_abs >= (uint64_t)g_mp3_rt.info.audio_offset)
@@ -2375,7 +2392,19 @@ static int player_seek_to_frame(const wav_stream_info_t *winfo, uint64_t target,
         target = (winfo->total_samples > 0u) ? (uint64_t)(winfo->total_samples - 1u) : 0u;
     }
     if (winfo->format_tag == PLAYER_FMT_MP3) {
-        return player_mp3_seek((uint32_t)target, data_off, played_frames);
+#if defined(OPENFW_PROFILE_PLAY) && OPENFW_PROFILE_PLAY
+        uint32_t start = millis();
+#endif
+        int rc = player_mp3_seek((uint32_t)target, data_off, played_frames);
+#if defined(OPENFW_PROFILE_PLAY) && OPENFW_PROFILE_PLAY
+        /* One marker per reposition, not per scrub grain. */
+        openfw_log_puts("PS mp3 t="); openfw_log_u32(millis());
+        openfw_log_puts(" pos_s="); openfw_log_u32((uint32_t)target / winfo->sample_rate);
+        openfw_log_puts(" seek_ms="); openfw_log_u32(millis() - start);
+        openfw_log_puts(" coarse="); openfw_log_u32(g_mp3_rt.cur_epoch != 0u);
+        openfw_log_putc('\n');
+#endif
+        return rc;
     }
     if (winfo->format_tag == PLAYER_FMT_M4A) {
         return player_m4a_seek((uint32_t)target, data_off, played_frames);
@@ -4643,18 +4672,15 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
 
         if (!scrub.speed && !eof_reached && winfo.format_tag == PLAYER_FMT_MP3 && g_mp3_rt.cur_epoch != 0u) {
-            /* Resolve coarse-seek physical offset to exact epoch-0 frame index: incrementally (16 KiB/pass)
-             * during 1x playback after filling the audio queue, or to completion immediately when paused. */
-            if (paused || !aout_is_busy() || aout_queued_frames() >= 1024u) {
-                int crc = player_mp3_catchup_index(&winfo, m, &dur_ms, data_off, &played_frames,
-                                                   buf_frames - buf_pos, paused ? UINT32_MAX : 16384u,
-                                                   (uint32_t *)0);
-                if (crc < 0) {
-                    goto playback_done;
-                }
-                if (crc > 0) {
-                    ui_dirty = 1;
-                }
+            /* Background reads yield at window boundaries; Pause/exit still resolve exactly. */
+            int crc = player_mp3_catchup_index(&winfo, m, &dur_ms, data_off, &played_frames,
+                                               buf_frames - buf_pos, paused ? UINT32_MAX : 16384u,
+                                               (uint32_t *)0);
+            if (crc < 0) {
+                goto playback_done;
+            }
+            if (crc > 0) {
+                ui_dirty = 1;
             }
         }
 

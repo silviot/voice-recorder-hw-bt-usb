@@ -30,6 +30,9 @@ int      aout_write(const int16_t *pcm, uint32_t n, uint8_t ch);/* frames accept
 int      aout_is_busy(void);                                    /* real (non-pad) audio still to be heard */
 void     aout_flush(void);                                      /* drop everything not yet heard (best effort) */
 uint32_t aout_queued_frames(void);                              /* source-rate frames written but not yet heard */
+/* Can the app spend a short interval on background I/O? Check each active PCM
+ * queue, not downstream Bluetooth latency or frames saved for rewind. */
+int      aout_has_read_slack(uint32_t dac_frames, uint32_t bt_frames);
 void     aout_set_mute(int muted);
 void     aout_set_volume(uint8_t vol_0_31, uint16_t dig_0_511);
 /* BT=1: the DAC at dac_vol, the headset's PCM gain at bt_vol (31 = unity while the headset does absolute volume:
@@ -111,6 +114,7 @@ int16_t *audio_dac_borrow_buf(uint32_t *out_bytes);
 #define aout_is_busy()            audio_dac_is_busy()
 #define aout_flush()              audio_dac_flush()
 #define aout_queued_frames()      audio_dac_queued_frames()
+#define aout_has_read_slack(d, b) (audio_dac_queued_frames() >= (d))
 #define aout_set_mute(m)          audio_dac_set_mute(m)
 #define aout_set_volume(v, d)     audio_dac_set_volume((v), (d))
 #define aout_stop()               audio_dac_stop()
