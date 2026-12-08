@@ -167,25 +167,39 @@ LVGL_HOST_OBJS := $(patsubst $(LVGL_DIR)/%.c,$(BUILD_DIR)/lvgl_host/%.o,$(LVGL_S
 
 EEZ_SRCS  := src/ui/eez/ui.c src/ui/eez/screens.c src/ui/eez/styles.c src/ui/eez/images.c
 
+UI_SRCS := src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_screens.c $(EEZ_SRCS)
+CODEC_SRCS := src/wav.c src/mp3.c src/m4a.c
+HOST_RENDER_SRCS := src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c $(UI_SRCS)
+HOST_RENDER_BT_SRCS := $(HOST_RENDER_SRCS) src/ui/ui_i18n_bt.c
+HOST_PLAYER_SRCS := src/player.c src/ui/ui_i18n.c $(CODEC_SRCS) src/cwx.c
+
 # CORE_SRCS: every image (and, minus startup.c, the WASM build, which is pinned to the no-BT configuration). The
 # Bluetooth phone/headphones modes are bt_port/ (bt/firmware.mk, BT=1); xrec_proto.c is their XREC protocol.
 BROWSE_SRCS := src/browse_nav.c src/browse_list.c src/browse_library.c src/browse_recordings.c
 CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/keys.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c \
-             src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_screens.c \
-             $(EEZ_SRCS) \
+             $(UI_SRCS) \
              src/sdio.c src/audio_dma.c src/audio_dac.c src/audio_dsp.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
              src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
-             src/exp_runner.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c \
+             src/exp_runner.c src/crypto.c $(CODEC_SRCS) src/cwx.c src/exfat.c \
              $(BROWSE_SRCS) src/persist.c src/apmem.c src/media_probe.c src/main.c
 ifeq ($(LOGS),1)
 CORE_SRCS += src/hsprobe_log.c src/hsprobe.c
 endif
 # Native app simulator uses platform stubs in place of hardware startup.
-.PHONY: print-sim-sources
+.PHONY: print-sim-sources print-player-sources print-render-sources print-lvgl-sources
 print-sim-sources:
 	@printf '%s\n' $(filter-out src/startup.c,$(CORE_SRCS))
+
+print-lvgl-sources:
+	@printf '%s\n' $(LVGL_SRCS)
+
+print-player-sources:
+	@printf '%s\n' $(HOST_PLAYER_SRCS)
+
+print-render-sources:
+	@printf '%s\n' $(if $(filter 1,$(BT)),$(HOST_RENDER_BT_SRCS),$(HOST_RENDER_SRCS))
 
 SRCS      := $(CORE_SRCS)
 ifeq ($(BT),1)
@@ -426,7 +440,7 @@ $(BUILD_DIR)/open_fw_firm.bin: $(BUILD_DIR)/ram_boot.bin $(BUILD_DIR)/xip.bin to
 	python3 tools/pack_firm.py --ram-boot $(BUILD_DIR)/ram_boot.bin --xip $(BUILD_DIR)/xip.bin --out-firm $@
 
 # Used by both the host suite and the QEMU screenshot SD fixture builder.
-TEST_CORE_SRCS := tests/test_core.c src/crypto.c src/wav.c src/mp3.c src/m4a.c src/cwx.c \
+TEST_CORE_SRCS := tests/test_core.c src/crypto.c $(CODEC_SRCS) src/cwx.c \
                   src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c $(BROWSE_SRCS)
 .PHONY: build-test-core
 build-test-core: | $(BUILD_DIR)
@@ -486,18 +500,12 @@ test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BU
 		src/xrec_proto.c src/xrec_z.c src/mp3.c src/crypto.c src/exfat.c \
 		-o $(BUILD_DIR)/test_nologs
 	$(BUILD_DIR)/test_nologs
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_ui_render.c \
-		src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
-		src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_screens.c \
-		$(EEZ_SRCS) \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_ui_render.c $(HOST_RENDER_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render
 	$(BUILD_DIR)/test_ui_render $(BUILD_DIR)/ui_all_screens.ppm
 	@# BT=1 phone-mode UI (prompt, peer line, toasts): the same renderer with OPENFW_BT_BLUEDROID
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 tests/test_ui_render.c \
-		src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
-		src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_i18n_bt.c src/ui/ui_screens.c \
-		$(EEZ_SRCS) \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 tests/test_ui_render.c $(HOST_RENDER_BT_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render_bt
 	$(BUILD_DIR)/test_ui_render_bt $(BUILD_DIR)/ui_all_screens_bt.ppm
@@ -507,10 +515,7 @@ test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BU
 	@mkdir -p $(UI_GALLERY_DIR)
 	$(BUILD_DIR)/ui_gallery_bin $(UI_GALLERY_DIR) --langs none --check
 	@# LOGS=0 UI gate: Settings without diagnostic Headset test row (UI_SET_COUNT=13) + 18-language text-fit audit
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -DOPENFW_LOGS=0 tests/test_ui_render.c \
-		src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
-		src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_i18n_bt.c src/ui/ui_screens.c \
-		$(EEZ_SRCS) \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -DOPENFW_LOGS=0 tests/test_ui_render.c $(HOST_RENDER_BT_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render_bt_nologs
 	$(BUILD_DIR)/test_ui_render_bt_nologs $(BUILD_DIR)/ui_all_screens_bt_nologs.ppm
@@ -518,11 +523,11 @@ test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BU
 		$(BUILD_DIR)/liblvgl_host.a -lm -o $(BUILD_DIR)/ui_gallery_bin_nologs
 	@mkdir -p $(UI_GALLERY_DIR)_nologs
 	$(BUILD_DIR)/ui_gallery_bin_nologs $(UI_GALLERY_DIR)_nologs --langs none --check
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_media_probe.c src/media_probe.c src/wav.c src/mp3.c src/m4a.c -o $(BUILD_DIR)/test_media_probe
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_media_probe.c src/media_probe.c $(CODEC_SRCS) -o $(BUILD_DIR)/test_media_probe
 	$(BUILD_DIR)/test_media_probe
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio_dsp.c src/audio_dsp.c -lm -o $(BUILD_DIR)/test_audio_dsp
 	$(BUILD_DIR)/test_audio_dsp
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c src/player.c src/ui/ui_i18n.c src/wav.c src/mp3.c src/m4a.c src/cwx.c -o $(BUILD_DIR)/test_player
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_player.c $(HOST_PLAYER_SRCS) -o $(BUILD_DIR)/test_player
 	$(BUILD_DIR)/test_player
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_audio_bt_mmio.c \
 		src/audio_dma.c src/audio_dac.c src/audio_dsp.c src/recorder.c src/bt_rf.c \
@@ -536,7 +541,7 @@ test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BU
 	@# Cross-mode g_openfw_mode_scratch union overlap guard (recorder.c + player.c under OPENFW_HOST_MODE_SCRATCH)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_HOST_MODE_SCRATCH tests/test_audio_bt_mmio.c \
 		src/audio_dma.c src/audio_dac.c src/audio_dsp.c src/recorder.c src/player.c src/ui/ui_i18n.c \
-		src/bt_rf.c src/wav.c src/mp3.c src/m4a.c src/cwx.c src/exfat.c src/rtc.c src/wdt_timer.c \
+		src/bt_rf.c $(CODEC_SRCS) src/cwx.c src/exfat.c src/rtc.c src/wdt_timer.c \
 		-o $(BUILD_DIR)/test_audio_bt_mmio_scratch
 	dd if=/dev/zero of=$(BUILD_DIR)/test_rec_exfat.img bs=512 count=4096 status=none
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BUILD_DIR)/test_rec_exfat.img
@@ -568,9 +573,7 @@ test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BU
 # test-host runs the audit alone, as a gate (--check: any finding fails).
 UI_GALLERY_DIR   ?= $(BUILD_DIR)/ui_gallery
 UI_GALLERY_LANGS ?= EN
-UI_GALLERY_SRCS  := tests/ui_gallery.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c src/cwx.c \
-	src/ui/ui_port.c src/ui/ui_theme.c src/ui/ui_fonts.c src/ui/ui_i18n.c src/ui/ui_i18n_bt.c src/ui/ui_screens.c \
-	$(EEZ_SRCS)
+UI_GALLERY_SRCS  := tests/ui_gallery.c $(HOST_RENDER_BT_SRCS)
 
 $(BUILD_DIR)/ui_gallery_bin: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a $(UI_GALLERY_SRCS) tests/ui_lcd_mock.h \
 		include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h | $(BUILD_DIR)

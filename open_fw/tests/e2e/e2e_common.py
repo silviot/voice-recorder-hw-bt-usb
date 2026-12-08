@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 import fcntl
-import glob
 import hashlib
 import json
 import math
@@ -134,36 +134,14 @@ def _latest_mtime(paths: Sequence[Path]) -> float:
     return m
 
 
-def _collect_lvgl_sources() -> List[Path]:
-    srcs: List[Path] = []
-    patterns = [
-        "src/lv_init.c",
-        "src/core/*.c",
-        "src/display/*.c",
-        "src/draw/*.c",
-        "src/draw/sw/*.c",
-        "src/draw/sw/blend/*.c",
-        "src/font/lv_font.c",
-        "src/font/lv_font_fmt_txt.c",
-        "src/indev/*.c",
-        "src/layouts/*.c",
-        "src/layouts/flex/*.c",
-        "src/libs/bin_decoder/*.c",
-        "src/misc/*.c",
-        "src/misc/cache/*.c",
-        "src/osal/*.c",
-        "src/stdlib/*.c",
-        "src/stdlib/builtin/*.c",
-        "src/tick/*.c",
-        "src/themes/*.c",
-        "src/widgets/bar/*.c",
-        "src/widgets/image/*.c",
-        "src/widgets/label/*.c",
-    ]
-    for pat in patterns:
-        for f in sorted(glob.glob(str(LVGL_DIR / pat))):
-            srcs.append(Path(f))
-    return srcs
+@lru_cache(maxsize=None)
+def _firmware_sources(target: str, bt: int = 0) -> Tuple[Path, ...]:
+    """Use the same translation units as the firmware/native tests, in the isolated E2E build."""
+    lines = subprocess.check_output(
+        ["make", "-s", "--no-print-directory", f"BT={int(bool(bt))}", "LOGS=1", target],
+        cwd=OPEN_FW_DIR, text=True,
+    ).splitlines()
+    return tuple(OPEN_FW_DIR / line for line in lines)
 
 
 def ensure_splash_header() -> Path:
@@ -198,7 +176,7 @@ def ensure_lvgl_host_archive(use_san: bool = False) -> Path:
         + sorted((LVGL_DIR / "src").rglob("*.h"))
         + ([LVGL_DIR / "lvgl.h"] if (LVGL_DIR / "lvgl.h").exists() else [])
     )
-    lvgl_srcs = _collect_lvgl_sources()
+    lvgl_srcs = list(_firmware_sources("print-lvgl-sources"))
     host_cc = os.environ.get("HOST_CC", "cc")
     cflags = [
         "-O2",
@@ -497,39 +475,18 @@ class ProbeManager:
             raise ProbeCompileError("e2e_xrec_probe", err)
         return p
 
-    def get_player_probe(self) -> Path:
-        p, err = self._compile(
-            "e2e_player_probe",
-            [
-                PROBES_DIR / "e2e_player_probe.c",
-                OPEN_FW_DIR / "src" / "player.c",
-                OPEN_FW_DIR / "src" / "ui" / "ui_i18n.c",
-                OPEN_FW_DIR / "src" / "wav.c",
-                OPEN_FW_DIR / "src" / "mp3.c",
-                OPEN_FW_DIR / "src" / "cwx.c",
-            ],
-            extra_cflags=["-DOPENFW_HOST_MMIO"],
-        )
+    def _player_probe(self, name: str) -> Path:
+        srcs = [PROBES_DIR / f"{name}.c", *_firmware_sources("print-player-sources")]
+        p, err = self._compile(name, srcs, extra_cflags=["-DOPENFW_HOST_MMIO"])
         if p is None:
-            raise ProbeCompileError("e2e_player_probe", err)
+            raise ProbeCompileError(name, err)
         return p
 
+    def get_player_probe(self) -> Path:
+        return self._player_probe("e2e_player_probe")
+
     def get_player_m4_probe(self) -> Path:
-        p, err = self._compile(
-            "e2e_player_m4_probe",
-            [
-                PROBES_DIR / "e2e_player_m4_probe.c",
-                OPEN_FW_DIR / "src" / "player.c",
-                OPEN_FW_DIR / "src" / "ui" / "ui_i18n.c",
-                OPEN_FW_DIR / "src" / "wav.c",
-                OPEN_FW_DIR / "src" / "mp3.c",
-                OPEN_FW_DIR / "src" / "cwx.c",
-            ],
-            extra_cflags=["-DOPENFW_HOST_MMIO"],
-        )
-        if p is None:
-            raise ProbeCompileError("e2e_player_m4_probe", err)
-        return p
+        return self._player_probe("e2e_player_m4_probe")
 
     def get_m2_struct_probe(self) -> Path:
         p, err = self._compile(
@@ -540,71 +497,31 @@ class ProbeManager:
             raise ProbeCompileError("e2e_m2_struct_probe", err)
         return p
 
-    def get_ui_probe(self, bt: int = 1) -> Path:
-        name = f"e2e_ui_probe_bt{bt}"
-        srcs = [
-            PROBES_DIR / "e2e_ui_probe.c",
-            OPEN_FW_DIR / "src" / "lcd_st7735s.c",
-            OPEN_FW_DIR / "src" / "cpu1_ui.c",
-            OPEN_FW_DIR / "src" / "ui_spectrogram.c",
-            OPEN_FW_DIR / "src" / "cwx.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_port.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_theme.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_fonts.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_i18n.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_screens.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "ui.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "screens.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "styles.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "images.c",
-        ]
+    def _ui_probe(self, stem: str, bt: int) -> Path:
+        name = f"{stem}_bt{bt}"
+        srcs = [PROBES_DIR / f"{stem}.c", *_firmware_sources("print-render-sources", bt)]
         cflags = ["-DOPENFW_HOST_MMIO"]
         if bt:
-            srcs.append(OPEN_FW_DIR / "src" / "ui" / "ui_i18n_bt.c")
             cflags.append("-DOPENFW_BT_BLUEDROID=1")
         p, err = self._compile(name, srcs, extra_cflags=cflags, extra_ldflags=["-lm"], need_lvgl=True)
         if p is None:
             raise ProbeCompileError(name, err)
         return p
 
+    def get_ui_probe(self, bt: int = 1) -> Path:
+        return self._ui_probe("e2e_ui_probe", bt)
+
     def get_ui_m3_probe(self, bt: int = 1) -> Path:
-        name = f"e2e_ui_m3_probe_bt{bt}"
-        srcs = [
-            PROBES_DIR / "e2e_ui_m3_probe.c",
-            OPEN_FW_DIR / "src" / "lcd_st7735s.c",
-            OPEN_FW_DIR / "src" / "cpu1_ui.c",
-            OPEN_FW_DIR / "src" / "ui_spectrogram.c",
-            OPEN_FW_DIR / "src" / "cwx.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_port.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_theme.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_fonts.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_i18n.c",
-            OPEN_FW_DIR / "src" / "ui" / "ui_screens.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "ui.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "screens.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "styles.c",
-            OPEN_FW_DIR / "src" / "ui" / "eez" / "images.c",
-        ]
-        cflags = ["-DOPENFW_HOST_MMIO"]
-        if bt:
-            srcs.append(OPEN_FW_DIR / "src" / "ui" / "ui_i18n_bt.c")
-            cflags.append("-DOPENFW_BT_BLUEDROID=1")
-        p, err = self._compile(name, srcs, extra_cflags=cflags, extra_ldflags=["-lm"], need_lvgl=True)
-        if p is None:
-            raise ProbeCompileError(name, err)
-        return p
+        return self._ui_probe("e2e_ui_m3_probe", bt)
 
     def get_fw_sim(self, san: bool = False, bt: bool = False) -> Path:
         name = f"e2e_fw_sim{'_bt1' if bt else ''}{'_san' if san else ''}"
-        core_rel = subprocess.check_output(
-            ["make", "-s", "--no-print-directory", "BT=0", "LOGS=1", "print-sim-sources"],
-            cwd=OPEN_FW_DIR, text=True,
-        ).splitlines()
+        core = list(_firmware_sources("print-sim-sources"))
         extra_cflags = ["-DOPENFW_HOST_MMIO"]
         if bt:
-            core_rel.append("src/ui/ui_i18n_bt.c")
+            core.append(OPEN_FW_DIR / "src/ui/ui_i18n_bt.c")
             extra_cflags += ["-DOPENFW_BT_BLUEDROID=1", f"-I{OPEN_FW_DIR / 'bt_port'}"]
-        srcs = [PROBES_DIR / "e2e_fw_sim.c", E2E_DIR / "fw_sim_stubs.c"] + [OPEN_FW_DIR / r for r in core_rel]
+        srcs = [PROBES_DIR / "e2e_fw_sim.c", E2E_DIR / "fw_sim_stubs.c"] + core
         p, err = self._compile(
             name,
             srcs,
