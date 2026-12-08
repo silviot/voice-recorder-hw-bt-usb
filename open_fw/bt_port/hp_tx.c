@@ -556,6 +556,15 @@ uint32_t hp_tx_app_queued_frames(const hp_tx_t *t)
     return q;
 }
 
+uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t)
+{
+    pub_t p;
+    read_pub(t, &p);
+    uint32_t gen = HP_LDA(&t->sink->flush_gen);
+    if (p.epoch != gen || (p.frozen && p.frozen_epoch == gen)) return 0u;
+    return p.inflight + p.lat;
+}
+
 int hp_tx_app_is_busy(const hp_tx_t *t)
 {
     pub_t p;

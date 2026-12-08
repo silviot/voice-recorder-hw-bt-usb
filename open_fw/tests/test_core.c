@@ -8049,6 +8049,36 @@ static int mem_m4a_read_cb(void *user, uint64_t offset, uint8_t *dst, uint32_t l
     return 0;
 }
 
+/* One million variable-size access units in one chunk, without a giant
+ * fixture. The only uncached metadata is stsz: sizes alternate 64/65. */
+static int virtual_stsz_read(void *user, uint64_t off, uint8_t *dst, uint32_t len, uint32_t *got)
+{
+    assert(((off | len) & 3u) == 0u && off + len <= 4000000u);
+    (*(unsigned *)user)++;
+    for (uint32_t i = 0; i < len; i += 4) {
+        dst[i] = dst[i + 1] = dst[i + 2] = 0;
+        dst[i + 3] = 64 + (((off + i) / 4) & 1u);
+    }
+    *got = len;
+    return 0;
+}
+
+static void test_m4a_long_chunk_seek(void)
+{
+    m4a_stream_info_t info = { .sample_count = 1000000, .chunk_count = 1, .stsc_count = 1,
+                               .file_size = 68500000 };
+    m4a_demux_cache_t d = { .stsc_win_cnt = 1, .stsc_win = {{ .spc = 1000000 }},
+                            .stsc_next_first_sample = 1000000, .stco_win_cnt = 1, .stco_win = {4000000} };
+    const uint32_t targets[] = {900000, 899990, 900011, 900012, 3};
+    for (unsigned i = 0; i < sizeof(targets)/sizeof(targets[0]); i++) {
+        uint32_t f = targets[i], off, size;
+        unsigned reads = 0;
+        assert(m4a_demux_locate(&d, &info, virtual_stsz_read, &reads, f, &off, &size) == 0);
+        assert(off == 4000000 + 64*f + f/2 && size == 64 + (f & 1u));
+        if (i) assert(reads <= 3); /* local seeks or near start, not 7000+ stsz reads */
+    }
+}
+
 static void test_m4a_probe_decode_and_browse(void)
 {
     static openfw_m4a_scratch_t ws;
@@ -8234,6 +8264,7 @@ int main(int argc, char **argv)
     test_bt_log_persistence();
     test_bt_phone_review_policy();
     test_mp3_probe_and_browse();
+    test_m4a_long_chunk_seek();
     test_m4a_probe_decode_and_browse();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;

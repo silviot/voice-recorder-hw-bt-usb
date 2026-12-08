@@ -52,6 +52,31 @@ static void test_ring_basic(void)
     CHECK(hp_sink_write(&s, in, 5, 1) == 0u && s.ch_mismatch == 1u, "mismatch");
 }
 
+/* Jump the cursors forward as though one track had played for hours. There
+ * has been no seek or flush since zero. Cross the signed half-range, then
+ * the uint32 wrap, with both ring readers live. */
+static void test_long_track(void)
+{
+    const uint32_t starts[] = { INT32_MAX - 16u, UINT32_MAX - 16u };
+    for (unsigned k = 0; k < 2; k++) {
+        hp_sink_t s;
+        int16_t pcm[64], out[64];
+        for (int i = 0; i < 64; i++) pcm[i] = (int16_t)(i + 1);
+        hp_sink_init(&s, g_store, sizeof(g_store));
+        hp_sink_set_format(&s, 48000, 2);
+        hp_sink_set_out_rate(&s, 48000);
+        hp_sink_sync(&s);
+        s.wr = s.rd = starts[k];
+        hp_sink_tap_enable(&s, 1);
+        CHECK(hp_sink_write(&s, pcm, 32, 2) == 32, "long track write");
+        CHECK(hp_sink_pull(&s, out, 32, 2, NULL) == 32 && !memcmp(out, pcm, sizeof(pcm)), "long track pull");
+        CHECK(hp_sink_queued(&s) == 0, "long track drained, not pinned to old flush");
+        CHECK(hp_sink_tap_peek(&s, out, 32) == 32 && !memcmp(out, pcm, sizeof(pcm)), "long track tap");
+        hp_sink_tap_advance(&s, 32);
+        CHECK(hp_sink_free(&s) == s.cap, "long track has room to refill");
+    }
+}
+
 static void test_flush_races(void)
 {
     hp_sink_t s;
@@ -214,6 +239,24 @@ static void test_resampler(void)
     CHECK(rs.mode == HP_RS_X3, "x3 mode");
 }
 
+/* Bounds for the M4's packed interpolation difference and rounded SMLAD
+ * accumulator. Each interpolated coefficient is between the two endpoints. */
+static void test_gen_bounds(void)
+{
+    for (int down = 0; down < 2; down++) {
+        const int16_t (*tab)[HP_RSG_TAPS] = down ? hp_rsg_down_taps : hp_rsg_up_taps;
+        for (int p = 0; p < HP_RSG_PHASES; p++) {
+            int64_t bound = 1 << 14;
+            for (int j = 0; j < HP_RSG_TAPS; j++) {
+                int a = tab[p][j], b = tab[p + 1][j];
+                CHECK(b - a >= INT16_MIN && b - a <= INT16_MAX, "packed tap difference");
+                bound += (int64_t)(abs(a) > abs(b) ? abs(a) : abs(b)) * 32768;
+            }
+            CHECK(bound <= INT32_MAX, "general FIR accumulator, table %d phase %d", down, p);
+        }
+    }
+}
+
 /* ---- exact 3x: the 32-bit accumulator of x3_dot (SMLADX on the target) equals the 64-bit reference bit for bit:
  * no partial sum can overflow (sum|g| * 32768 + rounding < 2^31 per phase), and full-scale noise with -32768 / 32767
  * runs through the mono fast path and the generic (stereo) path in odd chunk sizes against a direct int64 model. */
@@ -342,10 +385,12 @@ int main(int argc, char **argv)
     }
     if (!stress_only) {
         test_ring_basic();
+        test_long_track();
         test_flush_races();
         test_format_and_mapping();
         test_tap();
         test_resampler();
+        test_gen_bounds();
         test_x3_exact();
     }
     test_stress(secs);

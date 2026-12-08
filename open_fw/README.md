@@ -81,6 +81,24 @@ python3 web_emu/serve.py --open
 make -C open_fw DEV_EXP=1 all update-up
 ```
 
+### Field check for compressed playback starvation
+
+Build with `make -C open_fw BT=1 LOGS=1 PROFILE_PLAY=1 all update-up`, then use the normal
+`tools/dev_cycle.py flash` (without `--build`). Play the problem MP3 or M4A/M4B at 1× for
+30 seconds without seeking or pausing. Exit playback, enter USB Disk mode, and read
+`cassini/bt.log`. Capture the route and whether the gaps were audible. Compare the same
+passage on the speaker with the headset disconnected if needed.
+
+`PH` is opt-in. It writes one summary to the existing SRAM log per ten seconds of normal
+compressed playback, **not** to the card on each refill. Match `t` (uptime seconds) with `HH`.
+`pcm` is source frames accepted during `ms` elapsed milliseconds (compare with rate × ms / 1000);
+`blk` counts codec calls. `dec_ms`, `io_ms` and `out_ms` are total wall time in the codec,
+aligned player file reads (including metadata/cache hits), and PCM submission respectively.
+`max_us` gives the worst codec call / file read / submission / interval between successful
+submissions. `full` counts writes that accepted no frames; a full queue is normal back-pressure,
+not itself an underrun. Wall times include preemption and are **not** CPU utilization. Use
+steady-state windows: startup buffering or a seek can skew a single window.
+
 ## Memory Layout (`sl6801_firm.ld`)
 
 | Region | Address | Budget / Purpose |

@@ -99,7 +99,7 @@ static struct { int64_t done; uint16_t nf; } g_inflight[256];
 static int g_ih, g_in;
 static uint16_t g_txq_nf[32];
 static int g_qh, g_qn, g_down_cap;
-static int g_ready = 1, g_start_req;
+static int g_ready = 1, g_start_req, g_refuse_once;
 static uint32_t g_acked_sbc;
 static int64_t f_now(void *c) { (void)c; return g_now; }
 static void *f_alloc(void *c, uint32_t len, uint8_t **d) { (void)c; uint8_t *b = malloc(len); *d = b; return b; }
@@ -120,6 +120,10 @@ static void stack_deq_to_down(void)
 static int f_send(void *c, void *b, uint32_t len, uint16_t nf, uint32_t ts)
 {
     (void)c; (void)len; (void)ts;
+    if (g_refuse_once) {
+        g_refuse_once = 0;
+        return HP_SEND_FAIL; /* caller frees this already-encoded packet */
+    }
     free(b);
     g_st.enq_pkts++; g_st.enq_sbc += nf;
     g_txq_nf[(g_qh + g_qn) % 32] = nf;
@@ -334,7 +338,7 @@ static void test_both_alignment(void)
 /* BOTH, merge review r3 #1: the player stops writing (speed dial at 8x+, or at its end) and only asks
  * aout_queued_frames. The DAC must keep being fed until it has every frame the headset got, and the output must not
  * count as drained (the dial's end flushes then) while the DAC still holds some. */
-static void test_both_drain(void)
+static void test_both_drain(int refuse)
 {
     setup_bt();
     aout_bt_attach(&T, &S, &k_link, 0);
@@ -346,6 +350,7 @@ static void test_both_drain(void)
     int64_t next = g_now;
     unsigned small_mid_writes = 0;
     for (int ms = 0; ms < 1000; ms++) {   /* 1 s of normal playback */
+        if (refuse && ms == 500) g_refuse_once = 1;
         g_now += 1000; dac_run_us(1000); stack_run();
         if (g_now >= next) { hp_tx_tick(&T); next += tick * 1000; }
         uint32_t w0 = D.h, n0 = D.n;
@@ -361,18 +366,21 @@ static void test_both_drain(void)
     uint32_t total = g_src_idx;
     CHECK(D.written < total, "the tap holds frames back while writing (%u of %u)", D.written, total);
     int drained_ms = -1, early = 0;
-    for (int ms = 0; ms < 2000; ms++) {   /* silent: no writes, no aout_is_busy */
+    for (int ms = 0; ms < 2000; ms++) {   /* no more writes */
         g_now += 1000; dac_run_us(1000); stack_run();
         if (g_now >= next) { hp_tx_tick(&T); next += tick * 1000; }
-        if (aout_queued_frames() == 0u && drained_ms < 0) {
+        if ((refuse ? !aout_is_busy() : aout_queued_frames() == 0u) && drained_ms < 0) {
             drained_ms = ms;
             early = D.n != 0 || hp_sink_tap_avail(&S) != 0u;
         }
     }
-    printf("  BOTH drain without writes: queued 0 after %d ms, DAC got %u of %u frames\n", drained_ms, D.written, total);
+    printf("  BOTH drain (refusal %d): finished after %d ms, DAC got %u of %u frames\n", refuse, drained_ms, D.written, total);
     CHECK(D.written == total, "the DAC got every frame (%u of %u)", D.written, total);
     CHECK(drained_ms >= 0 && !early, "queued 0 only once the DAC played everything (at %d ms, early %d)", drained_ms,
           early);
+    if (refuse) {
+        CHECK(T.lost_src != 0 && aout_queued_frames() == T.lost_src, "rewind debt retained after DAC drains");
+    }
     /* volume, audit r3 bug 2: an absolute-volume headset at unity must not take the DAC to 31 */
     aout_set_volume_split(9, 31, 0x1FF);
     CHECK(D.vol == 9 && HP_LD(&S.gain_q15) == 32768u, "split volume: DAC %d, headset gain %u", D.vol,
@@ -641,14 +649,15 @@ static void test_jack_share(void)
         uint32_t jack = share_pads(AOUT_MODE_HEADPHONES, 1, pauses[i], 0, &jack_dry);
         uint32_t both = share_pads(AOUT_MODE_BOTH, 0, pauses[i], 0, &both_dry);
         printf("  48 kHz stereo, 16 KiB ring, 20 app pauses of %d ms: headset pad frames alone %u, + jack %u "
-               "(output Both, unchanged: %u); DAC dry %u ms (Both %u ms)\n", pauses[i], alone, jack, both, jack_dry,
+               "(output Both: %u); DAC dry %u ms (Both %u ms)\n", pauses[i], alone, jack, both, jack_dry,
                both_dry);
         CHECK(alone == 0u, "headset alone starved at %d ms pauses (%u)", pauses[i], alone);
         CHECK(jack == 0u, "headset + jack starved at %d ms pauses (%u pad frames)", pauses[i], jack);
+        CHECK(both == 0u, "output Both starved at %d ms pauses (%u pad frames)", pauses[i], both);
         /* the DAC's own slots (up to 4 x 512 frames = 42.7 ms, often a chunk less) ride out what they can: the jack's
          * gaps are the pauses' excess over ~30 ms (pinned behind the headset, it was 1366 ms at 45 ms pauses) */
         uint32_t excess = pauses[i] > 30 ? 20u * (uint32_t)(pauses[i] - 30) : 0u;
-        CHECK(jack_dry <= excess + 60u && jack_dry <= both_dry, "the jack ran dry %u ms (pauses' excess %u ms, "
+        CHECK(jack_dry <= excess + 60u && both_dry <= excess + 60u, "the jack ran dry %u ms (pauses' excess %u ms, "
               "Both %u ms)", jack_dry, excess, both_dry);
     }
     uint32_t unplug = share_pads(AOUT_MODE_HEADPHONES, 1, 20, 25, NULL);
@@ -943,7 +952,8 @@ int main(void)
 {
     test_routes();
     test_both_alignment();
-    test_both_drain();
+    test_both_drain(0);
+    test_both_drain(1);
     test_fallback();
     test_jack_routes();
     test_jack_inplace();

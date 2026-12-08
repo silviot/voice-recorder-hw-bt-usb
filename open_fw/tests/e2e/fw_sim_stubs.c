@@ -1816,6 +1816,7 @@ int  bt_hp_streaming(void) { return 0; }
 static hp_tx_t s_sim_hp_tx;
 hp_tx_t *hp_tx_bd(void) { return &s_sim_hp_tx; }
 uint32_t hp_sink_queued(const hp_sink_t *s) { (void)s; return 0u; }
+uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t) { (void)t; return 0u; }
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t) { (void)t; return 0u; }
 int  bt_hp_user_disconnected(void) { return 0; }
 int  bt_hp_take_key(void) { return BT_HP_KEY_NONE; }

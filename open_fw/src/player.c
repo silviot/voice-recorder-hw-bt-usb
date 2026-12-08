@@ -68,6 +68,74 @@ static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
 #define PLAYER_FMT_MP3        0x0055u
 #define PLAYER_FMT_M4A        0x4D34u
 
+/* CPU0-only, opt-in field diagnostics. Times include preemption: these are the
+ * latencies the sinks experience, not exclusive CPU cycles. Never log per frame. */
+#if defined(OPENFW_PROFILE_PLAY) && OPENFW_PROFILE_PLAY
+static struct {
+    uint64_t start, last_write, io_us, dec_us, io_max, dec_max, gap_max, out_us, out_max;
+    uint32_t blocks, frames, full;
+} ph;
+
+static void ph_poll(int playing, const wav_stream_info_t *w)
+{
+    if (!playing) {
+        ph.start = 0;
+        return;
+    }
+    uint64_t now = us_timer_now();
+    if (ph.start && now - ph.start < 10000000u) return;
+    if (ph.start) {
+        openfw_log_puts(w->format_tag == PLAYER_FMT_MP3 ? "PH mp3 " : "PH aac ");
+        openfw_log_u32(w->sample_rate);
+        openfw_log_putc('/'); openfw_log_u32(w->channels);
+        openfw_log_puts(" t="); openfw_log_u32(millis() / 1000u);
+        openfw_log_puts(" ms="); openfw_log_u32((uint32_t)((now - ph.start) / 1000u));
+        openfw_log_puts(" pcm="); openfw_log_u32(ph.frames);
+        openfw_log_puts(" blk="); openfw_log_u32(ph.blocks);
+        openfw_log_puts(" dec_ms="); openfw_log_u32((uint32_t)(ph.dec_us / 1000u));
+        openfw_log_puts(" io_ms="); openfw_log_u32((uint32_t)(ph.io_us / 1000u));
+        openfw_log_puts(" out_ms="); openfw_log_u32((uint32_t)(ph.out_us / 1000u));
+        openfw_log_puts(" full="); openfw_log_u32(ph.full);
+        openfw_log_puts(" max_us="); openfw_log_u32((uint32_t)ph.dec_max);
+        openfw_log_putc('/'); openfw_log_u32((uint32_t)ph.io_max);
+        openfw_log_putc('/'); openfw_log_u32((uint32_t)ph.out_max);
+        openfw_log_putc('/'); openfw_log_u32((uint32_t)ph.gap_max);
+        openfw_log_putc('\n');
+    }
+    uint64_t last = ph.start ? ph.last_write : now;
+    ph.start = now;
+    ph.last_write = last;
+    ph.frames = ph.blocks = ph.full = 0;
+    ph.out_us = ph.out_max = 0;
+    ph.io_us = ph.dec_us = ph.io_max = ph.dec_max = ph.gap_max = 0;
+}
+#define PH_BEGIN() uint64_t ph_then = ph.start ? us_timer_now() : 0u
+#define PH_END(kind) do { if (ph_then) {                         \
+    uint64_t dt = us_timer_now() - ph_then;                      \
+    ph.kind##_us += dt;                                          \
+    if (dt > ph.kind##_max) ph.kind##_max = dt;                  \
+} } while (0)
+static void ph_write(int n)
+{
+    if (!ph.start) return;
+    if (n <= 0) {
+        ph.full++;
+        return;
+    }
+    uint64_t now = us_timer_now(), gap = now - ph.last_write;
+    if (gap > ph.gap_max) ph.gap_max = gap;
+    ph.last_write = now;
+    ph.frames += n;
+}
+#define PH_BLOCK() do { if (ph.start) ph.blocks++; } while (0)
+#else
+#define ph_poll(playing, w) ((void)0)
+#define ph_write(n) ((void)0)
+#define PH_BEGIN() ((void)0)
+#define PH_END(kind) ((void)0)
+#define PH_BLOCK() ((void)0)
+#endif
+
 /*
  * Main playback buffers:
  *   WAV arm (16 KiB):
@@ -119,7 +187,7 @@ static uint8_t  g_wav_sec_buf[512] __attribute__((aligned(4)));
 static uint64_t g_wav_sec_off   = 0ull;
 static uint32_t g_wav_sec_valid = 0u;
 
-static int wav_read_aligned(exfat_vol_t *vol, const exfat_entry_t *ent,
+static int wav_read_aligned_impl(exfat_vol_t *vol, const exfat_entry_t *ent,
                             uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
 {
     uint32_t total = 0u;
@@ -215,6 +283,15 @@ static int wav_read_aligned(exfat_vol_t *vol, const exfat_entry_t *ent,
         *out_got = total;
     }
     return 0;
+}
+
+static int wav_read_aligned(exfat_vol_t *vol, const exfat_entry_t *ent,
+                            uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
+{
+    PH_BEGIN();
+    int rc = wav_read_aligned_impl(vol, ent, offset, dst, len, out_got);
+    PH_END(io);
+    return rc;
 }
 
 /* Retain the continuation of the previous grain for waveform matching. */
@@ -1029,8 +1106,11 @@ static int mp3_decode_next(exfat_vol_t *vol, const exfat_entry_t *ent,
         }
 
         mp3_frame_info_t finfo;
+        PH_BEGIN();
         int n = mp3_decode_frame_ex(&g_mp3_dec, &g_mp3_scratch,
                                     g_mp3_in_buf, (int)(*in_len), at_eof, out_pcm, &finfo);
+        PH_END(dec);
+        PH_BLOCK();
         if (n == 0 && finfo.frame_bytes == 0 && !at_eof) {
             if (*in_len >= (uint32_t)sizeof(g_mp3_in_buf)) {
                 return -2;
@@ -2224,7 +2304,10 @@ static int m4a_decode_next(uint32_t *io_fidx, int16_t *out_pcm)
         }
         *io_fidx = fidx + 1u;
 
+        PH_BEGIN();
         int dec_n = m4a_aac_decode_frame(&g_m4a_ws, sz);
+        PH_END(dec);
+        PH_BLOCK();
         if (dec_n < 0) {
             if (fidx == 0u || ++g_m4a_rt.bad_frame_run > 16u) {
                 return -1;
@@ -2462,7 +2545,7 @@ static int scrub_at_1x(const scrub_t *s)
 /* The engine reached the file start (reverse) or end (forward) and the DAC is empty. */
 static int scrub_done(const scrub_t *s, uint32_t total)
 {
-    if (aout_queued_frames()) return 0;
+    if (aout_is_busy()) return 0;
     if (scrub_silent(s->speed)) return s->speed > 0 ? s->next >= (int64_t)total : s->next <= 0;
     return s->finished;
 }
@@ -2698,7 +2781,7 @@ static void scrub_queue(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
         if (scrub_silent(s->speed)) {
             /* Nothing is read or submitted. Hold the clock while the faded grain
              * drains (scrub_heard walks through it), then advance in real time. */
-            if (!aout_queued_frames()) {
+            if (!aout_is_busy()) {
                 s->next = player_scrub_advance(s->next, w->total_samples, s->speed, w->sample_rate,
                                                now_ms - s->silent_ms, &s->silent_rem);
             }
@@ -4263,6 +4346,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
 
         /* Refill PCM decode staging buffer & fill the DAC queue before doing display work */
+        ph_poll(!paused && !scrub.speed && !eof_reached &&
+                (winfo.format_tag == PLAYER_FMT_MP3 || winfo.format_tag == PLAYER_FMT_M4A), &winfo);
         int eof_before_refill = eof_reached;
         if (scrub.speed) {
             if (scrub.speed > 0 && winfo.format_tag == PLAYER_FMT_MP3 && !g_mp3_rt.info.duration_exact) {
@@ -4274,7 +4359,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     }
                 }
             }
-            scrub_queue(&scrub, vol, &wav_ent, &winfo, pcm_buf, tx_buf, tx_cap_frames, millis());
+            int aac = winfo.format_tag == PLAYER_FMT_M4A;
+            scrub_queue(&scrub, vol, &wav_ent, &winfo, pcm_buf, aac ? g_m4a_ws.scrub_tx : tx_buf,
+                        aac ? M4A_SCRUB_FRAMES : tx_cap_frames, millis());
             if (scrub.submitted > 0u) {
                 any_audio_decoded   = 1;
                 any_audio_submitted = 1;
@@ -4516,6 +4603,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 }
 
                 if (buf_pos < buf_frames) {
+                    PH_BEGIN();
                     int sent;
                     if (winfo.channels == 2u) {
                         uint32_t n = buf_frames - buf_pos;
@@ -4542,6 +4630,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         }
                         sent = aout_write(tx_buf, n, 2);
                     }
+                    PH_END(out);
+                    ph_write(sent);
                     if (sent <= 0) {
                         break;
                     }
@@ -4708,6 +4798,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     }
 
 playback_done:
+    ph_poll(0, &winfo);
     s_live_cal.active = 0u;
     if (any_audio_decoded && any_audio_submitted) {
         player_resolve_exit_or_poweroff_pos(m, &winfo, &dur_ms, data_off, &played_frames,

@@ -120,6 +120,13 @@ $(error LOGS=0 cannot be combined with BT_LOGS=1)
 endif
 endif
 CFLAGS   += -DOPENFW_LOGS=$(LOGS)
+# Opt-in wall-clock profiling of compressed playback on the developer recorder.
+ifeq ($(PROFILE_PLAY),1)
+ifneq ($(LOGS),1)
+$(error PROFILE_PLAY=1 requires LOGS=1)
+endif
+CFLAGS += -DOPENFW_PROFILE_PLAY=1
+endif
 
 LVGL_CFLAGS := --target=thumbv7em-none-eabi -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb \
                -O2 -fno-jump-tables -ffreestanding -fno-builtin -fno-stack-protector \

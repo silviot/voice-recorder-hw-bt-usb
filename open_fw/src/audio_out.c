@@ -17,7 +17,8 @@
  * starved on every SD read over ~10-20 ms, and the DAC queue ran near empty). Where in step needs more (on the 16 KiB
  * ring roughly above 16 kHz stereo, mono above 24-32 kHz, with the headset's latency), the jack runs early instead:
  * the tap feeds the DAC as fast as it takes, so the headset keeps the whole ring and the DAC its 4 slots (two
- * listeners on two outputs: each output's continuity comes before their alignment). An unplug closes the tap and
+ * listeners on two outputs: each output's continuity comes before their alignment). Output BOTH uses the same
+ * reserve when half its ring is too short for the producer; otherwise it retains its original lockstep cap. An unplug closes the tap and
  * stops the DAC in place (back to BT). The speaker never plays in this mode without a play press (aout_spk_ok).
  * SPDX-License-Identifier: MIT */
 #include "audio_out.h"
@@ -319,10 +320,12 @@ static void pump_dac(void)
          * buffer drains/refills by the same amount without shifting acoustic presentation time: cap and time-smooth
          * after while the DAC is actively playing, and decide early mode from steady-state format/latency so RF bursts
          * never thrash early 0 <-> 1 or freeze DAC top-ups into an underrun. */
-        uint32_t q_bt = hp_tx_app_queued_frames(g_ao.tx), q_ring = hp_sink_queued(s), q_dac = audio_dac_queued_frames();
+        /* Lost frames belong to the pause/disconnect rewind snapshot, not
+         * the presentation delay. Holding the tap behind them wedges EOF. */
+        uint32_t after = hp_tx_app_downstream_frames(g_ao.tx);
+        uint32_t q_ring = hp_sink_queued(s), q_dac = audio_dac_queued_frames();
         uint32_t rate = hp_sink_src_rate(s);
         uint32_t lat_src = hp_tx_lat_ms(g_ao.tx) * rate / 1000u;
-        uint32_t after = q_bt > q_ring ? q_bt - q_ring : 0u;
         uint32_t max_after = lat_src + rate * AOUT_INFLIGHT_CAP_MS / 1000u;
         if (after > max_after) {
             after = max_after;
@@ -361,12 +364,16 @@ static void pump_dac(void)
          * into buffered PCM instead of brick-walling at rd and starving the DAC. */
         uint32_t v_q_ring = q_ring > bp_src ? q_ring - bp_src : 0u;
         uint32_t behind = eff_after > q_dac ? eff_after - q_dac : 0u;
-        uint32_t most = (g_ao.mode == AOUT_MODE_HEADPHONES) ? hp_trail_max(s) : s->cap / 2u;
+        uint32_t most = hp_trail_max(s);
+        /* At 44.1 kHz stereo a 16 KiB ring holds 93 ms. Holding half for alignment left
+         * 46 ms for the headset while real writes on this MP3 were up to 80 ms apart.
+         * On deep rings BOTH still favors alignment, unlike HEADPHONES + jack. */
+        int protect_share = g_ao.mode == AOUT_MODE_HEADPHONES || most < s->cap / 2u;
         uint32_t nom_after = lat_src + rate / 25u;
         uint32_t nom_behind = nom_after > 2u * AOUT_TAP_FRAMES ? nom_after - 2u * AOUT_TAP_FRAMES : 0u;
-        if (g_ao.mode == AOUT_MODE_HEADPHONES && nom_behind > most && q_bt > q_ring) {
+        if (protect_share && nom_behind > most && after != 0u) {
             g_ao.early_on = 1u;
-        } else if (g_ao.mode != AOUT_MODE_HEADPHONES || nom_behind <= most) {
+        } else if (!protect_share || nom_behind <= most) {
             g_ao.early_on = 0u;
         }
         uint32_t hold;
@@ -444,7 +451,6 @@ static void pump_dac(void)
             /* DAC queue full (R2: both early and lockstep modes): if the tap has drifted behind the headset's reader
              * by more than the headset can spare (slow DAC clock, repeated app stalls), drop the excess so the
              * headset never starves. */
-            uint32_t most = (g_ao.mode == AOUT_MODE_HEADPHONES) ? hp_trail_max(s) : s->cap / 2u;
             if (trail > most + AOUT_TAP_FRAMES) {
                 hp_sink_tap_advance(s, trail - most);
                 g_ao.st.dac_resync_frames += trail - most;

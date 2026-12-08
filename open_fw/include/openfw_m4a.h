@@ -27,6 +27,7 @@ extern "C" {
 
 #define M4A_SAMPLES_PER_FRAME     1024u
 #define M4A_MAX_SAMPLES_PER_FRAME (1024u * 2u)
+#define M4A_SCRUB_FRAMES          384u
 #define M4A_MAX_FRAME_BYTES       2048u
 #define M4A_MAX_TOTAL_SAMPLES     0xFFFF0000u
 #define M4A_MAX_CHAPTERS          128u
@@ -159,7 +160,8 @@ typedef struct {
  * Mutually-exclusive phased workspace (~23.1 KiB <= 24,832 B g_openfw_mode_scratch):
  *   Phase 1 (bitstream + M/S + IS + PNS + TNS): uses mid.io.in_buf, mid.io.u.work, spec0, spec1
  *   Phase 2 (2048-float in-place IMDCT + TDAC): uses contiguous {spec0[1024], mid.fb_hi[1024]} -> dec_pcm
- *   Phase 3 (player audio out / WSOLA):         uses dec_pcm and mid.io.u.mono_tx
+ *   Phase 3 (normal mono expansion):           uses dec_pcm and mid.io.u.mono_tx
+ * WSOLA spans phases: a grain must survive a decode to fetch the next block or overlap tail.
  */
 typedef struct {
     float spec0[1024] __attribute__((aligned(4)));
@@ -177,6 +179,7 @@ typedef struct {
     int16_t           dec_pcm[M4A_MAX_SAMPLES_PER_FRAME] __attribute__((aligned(4)));
     m4a_aac_dec_t     dec                           __attribute__((aligned(4)));
     m4a_demux_cache_t demux                         __attribute__((aligned(4)));
+    int16_t           scrub_tx[2 * M4A_SCRUB_FRAMES] __attribute__((aligned(4)));
 } openfw_m4a_scratch_t;
 
 _Static_assert(sizeof(m4a_aac_work_t) <= 2048u, "m4a_aac_work_t must fit inside 2048 B mono_tx union");

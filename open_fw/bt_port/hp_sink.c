@@ -15,10 +15,14 @@
 _Static_assert((HP_RS_HIST & (HP_RS_HIST - 1u)) == 0u, "history must be a power of two");
 _Static_assert(HP_RS_HIST >= HP_RS3_TAPS && HP_RS_HIST >= HP_RSG_TAPS, "history shorter than the filters");
 
+
+#if !defined(__ARM_FEATURE_DSP) || !__ARM_FEATURE_DSP
 static inline int16_t sat16(int64_t v)
 {
     return (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
 }
+
+#endif
 
 /* ------------------------------------------------------------------------------------------------ resampler */
 
@@ -48,6 +52,34 @@ static inline int16_t x3_dot(const int16_t *g, const int16_t *h)
     return (int16_t)(acc > 32767 ? 32767 : (acc < -32768 ? -32768 : acc));
 #endif
 }
+
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+/* General ratio, including stereo music at 44.1 -> 48 kHz. Interpolate two
+ * adjacent Q15 taps in registers and reuse them for both channels. SMULW[B/T]
+ * takes the signed high part, exactly the scalar (delta * f) >> 16. The sum
+ * of max(|t0|, |t1|) across a row is <= 53456: rounding and every partial
+ * sum fit int32 even for full-scale input (test_gen_bounds checks the tables).
+ * Unlike the exact 3x path, history and taps are in the SAME order. */
+static inline __attribute__((always_inline)) void gen_dot(const int16_t *t0, const int16_t *t1,
+        int32_t f, const int16_t *l, const int16_t *r, int16_t *out)
+{
+    typedef int32_t pair_t __attribute__((aligned(2), may_alias));
+    int32_t al = 1 << 14, ar = 1 << 14;
+    _Static_assert(HP_RSG_TAPS == 16, "general FIR pair count");
+#pragma clang loop unroll(full)
+    for (unsigned j = 0; j < HP_RSG_TAPS; j += 2) {
+        int32_t base = *(const pair_t *)(t0 + j);
+        int32_t d = __builtin_arm_ssub16(*(const pair_t *)(t1 + j), base);
+        uint32_t lo = (uint16_t)__builtin_arm_smulwb(f, d);
+        uint32_t hi = (uint32_t)__builtin_arm_smulwt(f, d) << 16;
+        int32_t g = __builtin_arm_sadd16(base, (int32_t)(hi | lo));
+        al = __builtin_arm_smlad(g, *(const pair_t *)(l + j), al);
+        if (r) ar = __builtin_arm_smlad(g, *(const pair_t *)(r + j), ar);
+    }
+    out[0] = (int16_t)__builtin_arm_ssat(al >> 15, 16);
+    if (r) out[1] = (int16_t)__builtin_arm_ssat(ar >> 15, 16);
+}
+#endif
 
 void hp_rs_reset(hp_rs_t *rs, uint32_t src, uint32_t dst, uint8_t ch)
 {
@@ -148,6 +180,14 @@ uint32_t hp_rs_process(hp_rs_t *rs, const int16_t *in, uint32_t n_in, uint32_t *
         uint32_t p = frac >> 26;                       /* 64 phases */
         int32_t  f = (int32_t)((frac >> 10) & 0xFFFFu); /* position between phase p and p + 1, Q16 */
         const int16_t *t0 = tab[p], *t1 = tab[p + 1u];
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+        unsigned h = rs->widx + HP_RS_HIST - HP_RSG_TAPS;
+        if (ch == 2u) {
+            gen_dot(t0, t1, f, &rs->hist[0][h], &rs->hist[1][h], out + 2u * made);
+        } else {
+            gen_dot(t0, t1, f, &rs->hist[0][h], NULL, out + made);
+        }
+#else
         int32_t coef[HP_RSG_TAPS];
         for (uint32_t j = 0; j < HP_RSG_TAPS; j++) {
             coef[j] = t0[j] + (int32_t)(((int32_t)(t1[j] - t0[j]) * f) >> 16);
@@ -160,6 +200,7 @@ uint32_t hp_rs_process(hp_rs_t *rs, const int16_t *in, uint32_t n_in, uint32_t *
             }
             out[(size_t)made * ch + c] = sat16((acc + (1 << 14)) >> 15);
         }
+#endif
         made++;
         uint64_t pos = (rs->frac_q32 & 0xFFFFFFFFull) + rs->step_q32;
         rs->ahead -= (uint32_t)(pos >> 32);
@@ -195,11 +236,13 @@ void hp_sink_init(hp_sink_t *s, int16_t *buf, uint32_t buf_bytes)
 static inline int16_t slot_ld(const int16_t *p) { return HP_LD(p); }
 static inline void slot_st(int16_t *p, int16_t v) { HP_ST(p, v); }
 
-/* Read index the headset path is at, as the producer sees it: max(rd, flush_wr). */
+/* A pending flush immediately frees everything before flush_wr. Once the
+ * consumer has applied it, only rd matters: flush_wr can be over 2^31
+ * frames behind on a long book and is no longer safe to compare to rd. */
 static uint32_t bt_read_index(const hp_sink_t *s)
 {
-    uint32_t r = HP_LDA(&s->rd), f = HP_LD(&s->flush_wr);
-    return ((int32_t)(f - r) > 0) ? f : r;
+    if (HP_LDA(&s->c_gen) != HP_LD(&s->flush_gen)) return HP_LD(&s->flush_wr);
+    return HP_LDA(&s->rd);
 }
 
 /* Oldest frame still needed by a reader (producer view). */
@@ -365,7 +408,7 @@ static void consumer_sync(hp_sink_t *s)
     HP_ST(&s->c_held, 0u);
     consumer_reset_rs(s);
     s->c_seen_gen = g;
-    HP_ST(&s->c_gen, g);
+    HP_STR(&s->c_gen, g);
 }
 
 uint32_t hp_sink_sync(hp_sink_t *s)

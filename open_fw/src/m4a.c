@@ -1445,7 +1445,7 @@ int m4a_demux_locate(m4a_demux_cache_t *demux, const m4a_stream_info_t *info,
 
     /* O(1) sequential fast path within the current chunk */
     if (demux->cursor_valid && fidx == demux->cur_sample &&
-        fidx < demux->chunk_first_sample + demux->chunk_spc) {
+        fidx - demux->chunk_first_sample < demux->chunk_spc) {
         uint32_t off = demux->cur_byte_off;
         if ((uint64_t)off + (uint64_t)sz > (uint64_t)info->file_size) {
             demux->cursor_valid = 0u;
@@ -1480,14 +1480,33 @@ int m4a_demux_locate(m4a_demux_cache_t *demux, const m4a_stream_info_t *info,
     if (info->fixed_sample_size > 0u) {
         byte_off += (uint64_t)(fidx - chunk_first_samp) * (uint64_t)info->fixed_sample_size;
     } else {
-        for (uint32_t s = chunk_first_samp; s < fidx; s++) {
+        /* A pure-audio MP4 can put hours of AUs in one chunk. For a pause
+         * rewind, jump, or scrub inside it, sum sizes from the nearer of
+         * the known cursor and the chunk start. Never cross a chunk gap. */
+        uint32_t from = chunk_first_samp;
+        if (demux->cursor_valid && demux->cur_chunk == chunk_idx) {
+            uint32_t cur = demux->cur_sample;
+            uint32_t distance = cur > fidx ? cur - fidx : fidx - cur;
+            if (distance < fidx - from) {
+                from = cur;
+                byte_off = demux->cur_byte_off;
+            }
+        }
+        uint32_t lo = from < fidx ? from : fidx, hi = from < fidx ? fidx : from;
+        uint64_t bytes = 0u;
+        for (uint32_t s = lo; s < hi; s++) {
             uint32_t s_sz = 0u;
             if (m4a_get_sample_size(demux, info, read_cb, user, s, &s_sz) != 0) {
                 demux->cursor_valid = 0u;
                 return -1;
             }
-            byte_off += (uint64_t)s_sz;
+            bytes += s_sz;
         }
+        if (from > fidx && byte_off < (uint64_t)chunk_off + bytes) {
+            demux->cursor_valid = 0u;
+            return -1;
+        }
+        byte_off = from > fidx ? byte_off - bytes : byte_off + bytes;
     }
 
     if (byte_off + (uint64_t)sz > (uint64_t)info->file_size) {

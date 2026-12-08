@@ -162,6 +162,9 @@ void     hp_tx_request_drop(hp_tx_t *t);
 /* Source-rate frames written but not yet heard: ring + unheard real frames + latency term, or the frozen rewind
  * snapshot after a stop until the next flush (§4.4). 0 right after a flush. */
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t);
+/* Live source frames past the ring but not yet heard. For DAC alignment, not
+ * position recovery: excludes rejected packets and frozen rewind snapshots. */
+uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t);
 /* Real (non-pad) audio still to be heard. */
 int      hp_tx_app_is_busy(const hp_tx_t *t);
 

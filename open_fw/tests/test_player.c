@@ -3955,6 +3955,26 @@ static void test_m4a_playback_and_chapters(void)
         assert(peak > 8000);
     }
 
+    /* AAC scrub grains cross access-unit boundaries. The sine fixture never
+     * approaches clipping, even after overlap-add; arbitrary IMDCT workspace
+     * submitted as PCM produces rail-to-rail spikes. */
+    {
+        static const press_t p[] = { { KEY_RIGHT, 100u, 535u }, { KEY_BACK, 1850u, 1920u } };
+        ui_model_t m = {0};
+        ui_settings_defaults(&m.cfg);
+        m.player_track_first = 1u;
+        run_presses(p, 2u);
+        track_pcm = 1;
+        assert(openfw_play_file_ui(&vol, "/audiobooks/Author/Book", "book.m4b", &m) == 0);
+        int peak = 0;
+        for (unsigned i = 0; i < heard_n; i++) {
+            int a = abs((int)heard_l[i]);
+            if (a > peak) peak = a;
+        }
+        printf("    AAC audible scrub peak %d over %u frames\n", peak, heard_n);
+        assert(max_scrub_speed == 2 && heard_n > 16000u && peak < 31000);
+    }
+
     /* 2. Embedded chapter navigation in track_first mode:
      *    - RIGHT tap jumps Chapter 1 (0.0 s) -> Chapter 2 (~3.5 s), tag becomes "2/3"
      *    - Immediate LEFT tap (< 3 s into Chapter 2) jumps back to Chapter 1 (0.0 s), tag becomes "1/3"

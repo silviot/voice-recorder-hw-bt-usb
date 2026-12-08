@@ -56,6 +56,7 @@ static uint8_t pkt_real[MAX_PKTS];
 static unsigned pkts, src_consumed;
 static int16_t pull_buf[PKT_FRAMES * 2];
 
+uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t) { (void)t; return 0u; }
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t) { (void)t; return hp_sink_queued(&sink); }
 int hp_tx_app_is_busy(const hp_tx_t *t) { (void)t; return hp_sink_queued(&sink) > 0u; }
 void hp_tx_request_flush(hp_tx_t *t) { (void)t; hp_sink_flush(&sink); }
