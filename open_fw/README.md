@@ -73,7 +73,10 @@ make -C open_fw test-qemu-rtos test-qemu-bt
 # Run all native host unit, MMIO driver, UI render, DSP, and fsck.exfat tests
 make -C open_fw test-host
 
-# Run the same suite under ASan + UBSan
+# Boot the native application on synthetic exFAT cards: multi-author Books and Music shuffle
+make -C open_fw test-browser
+
+# Run the same host unit/MMIO suite under ASan + UBSan
 make -C open_fw test-host-san
 
 # Pack full 2 MiB flash image + 0:\update.up (requires local ../dumps/firmware_2M.bin)

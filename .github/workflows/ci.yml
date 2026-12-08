@@ -49,6 +49,9 @@ jobs:
       - name: Run OpenFW host unit and MMIO driver tests
         run: make -C open_fw test-host
 
+      - name: Exercise audiobook navigation and music shuffle in the native app simulator
+        run: make -C open_fw test-browser
+
       - name: Run OpenFW host tests under ASan + UBSan
         run: make -C open_fw test-host-san
 

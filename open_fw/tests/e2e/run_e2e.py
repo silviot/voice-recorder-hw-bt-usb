@@ -7,6 +7,7 @@ Usage:
   python3 open_fw/tests/e2e/run_e2e.py --tier 2
   python3 open_fw/tests/e2e/run_e2e.py --tier 3
   python3 open_fw/tests/e2e/run_e2e.py --tier 4
+  python3 open_fw/tests/e2e/run_e2e.py --case T4-03 T4-04
   python3 open_fw/tests/e2e/run_e2e.py --all [--json] [--verbose] [--keep-tmp]
 
 Exits 0 ONLY when 100% of selected tests pass; exits 1 otherwise.
@@ -74,6 +75,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Cassini OpenFW 4-Tier E2E Test Runner")
     grp = ap.add_mutually_exclusive_group(required=True)
     grp.add_argument("--tier", type=int, choices=[1, 2, 3, 4], help="Run a specific tier (1..4)")
+    grp.add_argument("--case", nargs="+", metavar="ID", help="Run named cases (use --list for IDs)")
     grp.add_argument("--all", action="store_true", help="Run all 4 tiers")
     grp.add_argument("--list", action="store_true", help="List all registered test cases without compiling")
     ap.add_argument("--json", action="store_true", help="Emit JSON report to stdout")
@@ -83,10 +85,16 @@ def main() -> int:
 
     selected: List[Tuple[int, str, str, Callable[[Path], Tuple[bool, str]]]] = []
     tiers_map = {1: TIER1_CASES, 2: TIER2_CASES, 3: TIER3_CASES, 4: TIER4_CASES}
-    chosen_tiers = [1, 2, 3, 4] if (args.all or args.list) else [args.tier]
-    for t in chosen_tiers:
-        for cid, feat, fn in tiers_map[t]:
-            selected.append((t, cid, feat, fn))
+    requested = set(args.case or [])
+    for t, cases in tiers_map.items():
+        if args.tier is not None and t != args.tier:
+            continue
+        for cid, feat, fn in cases:
+            if not requested or cid in requested:
+                selected.append((t, cid, feat, fn))
+    missing = requested - {cid for _, cid, _, _ in selected}
+    if missing:
+        ap.error(f"unknown case IDs: {', '.join(sorted(missing))}; use --list for valid IDs")
 
     if args.list:
         if args.json:
