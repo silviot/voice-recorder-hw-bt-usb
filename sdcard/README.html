@@ -20,12 +20,12 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 </head>
 <body>
 <h1>Cassini OpenFW — microSD Card Layout</h1>
-<p>In Cassini OpenFW, <strong>the top-level folder decides how audio behaves</strong>. No manual marker files are required.</p>
+<p>In Cassini OpenFW, <strong>the top-level folder decides how audio behaves</strong>. Books remember each chapter automatically. Recordings remember the Home bookmark; an optional <code>.autoplay</code> file in the recording folder enables per-file memory and same-folder advance. Music remembers the track or shuffle cursor, not elapsed time.</p>
 <table>
 <thead><tr><th>Folder</th><th>Home Tile</th><th>Playback &amp; Resume</th><th>Delete (Hold OK)</th><th>Phone +XREC Sync</th></tr></thead>
 <tbody>
-<tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Recordings</td><td>Device <code>REC_*.wav</code> / synced <code>.mp3</code> + transcripts; newest-first; per-file resume</td><td>Yes (.wav/.mp3 + .cwx)</td><td>Yes</td></tr>
-<tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Recordings</td><td>External/no-sync recordings (<code>.wav</code>/<code>.mp3</code>); newest-first; per-file resume</td><td>Yes (.wav/.mp3 + .cwx)</td><td>No</td></tr>
+<tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Recordings</td><td>Device <code>REC_*.wav</code> / synced <code>.mp3</code> + transcripts; newest-first; Home bookmark by default</td><td>Yes (.wav/.mp3 + .cwx)</td><td>Yes</td></tr>
+<tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Recordings</td><td>External/no-sync recordings (<code>.wav</code>/<code>.mp3</code>); newest-first; Home bookmark by default</td><td>Yes (.wav/.mp3 + .cwx)</td><td>No</td></tr>
 <tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td>2-level <code>Author/Book/Chapter.{wav,mp3,m4b}</code>; embedded <code>.m4b</code> chapters, auto-continue + <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
 <tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td>2-level <code>Artist/Album/Track.{wav,mp3,m4a}</code>; continuous album + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
 <tr><td><a href="cassini/README.html"><code>/cassini/</code></a></td><td><em>Internal</em></td><td>Device state only (<code>settings.bin</code>, <code>last_loc.bin</code>, <code>crash.log</code>); never scanned for audio</td><td>—</td><td>Internal</td></tr>

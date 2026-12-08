@@ -1,6 +1,6 @@
 # Smartlink SL6801 (`HW_76` / `pen133_2.0.65`) — Firmware Disassembly & USB/Bluetooth Interaction Reference
 
-This document synthesizes a clean-room binary and Thumb-2 disassembly analysis of the dumped flash image ([dumps/firmware_2M.bin](../dumps/firmware_2M.bin)), internal mask ROM dump ([dumps/bootrom_64K.bin](../dumps/bootrom_64K.bin)), and SD volume backup (`dumps/sdcard_backup/`), focused on **making sense of the firmware architecture** and **interacting with the device over USB and Bluetooth**.
+This document synthesizes a clean-room binary and Thumb-2 disassembly analysis of the dumped flash image (`dumps/firmware_2M.bin`), internal mask ROM dump (`dumps/bootrom_64K.bin`), and SD volume backup (`dumps/sdcard_backup/`), focused on **making sense of the firmware architecture** and **interacting with the device over USB and Bluetooth**.
 
 > [!NOTE]
 > Device-specific identifiers (the unit's Bluetooth MAC, factory serial string, and paired-device MAC addresses) are redacted in this public repository (`XX:XX:XX:XX:XX:xx`). Read the live values from your own dump's `PSMP` partition (see §2) or via `bluetoothctl`.
@@ -11,7 +11,7 @@ This document synthesizes a clean-room binary and Thumb-2 disassembly analysis o
 
 ## 1. Dual-Core SoC, Boot ROM & Complete Memory Map
 
-Disassembling the Boot ROM reset vector (`0x00000040` in [bootrom_64K.bin](../dumps/bootrom_64K.bin)) and the `FIRM` startup code (`0x00804C40` / `0x0080555C` in [firmware_2M.bin](../dumps/firmware_2M.bin)) reveals several previously undocumented architectural details of the **Smartlink SL6801**:
+Disassembling the Boot ROM reset vector (`0x00000040` in `dumps/bootrom_64K.bin`) and the `FIRM` startup code (`0x00804C40` / `0x0080555C` in `dumps/firmware_2M.bin`) reveals several previously undocumented architectural details of the **Smartlink SL6801**:
 
 1. **Hardware Dual-Core Dispatch (`0x4000000C`):**
    * At reset (`0x00000068`), the Boot ROM reads `*(uint32_t *)0x4000000C` (`CPU_ID`):
@@ -19,13 +19,10 @@ Disassembling the Boot ROM reset vector (`0x00000040` in [bootrom_64K.bin](../du
      * **`CPU1` (`!= 0`):** Bluetooth Baseband/Controller (`btc`) & DSP co-processor. Reads the entry pointer from mailbox `*(uint32_t *)0x30000600` (CPU1 SRAM `0x30000000`) and branches directly to it (`bx r0`).
 2. **True Internal Mask ROM Size (`384 KB`, not `64 KB`):**
    * `FIRM` contains **273 distinct `BL`/`B.W` targets** into ROM (`< 0x00100000`), of which **148 lie above `0x00010000`** (clustering up to `0x0004C2CB` for exception vectors and **`0x0005B800`** for the Boot ROM `.data` load image).
-   * [bootrom_64K.bin](../dumps/bootrom_64K.bin) (`0x00000000..0x0000FFFF`) captures the reset startup, libc helpers (`rom_printf` `0x2B0`, `strlen` `0xAA2`, `strcmp` `0xAB2`, `memcpy` `0xB2A`, `memset` `0xBAA`, `memcmp` `0xC54`, `atoi` `0xD1E`), **the entire USB Device + USB Host Mass Storage stack (`0x4E00..0x8500`)**, and FreeRTOS kernel primitives (`SVC_Handler` `0xB4F4`, `SysTick_Handler` `0xB5A8`).
+   * `dumps/bootrom_64K.bin` (`0x00000000..0x0000FFFF`) captures the reset startup, libc helpers (`rom_printf` `0x2B0`, `strlen` `0xAA2`, `strcmp` `0xAB2`, `memcpy` `0xB2A`, `memset` `0xBAA`, `memcmp` `0xC54`, `atoi` `0xD1E`), **the entire USB Device + USB Host Mass Storage stack (`0x4E00..0x8500`)**, and FreeRTOS kernel primitives (`SVC_Handler` `0xB4F4`, `SysTick_Handler` `0xB5A8`).
 
-> [!TIP]
-> You can dump the full **384 KB** mask ROM (`0x00000000..0x0005FFFF`) in normal Card Reader mode without opening the device:
-> ```bash
-> sudo /tmp/smartlink_flash/smtlink_dump --id 301a:2801 read_mem 0 384K dumps/bootrom_384K.bin
-> ```
+> [!IMPORTANT]
+> The dumps cited here are local analysis inputs. For BootROM reads (including backups), confirm the recorder enumerates as **`301a:2800`**. **`301a:2801` is stock mass storage only**; do not send BootROM commands to it. See the [HW_76 USB mode reference](SL6801_HW76_HARDWARE.md#61-entering--exiting-usb-dfu-301a2800).
 
 ### Complete Runtime Address Map (`pen133_2.0.65`)
 
@@ -130,7 +127,7 @@ Disassembling `FIRM`'s SCSI CDB interceptor (`0x812AD8`), `HAL_sd_disk_read` (`0
      * **Hunk 2 (`0x8161F0`, flash `0x042A20`, 28 B):** Check `[r4+0x38] == 2` (actual mode switch) instead of post-incremented `r5 >= total_sectors - 3`, and verify `[r4+0x98] >= r5` before setting `skip_cmd12 = 1` (preventing cache-hit corruption too). Fixes Linux USB on **any** SD card without shrinking partitions!
 
 ### 3.3 Full USB SCSI & Vendor `0xC0` Command Table
-Because `FIRM`'s `ops + 0x20` (`0x812AD8`) only intercepts `0x1B`, `0x28`, and `0x2A`, and returns `0` for everything else, **Boot ROM's entire `0xC0` vendor SCSI command engine (`0x61DE`) remains live in normal `301a:2801` Card Reader mode** as well as `301a:2800` Bootloader mode!
+Because `FIRM`'s `ops + 0x20` (`0x812AD8`) only intercepts `0x1B`, `0x28`, and `0x2A`, and returns `0` for everything else, **Boot ROM's entire `0xC0` vendor SCSI command engine (`0x61DE`) remains live in normal `301a:2801` Card Reader mode** as well as `301a:2800` Bootloader mode. This is a disassembly finding, not a supported host interface on `301a:2801`.
 
 All vendor commands use standard 31-byte USB MSC CBW (`USBC`, `0x43425355`) with a 16-byte CDB:
 * `CDB[0] = 0xC0`
@@ -154,13 +151,13 @@ All vendor commands use standard 31-byte USB MSC CBW (`USBC`, `0x43425355`) with
 | `0x86` / `0x87` | `NOP` / `PING` | NONE | `0` | `0` | Returns `USBS` status `0` immediately |
 
 > [!WARNING]
-> While `WRITEPAGE` (`0x02`) and `ERASE4K` (`0x03`) exist in the ROM handler even in `301a:2801` mode, `FIRM` executes in-place (XIP) from SPI NOR flash (`0x00C00000+`). **Never erase/write `FIRM` sectors while running in `301a:2801` mode** — always enter `301a:2800` Bootloader mode (via **Settings → Update Options → PC Upgrade** or the hardware boot key) before flashing! Updating `0:\update.up` on the mounted exFAT volume is also supported by the bootloader (`0x82BC2E`).
+> The stock application executes in place from NOR. Use `301a:2801` only for filesystem access; use `301a:2800` for **all** BootROM operations, not just erase/write. See the [OpenFW flashing instructions](../README.md#flash-a-developer-device).
 
 ### 3.4 Three Ways to Interact via USB from Linux
 1. **Standard Filesystem Access (Recordings, Music, Media DB, `0:\update.up`):**
    * With [50-smartlink-sl6801.rules](../50-smartlink-sl6801.rules) and the `-1 cluster` exFAT boundary shrink applied, mount `/dev/sdX1` normally to pull WAV recordings from `record/`, manage audio/video/ebooks, or inspect `DBROOT/db_wave.db`.
 2. **Direct Vendor `0xC0` USB Tooling (`libusb` / Python `pyusb`):**
-   * Detaching `usb-storage` via `libusb` lets a host script read `PSMP` NVRAM (`read_flash 0x1FC000 16K`) in <50 ms (e.g., to inspect battery voltage, paired BT link keys, or recording settings) or invoke firmware functions in `FIRM` (such as reading/setting `/dev/rtc` via `0xD15070` so recordings always have accurate timestamps!).
+   * Enter BootROM DFU and confirm `301a:2800` before using BootROM tooling. OpenFW telemetry uses a different command (`0xE0`) on `1209:0001`.
 3. **Custom XIP App / USB Command Extension:**
    * There is **544 KB of unused `0xFF` XIP flash** at `0x173E8C..0x1FC000` (`0xD73E8C..0xDFC000`).
    * In Boot ROM's `0xC0` dispatcher (`0x621E..0x6234`), **any unknown `CDB[1]` subcommand** (i.e. anything other than `0x00, 0x02..0x0A, 0x81, 0x82, 0x86, 0x87`) automatically calls `FIRM`'s `ops + 0x18` (`0x812A80`, currently a stub `movs r0, #0; bx lr`):
@@ -341,7 +338,7 @@ Both `/dev/rtc` (`read`/`write` require `len >= 10`) and FatFs `get_fattime` (`0
 * **`HAL_rtc_get(rtc_time_t *out)`:** `0x0080D4E4` (in `.ramtext`, pure lock-free MMIO read via `*(uint32_t *)0x81A430`)
 * **`HAL_rtc_set(const rtc_time_t *in)`:** `0x00CE88D4` → `0x00CE898C` (pure lock-free MMIO write; automatically computes leap-year bit 24)
 * **Cached RAM copy:** `0x00821216` (refreshed every 1000 ms by `sync_rtc` timer `0xD15030`)
-* **Zero-flash USB RTC Sync ([tools/usb_rtc_sync.py](../tools/usb_rtc_sync.py)):** In normal `301a:2801` Card Reader mode, `usb_rtc_sync.py` writes a 20–28 byte Thumb-2 stub into the unused upper half of Boot ROM's 512-byte USB MSC data buffer (`0x00800E80`) via `0xC0` `WRITERAM` (`0x09`) and executes it via `RUNRAM` (`0x0A`), setting `*(uint16_t *)0x00800DEE = 10` on reads to return the live `rtc_time_t` from `0x00800DF0` without modifying flash.
+* **Current RTC tool:** [`usb_rtc_sync.py`](../tools/usb_rtc_sync.py) reads/sets the RTC through OpenFW’s `0xE0` SCSI interface (`1209:0001`). It refuses BootROM transfers in stock card-reader mode.
 
 ---
 

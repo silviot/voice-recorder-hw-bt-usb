@@ -1,5 +1,7 @@
 # BT sync: speed, and syncing while recording
 
+> **Reading this today:** Design and test plan; the status below describes that stage of the work, not the current release. See the [Bluetooth documentation index](README.md#bluetooth-implementation-evidence-and-design-history) for current code, protocol and hardware results.
+
 Status: **design approved (decisions in section 5).** S2 tooling implemented on `feat/bt-sync-measure`: F0 counters
 (bench images), `+XREC:DBG`, `tools/bt_sync.py --bench-load`, `tools/rf_audio_check.py`; the M2/M3 run recipe is in
 `docs/BT_HW_RESULTS.md` ("Sync during recording: M2/M3 measurement recipe"). No silicon data yet.

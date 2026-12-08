@@ -21,7 +21,8 @@ open_fw/
 │   ├── audio_dac.c           # Stereo DAC0/DAC1 DMAC CH0 playback, PB30 speaker PA & 32-step log volume
 │   ├── audio_dsp.c           # Clean-room Voice Clarity / ASR Raw / Bypass DSP + VOR gate
 │   ├── recorder.c            # Checkpointed WAV recording state machine (+ Auto-PGA clip protection)
-│   ├── media_probe.c        # CPU0 browser: read duration/channels and check whether an entry can play
+│   ├── browse_*.c            # CPU0 library scans, in-memory lists and navigation (see below)
+│   ├── media_probe.c         # CPU0 browser: read duration/channels and check whether an entry can play
 │   ├── player.c              # WAV (PCM/IMA-ADPCM), MP3, & M4A/M4B (AAC-LC + chapters) player with WSOLA speed dial & CWX captions
 │   ├── audio_out.c           # BT=1 output dispatch (DAC / BT A2DP headset / Both)
 │   ├── wav.c / mp3.c / m4a.c / cwx.c # WAV, FPU MP3, streaming MP4/AAC-LC decoder/demuxer & CWX1 timed-word engine
@@ -52,14 +53,17 @@ For shared app code, add the source to `CORE_SRCS` in `Makefile`. The ARM build,
 
 `BT=1` (the default since plan step 9) links the Bluedroid host stack (`bt_port/`, `third_party/bluedroid/`) and
 picolibc, built once by `tools/build_picolibc.sh` (needs `meson` + `ninja`); it forces `RTOS=1`. `BT=0` is the
-supported image without Bluetooth (no picolibc). The WebAssembly build always uses the no-BT configuration.
+supported image without Bluetooth (no picolibc). The WebAssembly build always uses the no-BT configuration. Keep `LOGS=1` (default) on developer hardware; `LOGS=0` is for final production units only. Run these commands from the repository root; see the [quick start](../README.md#quick-start) for packages.
 
 ```bash
+# First checkout: fetch LVGL before Make enumerates its source files
+make -C open_fw fetch-lvgl
+
 # Build ARM Cortex-M4F FIRM binary (/tmp/sl6801_openfw/open_fw_firm.bin), Bluetooth included
 make -C open_fw all
 
 # Production zero-logging image (strips UART0 TX, 4 KiB SRAM log ring, SD bt.log/crash.log/HSPROBE.LOG, USB/XREC log reads)
-make -C open_fw LOGS=0 all update-up
+make -C open_fw LOGS=0 BUILD_DIR=/tmp/sl6801_openfw_prod all
 
 # The same without Bluetooth
 make -C open_fw BT=0 all
@@ -113,15 +117,18 @@ steady-state windows: startup buffering or a seek can skew a single window.
 
 ## Memory Layout (`sl6801_firm.ld`)
 
-| Region | Address | Budget / Purpose |
-| :--- | :--- | :--- |
-| `.ram_boot` | `0x00804C00` | `<= 4 KiB` Stage-1 `HLKJ` load window (`3,960 B` `BT=1`, `3,964 B` `BT=0`) |
-| `.bt_fast` + `RTOS_HEAP_LO` | `0x00805C00..0x0081A37F` | `81.9 KiB` lower SRAM (`24.1 KiB` `.bt_fast` hot BT/SBC SRAM code + optional `.bt_lo_bss` in `BENCH`/`HCI_PROBE` + `~57.8 KiB` FreeRTOS heap) |
-| `.text` / `.rodata` | `0x00C0F430` | Quad 48 MHz XIP NOR (`~395 KiB` `BT=0`, `~803 KiB` `BT=1` out of ~`1.9 MiB`) |
-| `.data` + `.bss` | `0x0081A380..0x0084FFFF` | Zero-wait-state SRAM fast-path (hot LVGL/LCD code, 25.6 KiB FB, audio rings, TLSF heap; `BT=1` `_ebss = 0x0084F928`) |
-| `.exp_arena` / `.exp_out` | `0x00850000..0x0085BFFF` | `32 KiB` SRAM probe arena + `16 KiB` capture buffer |
-| `.bss_hi` (`OPENFW_SRAM_HI`) | `0x0085C000..0x00866FFF` | `44 KiB` upper SRAM for large non-hot buffers (96-entry file browser & CPU1 UI slots; `BT=1` `_ebss_hi = 0x00866B30`), below `_estack = 0x0086AC08` |
-| `RTOS_HEAP` | `0x0086B000..0x0087FFFF` | `84 KiB` upper RTOS SRAM (`9.0 KiB` `.rtos_static`, `42.2 KiB` `.bt_data`/`.bt_bss` + `~32.8 KiB` FreeRTOS heap; total `~90.6 KiB` FreeRTOS heap across `RTOS_HEAP_LO` + `RTOS_HEAP`) |
+The [linker script](sl6801_firm.ld) defines the region limits. Actual section sizes vary with build flags and codecs; inspect `open_fw.elf` using the [memory budget checks](../docs/DEVELOPMENT_WORKFLOW.md#memory-budget-checks).
+
+| Region | Address | Purpose |
+| --- | --- | --- |
+| `.ram_boot` | `0x00804C00` | Stage-1 loads at most 4 KiB of bootstrap code and vectors. |
+| Lower SRAM | `0x00805C00..0x0081A37F` | Hot BT/SBC and UI code, diagnostic statics when enabled, then the lower RTOS heap. |
+| `.text` / `.rodata` | `0x00C0F430` | Quad SPI NOR XIP; hot routines and selected tables are copied into SRAM. |
+| Main SRAM | `0x0081A380..0x0084FFFF` | `.data`, `.bss` and `.noinit`, including hot LVGL/LCD code, frame buffer, audio rings and static LVGL pool. |
+| Experiment / MP3 region | `0x00850000..0x00857FFF` | Uploaded probes with `DEV_EXP=1`; normal BT images use this space for hot Layer III decode code and tables instead. |
+| Experiment output | `0x00858000..0x0085BFFF` | 16 KiB capture buffer. |
+| `.bss_hi` | `0x0085C000..0x00866FFF` | Upper static buffers below the main stack. |
+| Upper RTOS region | `0x0086B000..0x0087FFFF` | RTOS and Bluetooth statics, then the upper FreeRTOS heap. |
 
 ## microSD Disk Layout (exFAT)
 
@@ -131,17 +138,17 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 /
 ├── record/                     # On-device voice recordings saved by recorder.c (browsed in Home -> Recordings)
 │   ├── REC_0001.wav            # 16 kHz mono/stereo PCM WAV (newest-first in Files root)
-│   ├── REC_0001.cwx            # Optional synced word-timed transcript sidecar (CWX1)
-│   └── <subfolder>/            # Optional nested folders containing .wavs (surfaced in Files root)
+│   └── REC_0001.cwx            # Optional synced word-timed transcript sidecar (CWX1)
+├── record-ns/                  # Second recordings directory, merged into the same flat Files list
 ├── audiobooks/                 # Dedicated audiobook library (browsed in auto-showing Home -> Books tile)
-│   └── <Book_Name>/            # Surfaced as a folder row ("Book Name", "<N> ▶") in Books root
-│       ├── .autoplay           # Optional marker (any content, may be empty): continue to next chapter
-│       ├── .autoplay.state     # Firmware-written 16 KiB memory (per-file positions + last focus); safe to delete
-│       ├── 01_Cap1.wav         # Chapters listed ascending (A–Z) inside the folder
-│       └── 01_Cap1.cwx         # Optional synced UTF-8 transcript sidecar per chapter
-├── cassini/                    # Firmware state & metadata (subfolders/WAVs surfaced in Home -> Recordings)
-│   ├── settings.bin            # Persisted UI/audio settings + last played file & resume offset
-│   └── <subfolder>/            # Optional nested audio folders (surfaced in Files root)
+│   └── <Author>/<Book_Name>/   # One-level book folders are also supported (grouped under Other)
+│       ├── .autoplay.state     # Firmware-written chapter memory; books need no .autoplay marker
+│       ├── 01_Cap1.wav         # Chapters listed in natural filename order
+│       └── 01_Cap1.cwx         # Optional synced transcript with the same stem
+├── music/                      # Albums and loose tracks (Home -> Music)
+├── cassini/                    # Firmware state & metadata
+│   ├── settings.bin            # Persisted UI/audio settings
+│   └── last_loc.bin            # Home bookmark and per-library cursors
 ├── cassini.key                 # +XREC v5 paired host key ("CSK5" + 32 B)
 ├── bt_bonds.bin                # BT=1: phone-mode Bluedroid bonds (bt_port/bt_xrec_fw.c)
 ├── bt_phone_cfg.bin            # BT=1: phone-mode auto-sync & auto-off preferences
@@ -150,23 +157,24 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 └── update.up                   # Optional SD OTA firmware update package (Stage-1 HLKJ)
 ```
 
-Other files and folders at disk root `/` (including stock/OS folders such as `DBROOT`, `LOST.DIR`, `System Volume Information`, and `$RECYCLE.BIN`) are ignored by the UI browser; `/music/` is reserved for a future **Music** tile (auto-hidden while empty).
+Other files and folders at disk root `/` (including stock/OS folders such as `DBROOT`, `LOST.DIR`, `System Volume Information`, and `$RECYCLE.BIN`) are ignored by the UI browser.
 
 A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ignored: bonds are not migrated
 (docs/BLUETOOTH_BLUEDROID_PLAN.md D8), so phones and headsets pair again once.
 
 ### File Browser Rules
-- **Dedicated Home libraries (`Recordings`, `Books` & `Music`):** Disk root `/` is ignored. The **Recordings** Home tile opens **Files**, merging `/record/` and `/record-ns/` (`.wav` and `.mp3`, deduplicating matching `<stem>.wav` + `<stem>.mp3` pairs in favor of `.wav`, sorted newest-first). The **Books** (`/audiobooks/`) and **Music** (`/music/`) Home tiles appear automatically whenever at least one playable `.wav` or `.mp3` exists in that library; **Last** resumes whichever recording, audiobook chapter, or music track/shuffle was played most recently, seamlessly migrating saved resume offsets and timestamps when a lossless `<stem>.wav` recording is replaced by a compressed `<stem>.mp3`.
-- **Transitive empty- & system-folder filtering:** Any directory tree with zero listable `.wav` files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.
-- **Inside a folder (`OK` to enter, `BACK` to step up):** Shows any non-empty nested subfolders first, followed by `.wav` files sorted **ascending (A–Z)** so audiobook chapters play in order; pressing `BACK` steps cleanly up nested folders to the enclosing library root (`Files` or `Books`) before returning Home. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
+- **Dedicated Home libraries (`Recordings`, `Books` & `Music`):** Disk root `/` is ignored. The **Recordings** Home tile opens **Files**, merging `/record/` and `/record-ns/` (`.wav` and `.mp3`, deduplicating matching `<stem>.wav` + `<stem>.mp3` pairs in favor of `.wav`, sorted newest-first). The **Books** (`/audiobooks/`) and **Music** (`/music/`) Home tiles appear automatically whenever at least one listable WAV, MP3, M4A or M4B exists in that library; **Last** resumes whichever recording, audiobook chapter, or music track/shuffle was played most recently, seamlessly migrating saved resume offsets and timestamps when a lossless `<stem>.wav` recording is replaced by a compressed `<stem>.mp3`.
+- **Transitive empty- & system-folder filtering:** Any directory tree with zero listable audio files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.
+- **Inside a folder (`OK` to enter, `BACK` to step up):** Within a book or album, the list shows its direct audio tracks in natural filename order (`2` before `10`). Back returns to the library list. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).
-- **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as `<stem>.wav` is automatically matched and displayed as live karaoke captions during playback.
+- **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as a matching audio track is automatically matched and displayed as live karaoke captions during playback.
 - **Hidden files:** Names starting with `.` (the `.autoplay` marker, the `.autoplay.state` memory file, macOS `._*` AppleDouble twins) are never listed as tracks, counted as chapters, or returned by `+XREC:LS`; dot-directories are never listed as folders or counted as subfolders either.
-- **Autoplay (`.autoplay`):** If a folder contains a file named `.autoplay` (matched case-insensitively, any content), a track that plays to its natural end continues immediately with the next track **of the same folder** in Files-list order (next chapter starts at its remembered position, else 0:00 — see below). The last track stops on the End screen as usual (no wrap). Fast-forwarding into the end with the speed dial counts as reaching it (the dial hands over to the normal end-of-file path), and so does a 10 s jump past the end: it advances, and the track is stored as finished; without the marker the player stays on End even while RIGHT is held. The marker is looked up once per folder via `player_dir_has_autoplay()` and cached in `main.c` until the file list is reloaded (USB/BT exit, delete, folder change). Resuming such a track from Home opens its folder in Files so playback can continue through it. Without the marker nothing changes.
-- **Autoplay memory (`.autoplay.state`, `src/apmem.c`):** In a folder with the marker the recorder remembers the playhead **per file** and the folder's **last focused file**. Entering the folder in Files puts the cursor on the file you last had focused or played (fallback: first row); opening a file — by hand, from Home → continue, or by an automatic advance — resumes at its saved position. Rules: a saved position inside the last 10 s of a file, past its end, or of a file with unknown length starts at 0:00; a track that plays to its natural end is stored as finished (slot cleared) so it restarts at 0:00 next time. A file renamed (other name) or replaced (other size) does not match its old entry; stale entries are simply aged out. Without the marker no state is read or written; removing the marker over USB disables the feature (the file stays and is honoured again if the marker returns). Deleting `.autoplay.state` resets the memory.
-  - **Storage:** one hidden fixed-size 16 KiB file per folder, created once on the first real save (one-time cost: directory entry + FAT/bitmap + data, like any small file). It holds 16 logical 512 B sectors (header with the focused name + 15 sectors × 31 slots = 465 position slots, `{name hash, size tag, seconds, stamp}`; slot sector = FNV-1a(lower-case name) mod 15, least-recently-written slot evicted when a sector is full). Each logical sector exists twice (A/B); every save reads the pair and overwrites the **older** copy with seq+1 and a CRC-16 via `exfat_overwrite_sector()` — **exactly one 512 B data-sector write, no FAT, bitmap, directory-entry or size change**. A torn write can only damage the copy being written, so the previous value survives (at most the latest position is lost) and the filesystem is never at risk. Unchanged values are not written at all.
-  - **Why not `.autoplay.config/` with one small file per track, or editing the `.autoplay` marker:** each per-file update would create/replace a file (directory entries in the folder, FAT and allocation-bitmap sectors — the metadata a power cut can corrupt — plus a whole cluster, 32–128 KiB, per track), i.e. 5–8 metadata writes per save instead of one data sector. The marker is a user file, usually empty (no cluster to overwrite) and may be rewritten by the host over USB.
-  - **When it writes:** pause (immediately; skips while paused coalesced to one write per 5 s), leaving a track (Back, next/prev, automatic advance, REC slide), power-off (also from the Files list: focus), Files Back out of the folder (focus), track start (focus, only when it changed), and during uninterrupted playback at most every 60 s (never while the speed dial is away from 1×: the first tick back at 1× writes the heard position if the period has elapsed) (every 15 s below 3.5 V, ahead of a brown-out). An hour of continuous listening therefore costs ~60 single-sector writes (+2 per chapter change), spread over two alternating sectors. A position whose write is triggered by the REC slide is kept in RAM and written only after the recording is closed; no position write ever runs while the recorder is saving. A write error (read-only/full card) silences the feature until the next file-list reload; playback never blocks. RAM cost: one 1 KiB static sector-pair buffer plus ~100 B of state.
-- **Safety & universal resume:** The track being played is recorded as "last played" before it starts, and playback position is committed via `apmem` + `settings.bin` periodically (every 60 s at 1×, or 15 s under low battery), immediately on pause, on every track/mode switch, and on clean power-off for both `.autoplay` folders and loose tracks. Folder rows are protected from long-press delete; `settings.bin` resume lookup searches both loose files and discovered folders.
+
+### Playback and resume
+
+- **Books** remember each chapter’s position and the folder’s last focused file, without a marker. Within a book, reaching the end advances to the next chapter; the last chapter stops. A completed chapter (or one left within the last `min(10 s, duration / 10)`) is marked done and restarts at zero.
+- **Recordings** keep the Home bookmark even without per-file memory. A `.autoplay` file enables per-file memory and same-folder advance. **Music** remembers the track or shuffle cursor, not the elapsed seconds: it restarts the track at zero.
+- **When positions are saved:** The firmware checkpoints changed positions during playback, on pause and on track or mode changes. The REC switch defers the chapter-slot write until recording closes.
+- **Where to look on the card:** `/cassini/last_loc.bin` holds the library cursors. A book or marker-enabled folder uses one hidden 16 KiB `.autoplay.state` file keyed by filename and size. Each logical sector has two CRC-protected copies; once the file exists, updating a slot overwrites the older copy without changing the FAT or directory. Deleting the file resets the folder’s memory. See the [record layout](include/openfw_apmem.h).
 
 For deeper technical details, see **[../docs/LVGL_ARCHITECTURE.md](../docs/LVGL_ARCHITECTURE.md)**, **[../docs/SL6801_HW76_HARDWARE.md](../docs/SL6801_HW76_HARDWARE.md)**, and **[../docs/DEVELOPMENT_WORKFLOW.md](../docs/DEVELOPMENT_WORKFLOW.md)**.

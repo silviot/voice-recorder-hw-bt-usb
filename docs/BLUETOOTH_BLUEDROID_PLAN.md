@@ -1,5 +1,7 @@
 # Bluetooth Classic for open_fw — Integration Plan (v18, AGREED by Codex and agy)
 
+> **Reading this today:** Integration plan and decision record. Bluedroid is now the default ARM build. See the [Bluetooth documentation index](README.md#bluetooth-implementation-evidence-and-design-history) for current code, protocol and hardware results.
+
 Branch `feat/freertos-bluedroid` (worktree `../voice-recorder-hw-bt-usb-bt`). Hardware: Smartlink SL6801 `HW_76`
 (dual Cortex-M4F @ 96 MHz, 512 KB SRAM, 2 MB SPI NOR XIP, **BR/EDR-only** RivieraWaves `RW-BT` controller in mask ROM,
 no BLE). This document is the single source of truth: it is reviewed by Codex and agy until both agree, then executed.

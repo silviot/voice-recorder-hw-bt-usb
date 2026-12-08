@@ -1,5 +1,7 @@
 # BT headphones mode: A2DP Source + AVRCP design (plan step 7)
 
+> **Reading this today:** Design snapshot from before implementation. A2DP/AVRCP headphone playback is now part of the default Bluetooth image. See the [Bluetooth documentation index](README.md#bluetooth-implementation-evidence-and-design-history) for current code, protocol and hardware results.
+
 Status: design **rev 3** (external review disposition in §18), nothing implemented yet. Checked against branch `feat/freertos-bluedroid` at `eb0b307`
 (code read only; one throw-away script run in `/tmp/a2r_gen`, §5.1). Implements step 7 of
 `docs/BLUETOOTH_BLUEDROID_PLAN.md`: plan §M4 "Headphones", the pairing policy, Exp 4 and step 7 (that file is being

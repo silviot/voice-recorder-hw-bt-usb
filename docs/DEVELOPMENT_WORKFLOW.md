@@ -9,17 +9,21 @@ Because the **Smartlink SL6801** has no public vendor datasheet and `DWT->CYCCNT
 Never flash untested code. Every change must pass the full zero-warning ARM build, host ASan + UBSan test suite, `fsck.exfat` filesystem check, and Python tool self-tests:
 
 ```bash
-make -C open_fw all test-host-san test-bt-port test-bt-ctrl test-bt-xrec test-bt-hp test-bt-host \
+make -C open_fw fetch-lvgl && \
+  make -C open_fw LOGS=1 all test-browser test-host-san test-bt-port test-bt-ctrl test-bt-xrec test-bt-hp test-bt-host \
   && make -C open_fw wasm \
   && python3 tools/test_tools.py
 ```
 
 *(If you also have your local `dumps/firmware_2M.bin` dump present, include `update-up` in the `make` command to pack the full 2 MiB flash image and `update_openfw.up` OTA bundle.)*
 
-What this catches in seconds on x86-64:
+The [CI workflow](../.github/workflows/ci.yml) also runs the unsanitized host suite and builds `BT=0` and `BT=1 BENCH=1`. The full `test-bt-host` harness is a local check. No board or factory dump is needed for these host checks.
+
+What these checks cover:
+- **Navigation:** `test-browser` drives the native application on synthetic exFAT cards, checking folder selection and Music shuffle. This is not a web browser test.
 - **Memory & UB bugs:** `-Wall -Wextra -Werror -fsanitize=undefined,address` across `test_core`, `test_drivers_mmio`, `test_ui_render`, `test_audio_dsp`, `test_player`, and `test_audio_bt_mmio`.
 - **exFAT corruption:** Creates real formatted images, runs multi-cluster WAV writes, checkpoints, atomic replaces, and validates with `fsck.exfat -n`.
-- **UI regressions & heap blowups:** `test_ui_render` drives the real firmware LVGL + EEZ code through all 14 screens, the hardware-scroll screen push (checked before and after every scroll step), scroll animations, and overlays, asserting exact pixel dirty-budgets, toast pill bounds (catching LVGL `LV_DPI_DEF` default-size traps), and peak TLSF heap (`<= 18 KiB` on 64-bit host).
+- **UI regressions & heap blowups:** `test_ui_render` drives the real firmware LVGL + EEZ code through screens, the hardware-scroll screen push (checked before and after every scroll step), scroll animations, and overlays, asserting exact pixel dirty-budgets, toast pill bounds (catching LVGL `LV_DPI_DEF` default-size traps), and peak TLSF heap (`<= 18 KiB` on 64-bit host).
 - **Pixel-exact UI refactors:** When optimizing EEZ-generated screens or LVGL styles (e.g., deduplicating redundant default style calls in `open_fw/tools/gen_eez_project.py`), save a baseline contact sheet before editing and diff after:
   ```bash
   cp /tmp/sl6801_openfw_san/ui_all_screens.ppm /tmp/baseline_ui.ppm
@@ -31,11 +35,11 @@ What this catches in seconds on x86-64:
 Inspect ELF section sizes after any significant change:
 ```bash
 size -A /tmp/sl6801_openfw/open_fw.elf | grep -E "ram_boot|\.text|\.data|\.bss|Total"
-nm -n /tmp/sl6801_openfw/open_fw.elf | grep -E "_ebss|_sdata|_edata"
+nm -n /tmp/sl6801_openfw/open_fw.elf | grep -E "_ebss|_sdata|_edata|_enoinit"
 ```
 Keep hard margins on:
 - **`.ram_boot`:** `<= 4,096 B` (loaded into early SRAM by `HLKJ`).
-- **`_ebss`:** Must remain strictly below **`0x00850000`** (start of the 32 KiB SRAM experiment arena `g_exp_arena`).
+- **`_enoinit`:** The end of main SRAM allocations (including `.noinit` after `.bss`) must not exceed **`0x00850000`** (start of the 32 KiB experiment/MP3 region).
 - **`.rtos_heap` (BT=1):** `>= 33,528 B`, a link-time ratchet in `sl6801_firm.ld`. The `.bss` of `libbt_port.a`,
   `libbluedroid.a` and picolibc lands in `.bt_bss`, inside the RTOS heap region, so every new static there takes
   heap from Bluedroid (and one byte costs 8 B through the `ALIGN(8)` of `.rtos_heap`). Put new port statics in
@@ -67,7 +71,7 @@ When optimizing latency, throughput, or power, always measure directly on the SL
    ```bash
    sudo python3 tools/dev_cycle.py flash
    ```
-   `dev_cycle.py flash` automatically reboots OpenFW (`1209:0001`) into BootROM DFU (`301a:2800`), flashes only `0x00D000..end_off` (never touching `HLKJ` at `0x000000..0x00CFFF` or `PSMP` NVRAM at `0x1FC000..0x1FFFFF`), verifies both hardware CRC-16 and full readback, reboots into OpenFW, and prints the live SRAM log.
+   Repack the intended image with `make -C open_fw LOGS=1 all update-up` first. `dev_cycle.py flash` reboots OpenFW (`1209:0001`) into BootROM DFU (`301a:2800`), flashes only `0x00D000..end_off` (never touching `HLKJ` at `0x000000..0x00CFFF` or `PSMP` NVRAM at `0x1FC000..0x1FFFFF`), invalidates the `0x00D000` header first, verifies the payload by hardware CRC-16 and full readback, writes the header last, reboots into OpenFW, and prints the live SRAM log.
 3. **Pull live telemetry anytime without re-flashing:**
    ```bash
    sudo python3 tools/dev_cycle.py status
@@ -99,7 +103,7 @@ When a silicon register, FIFO size, clock mux, IRQ line, or SD card write path i
    - Running a 12-instruction CPU1 stub proved Cortex-M4 `SEV` from CPU0 does **not** wake CPU1 from `WFE`, leading directly to the Hardware IPC Mailbox (`0x40070000`, IRQ `55`) + `SEVONPEND` wake path.
    - Calling `api->sd_write_file()` with `16 KiB` verified live `CMD25` multi-sector exFAT writes on the real microSD card (`21.4 ms`, `0` errors) without needing physical button presses.
 
-> **Always re-flash a normal production build** (`make -C open_fw all update-up && sudo python3 tools/dev_cycle.py flash`) when finished probing so `DEV_EXP=1` / `OPENFW_UNATTENDED_DEV` are not left enabled.
+> **Always re-flash the default developer image** (`make -C open_fw LOGS=1 all update-up && sudo python3 tools/dev_cycle.py flash`) when finished probing so `DEV_EXP=1` / `OPENFW_UNATTENDED_DEV` are not left enabled.
 
 ### 3.1 Practical gotchas (learned in the Bluetooth/FreeRTOS sessions)
 
@@ -110,8 +114,8 @@ When a silicon register, FIFO size, clock mux, IRQ line, or SD card write path i
   make -C open_fw DEV_EXP=1 BT=1 RTOS_SELFTEST=1 BUILD_DIR=$B update-up
   sudo env OPENFW_FIRM_BIN=$B/open_fw_firm.bin python3 tools/dev_cycle.py flash
   ```
-  Building without `update-up` silently re-flashes whatever image `dumps/` already holds. Check the `Plan: … bytes`
-  line (the BT image is ~720 KB, the default ~434 KB). `test-qemu-rtos` / `test-qemu-bt` also overwrite `dumps/`; the
+  When both output files already exist, `flash` will reuse the packed image unless asked to rebuild. Check the reported
+  `Safe partial flash range` in the flash log; do not infer the variant from its size. `test-qemu-rtos` / `test-qemu-bt` also overwrite `dumps/`; the
   QEMU-only HCI-probe images (`HCI_PROBE_AUTORUN`, `HCI_PROBE_WAIVE_LIVENESS`) never do (`update-up` refuses them there)
   and refuse to run on a part whose eFuse valid bit is set (`HCIP OFF trig=qemu_only_on_silicon`).
 - **QEMU vs silicon at run time:** QEMU's SL6801 model reads 0 for eFuse, RW-BT and `AON_BACKUP`, so the eFuse valid
@@ -134,7 +138,7 @@ When a silicon register, FIFO size, clock mux, IRQ line, or SD card write path i
   trigger file (and verifies the delete) *before* the risky part, because a runtime-WDT reset is a PMU cold reset that
   wipes `AON_BACKUP` — a marker kept there cannot stop a reset loop.
 - **NVIC:** SL6801 implements **4** priority bits (mask `0xF0`); IRQ 26's priority byte is `0xF0` at boot, not 0.
-- A full experiment session that ends on production firmware takes ~10 minutes; results go in `docs/BT_HW_RESULTS.md`
+- A full experiment session that ends on the default developer image takes ~10 minutes; results go in `docs/BT_HW_RESULTS.md`
   (or the matching results doc) so they are not rediscovered.
 
 ---

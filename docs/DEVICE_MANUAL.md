@@ -2,6 +2,8 @@
 
 > Clean English transcription of the printed factory user manual (pages 8–21) shipped with the HW-A1 / HW-XX Bluetooth voice recorder. Original terminology and button numbering are preserved for reference, with minor formatting cleanup for readability.
 
+For the replacement firmware, use the [OpenFW controls](../README.md#physical-controls--hardware-layout) instead.
+
 ---
 
 ## Product Specifications

@@ -34,7 +34,7 @@ open_fw/
 
 ### Memory & Dual-Core Architecture (SL6801 Cortex-M4F)
 - **Dedicated UI Core (`cpu1_ui.c`):** On SL6801 silicon, LVGL binding, software rasterization, animations, 20 Hz spectrogram FFTs, and `10.4 ms` ST7735S LCD blits run asynchronously on **CPU1 (96 MHz)** via a lock-free 2-slot double-buffered handoff. When the screen is static or asleep, CPU1 halts in hardware **`WFE` sleep** woken in `< 1 µs` via the SL6801 IPC Mailbox (`0x40070000`, IRQ `55` + `SEVONPEND`) with an automatic 250 ms CPU0 stall fallback; CPU1 is parked in reset (`WFI` then `rom_rst_hold`) on shutdown/reboot or when hardware `WFE` is unavailable. On host tests or single-core QEMU, it automatically falls back to synchronous CPU0 rendering.
-- **Flash (`.text`):** ~`395 KiB` (`BT=0`) / ~`803 KiB` (`BT=1` with Bluedroid + picolibc) out of ~`1.9 MiB` Quad 48 MHz XIP NOR, with redundant EEZ default local styles deduplicated by `open_fw/tools/gen_eez_project.py`.
+- **Flash and SRAM:** The UI and application share uncached XIP flash. Keep CPU1’s main loop, fault handlers and hot LVGL/LCD paths in SRAM. Check actual section sizes against the [linker layout](../open_fw/README.md#memory-layout-sl6801_firmld) for your build.
 - **LVGL SRAM:** Full-screen direct RGB565 draw buffer (`160 × 80 × 2 B = 25.6 KiB`, enabling the hardware-scroll screen push and dirty-rect partial LCD flushes) + built-in TLSF heap (`LV_OBJ_STYLE_CACHE` enabled, ~`7.6 KiB` live on silicon / `~13.4 KiB` peak on 64-bit host).
 - **Cached Nav Screens (`src/ui/eez/ui.c`):** High-frequency navigation screens (`HOME`, `FILES`, `SETTINGS`) stay cached in LVGL RAM for instant switching, with a contiguous-heap guard (`10 KiB`) that evicts inactive cached screens cleanly before loading modal/heavy screens.
 - **`lv_layer_top()` Sizing Rule:** Because `LV_DPI_DEF = 160` in `lv_conf.h`, any manually created LVGL widget (`ui_box_create` / `lv_obj_create`) defaults to `160 × 160` px unless sized explicitly (`lv_obj_set_size(..., LV_SIZE_CONTENT, LV_SIZE_CONTENT)`). Always set explicit size on overlays such as `s_toast_pill`.
@@ -57,7 +57,7 @@ To bring `open_fw` up on a different recorder with similar hardware:
 `main.c` calls `ui_port_task_handler()` (`lv_timer_handler()`) every **~16 ms** (~60 Hz) whenever the screen is awake.
 - **Keep animations lightweight:** Use translation (`x`/`y`), `width`/`height`, `lv_bar` value (`LV_ANIM_ON`), background/text color transitions, and simple opacity. Software rotation, zoom, and drop shadows are intentionally disabled in `lv_conf.h` for Cortex-M4F performance.
 - **Short durations:** 120–200 ms eased transitions (`lv_anim_path_ease_out`) feel crisp on button-driven hardware without slowing down rapid key navigation.
-- **Blocking I/O:** Animations briefly pause during synchronous SD/exFAT writes; keep filesystem calls short or yield between chunks if animating during I/O.
+- **No filesystem I/O in render callbacks or CPU1 UI code.** CPU0 reads exFAT and publishes `ui_model_t` snapshots. Use compiled-in fonts and static draw buffers; keep LVGL filesystem backends and memory-pool expansion disabled.
 
 ### Screen transitions (hardware-scroll push)
 
@@ -74,6 +74,8 @@ If a panel scrolls the other way (the old page moves the wrong way and the anima
 ## 4. Editing Screens with EEZ Studio
 
 The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw/cassini.eez-project`**:
+
+For reproducible source changes, edit [`gen_eez_project.py`](../open_fw/tools/gen_eez_project.py) and run `python3 open_fw/tools/gen_eez_project.py` from the repository root. It regenerates **both** the project and the C files; edits made only to those outputs will be overwritten. For visual inspection or prototyping:
 
 1. Open **`open_fw/cassini.eez-project`** in [EEZ Studio](https://www.envox.eu/studio/studio-introduction/).
 2. Edit any of the 16 screens (`home`, `rec`, `rec_err`, `saved`, `files`, `files_empty`, `player`, `player_tr`, `delete_confirm`, `settings`, `about`, `usb`, `bt`, `charge`, `power`, `off`), adjust styles/colors in the Dark theme, or tweak widget positions visually at `160×80`.
