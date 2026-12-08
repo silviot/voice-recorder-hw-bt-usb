@@ -15,7 +15,16 @@
 
 #include <stdint.h>
 #include "audio_dsp.h"
+#include "openfw_mp3.h"
 #include "openfw_usb_msc.h"
+
+#define PLAYER_MP3_RECENT_CAP 32u
+#define PLAYER_MP3_ANCHOR_CAP 64u
+
+typedef struct {
+    uint32_t fidx;
+    uint32_t byte_off;
+} player_mp3_anchor_t;
 
 #if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
 
@@ -25,6 +34,15 @@ typedef union {
         int16_t dec_pcm[4096]  __attribute__((aligned(4)));
         int16_t mono_tx[2048]  __attribute__((aligned(4)));
     } player;
+    struct {
+        uint8_t             in_buf[2048]                    __attribute__((aligned(4)));
+        int16_t             dec_pcm[2304]                   __attribute__((aligned(4)));
+        int16_t             mono_tx[1152]                   __attribute__((aligned(4)));
+        player_mp3_anchor_t recent[PLAYER_MP3_RECENT_CAP]   __attribute__((aligned(4)));
+        player_mp3_anchor_t anchors[PLAYER_MP3_ANCHOR_CAP]  __attribute__((aligned(4)));
+        mp3_dec_t           dec                             __attribute__((aligned(4)));
+        mp3_scratch_t       scratch                         __attribute__((aligned(4)));
+    } mp3;
     struct {
         uint8_t sec_buf[USB_MSC_BUF_BYTES] __attribute__((aligned(4)));
     } msc;
@@ -36,6 +54,8 @@ typedef union {
 
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->player) % 4u) == 0u,
                "player scratch must be 4-byte multiple");
+_Static_assert((sizeof(((openfw_mode_scratch_t *)0)->mp3) % 4u) == 0u,
+               "mp3 scratch must be 4-byte multiple");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->msc) % 4u) == 0u,
                "msc scratch must be 4-byte multiple");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->rec) % 4u) == 0u,

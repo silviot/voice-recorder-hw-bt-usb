@@ -122,6 +122,23 @@ int apmem_save_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t
                    uint32_t pos);
 int apmem_save_focus(exfat_vol_t *vol, const char *dir, const char *name);
 int apmem_save_book_summary(exfat_vol_t *vol, const char *dir, const apmem_book_summary_t *sum);
+/* Two-stage source-retaining replacement migration in dir/.autoplay.state:
+ *   1. apmem_migrate_prepare() runs BEFORE unlinking old_name: recovers any prior journal, records a WAL
+ *      transaction with old/new identities, and copies {old_name, old_size_tag} -> {new_name, new_size_tag}
+ *      while retaining {old_name, old_size_tag} and focus intact until unlink is confirmed.
+ *   2. apmem_migrate_finalize() runs AFTER attempting unlink (and automatically on subsequent recovery):
+ *      if old_name (with old_size_tag) is now absent, clears {old_name, old_size_tag}, switches matching focus
+ *      to new_name (when new_name exists), and clears the journal; if old_name still exists (failed/interrupted
+ *      delete), rolls {new_name, new_size_tag} back to its pre-prepare state so surviving WAV progress is kept.
+ * Returns 0 on success (or when no matching state exists), -1 on storage I/O error. */
+int apmem_migrate_prepare(exfat_vol_t *vol, const char *dir,
+                          const char *old_name, uint32_t old_size_tag,
+                          const char *new_name, uint32_t new_size_tag);
+int apmem_migrate_finalize(exfat_vol_t *vol, const char *dir);
+/* Direct one-step migration when old_name replacement does not require post-unlink rollback inspection. */
+int apmem_migrate_file(exfat_vol_t *vol, const char *dir,
+                       const char *old_name, uint32_t old_size_tag,
+                       const char *new_name, uint32_t new_size_tag);
 void apmem_invalidate_cache(void);
 
 #endif /* OPENFW_APMEM_H */

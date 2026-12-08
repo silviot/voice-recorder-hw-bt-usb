@@ -20,8 +20,10 @@
 #include "openfw_ui.h"
 #include "openfw_usb_msc.h"
 #include "openfw_wav.h"
+#include "openfw_mp3.h"
 #include "openfw_xrec.h"
 #include "openfw_xrec_z.h"
+#include "mp3_test_vec.h"
 
 static void put_le16(uint8_t *p, uint16_t v)
 {
@@ -1230,8 +1232,16 @@ static void apmem_make_file(exfat_vol_t *vol, const char *dir, const char *name,
 }
 
 static unsigned apmem_rd_sectors;
+static int apmem_fail_read_countdown = -1;
 static int apmem_read_wrap(void *ctx, uint32_t lba, uint32_t count, void *buf)
 {
+    if (apmem_fail_read_countdown == 0) {
+        apmem_fail_read_countdown = -1;
+        return -1;
+    }
+    if (apmem_fail_read_countdown > 0) {
+        apmem_fail_read_countdown--;
+    }
     apmem_rd_sectors += count;
     return fault_read_sectors(ctx, lba, count, buf);
 }
@@ -1409,6 +1419,234 @@ static void test_apmem_storage(void)
     assert(bsum_out.total_chapters == 12u && bsum_out.done_chapters == 5u && bsum_out.cur_chapter_1based == 6u);
     apmem_invalidate_cache();
     assert(apmem_load_pos(&vol2, "/book", "CH_02.wav", tag2, &pos) == 0 && pos == 150u);
+
+    /* WAV -> MP3 exact-identity per-chapter migration, obsolete-tag rejection, and torn-migration retry safety */
+    assert(exfat_mkdir(&vol2, "migbook") == 0);
+    apmem_make_file(&vol2, "/migbook", "01_Ch1.wav", 400u);
+    apmem_make_file(&vol2, "/migbook", "02_Ch2.wav", 500u);
+    apmem_make_file(&vol2, "/migbook", "03_Ch3.wav", 600u);
+    uint32_t m_w1 = 0u, m_w2 = 0u, m_w3 = 0u;
+    assert(apmem_file_tag(&vol2, "/migbook", "01_Ch1.wav", &m_w1) == 0);
+    assert(apmem_file_tag(&vol2, "/migbook", "02_Ch2.wav", &m_w2) == 0);
+    assert(apmem_file_tag(&vol2, "/migbook", "03_Ch3.wav", &m_w3) == 0);
+    assert(apmem_save_pos(&vol2, "/migbook", "01_Ch1.wav", m_w1, APMEM_POS_DONE) == 0);
+    assert(apmem_save_pos(&vol2, "/migbook", "02_Ch2.wav", m_w2, 321u) == 0);
+    assert(apmem_save_pos(&vol2, "/migbook", "03_Ch3.wav", m_w3, 95u) == 0);
+    assert(apmem_save_focus(&vol2, "/migbook", "03_Ch3.wav") == 0);
+
+    apmem_make_file(&vol2, "/migbook", "01_Ch1.mp3", 120u);
+    apmem_make_file(&vol2, "/migbook", "02_Ch2.mp3", 140u);
+    apmem_make_file(&vol2, "/migbook", "03_Ch3.mp3", 160u);
+    uint32_t m_p1 = 0u, m_p2 = 0u, m_p3 = 0u;
+    assert(apmem_file_tag(&vol2, "/migbook", "01_Ch1.mp3", &m_p1) == 0);
+    assert(apmem_file_tag(&vol2, "/migbook", "02_Ch2.mp3", &m_p2) == 0);
+    assert(apmem_file_tag(&vol2, "/migbook", "03_Ch3.mp3", &m_p3) == 0);
+    assert(apmem_load_pos(&vol2, "/migbook", "03_Ch3.mp3", m_p3, &pos) == -1);
+
+    /* Migrate exact {old_name, old_size_tag} -> {new_name, new_size_tag} before removing originals */
+    assert(apmem_migrate_file(&vol2, "/migbook", "01_Ch1.wav", m_w1, "01_Ch1.mp3", m_p1) == 0);
+    assert(apmem_migrate_file(&vol2, "/migbook", "02_Ch2.wav", m_w2, "02_Ch2.mp3", m_p2) == 0);
+    assert(apmem_migrate_file(&vol2, "/migbook", "03_Ch3.wav", m_w3, "03_Ch3.mp3", m_p3) == 0);
+    assert(exfat_delete_file(&vol2, "/migbook", "01_Ch1.wav") == 0);
+    assert(exfat_delete_file(&vol2, "/migbook", "02_Ch2.wav") == 0);
+    assert(exfat_delete_file(&vol2, "/migbook", "03_Ch3.wav") == 0);
+
+    const char *m_names[3] = { "01_Ch1.mp3", "02_Ch2.mp3", "03_Ch3.mp3" };
+    uint32_t    m_tags[3]  = { m_p1, m_p2, m_p3 };
+    uint32_t    m_out[3]   = { 0u, 0u, 0u };
+    assert(apmem_load_book_batch(&vol2, "/migbook", m_names, m_tags, 3u, m_out) == 0);
+    assert(m_out[0] == APMEM_POS_DONE && m_out[1] == 321u && m_out[2] == 95u);
+    assert(apmem_load_pos(&vol2, "/migbook", "01_Ch1.mp3", m_p1, &pos) == 0 && pos == APMEM_POS_DONE);
+    assert(apmem_load_pos(&vol2, "/migbook", "02_Ch2.mp3", m_p2, &pos) == 0 && pos == 321u);
+    assert(apmem_load_pos(&vol2, "/migbook", "03_Ch3.mp3", m_p3, &pos) == 0 && pos == 95u);
+    assert(apmem_load_focus(&vol2, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "03_Ch3.mp3") == 0);
+    assert(apmem_load_pos(&vol2, "/migbook", "01_Ch1.wav", m_w1, &pos) == -1);
+    assert(apmem_load_pos(&vol2, "/migbook", "02_Ch2.wav", m_w2, &pos) == -1);
+    assert(apmem_load_pos(&vol2, "/migbook", "03_Ch3.wav", m_w3, &pos) == -1);
+
+    /* Subsequent edit to 02_Ch2.mp3 invalidates cleanly */
+    assert(exfat_delete_file(&vol2, "/migbook", "02_Ch2.mp3") == 0);
+    apmem_make_file(&vol2, "/migbook", "02_Ch2.mp3", 288u);
+    assert(apmem_file_tag(&vol2, "/migbook", "02_Ch2.mp3", &m_tags[1]) == 0 && m_tags[1] == 288u);
+    assert(apmem_load_pos(&vol2, "/migbook", "02_Ch2.mp3", m_tags[1], &pos) == -1);
+    assert(apmem_load_book_batch(&vol2, "/migbook", m_names, m_tags, 3u, m_out) == 0);
+    assert(m_out[0] == APMEM_POS_DONE && m_out[1] == 0u && m_out[2] == 95u);
+
+    /* Obsolete WAV record (Obsolete.wav v1=400B DONE -> replaced by unplayed v2=760B -> converted to Obsolete.mp3=180B)
+     * MUST NOT assign v1's obsolete DONE state to v2's MP3 */
+    assert(apmem_save_pos(&vol2, "/migbook", "Obsolete.wav", 400u, APMEM_POS_DONE) == 0);
+    assert(apmem_save_focus(&vol2, "/migbook", "Obsolete.wav") == 0);
+    assert(apmem_migrate_file(&vol2, "/migbook", "Obsolete.wav", 760u, "Obsolete.mp3", 180u) == 0);
+    assert(apmem_load_pos(&vol2, "/migbook", "Obsolete.mp3", 180u, &pos) == -1);
+    assert(apmem_load_focus(&vol2, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "Obsolete.wav") == 0);
+
+    /* Interrupted migration across EVERY write boundary k = 0..4 (Write 0: MIG_PHASE_COPY journal + focus;
+     * Write 1: destination MP3 slot; Write 2: MIG_PHASE_CLEAN journal; Write 3: source WAV slot clear;
+     * Write 4: MIG_PHASE_IDLE journal clear), verifying BOTH:
+     *   (a) interleaved migration of another file recovers the interrupted transaction to completion, and
+     *   (b) for every post-journal boundary k = 1..4 (specifically including k = 2 right after MP3 slot write!),
+     *       clearing the MP3 position to 0 and then retrying/interleaving cleans up the legacy WAV slot WITHOUT
+     *       resurrecting the cleared bookmark! */
+    static uint8_t pre_torn_snap[SECS * 512u];
+    memcpy(pre_torn_snap, disk, sizeof(pre_torn_snap));
+    for (int mode_clear = 0; mode_clear <= 1; mode_clear++) {
+        for (int k = mode_clear; k < 5; k++) {
+            memcpy(disk, pre_torn_snap, sizeof(pre_torn_snap));
+            exfat_vol_t vt;
+            assert(exfat_mount(&vt, &dev) == 0);
+            apmem_invalidate_cache();
+            assert(apmem_save_pos(&vt, "/migbook", "Torn.wav", 512u, 222u) == 0);
+            assert(apmem_save_pos(&vt, "/migbook", "Other.wav", 640u, 777u) == 0);
+            assert(apmem_save_focus(&vt, "/migbook", "Torn.wav") == 0);
+
+            fd.fail_write_at = fd.write_count + k;
+            assert(apmem_migrate_file(&vt, "/migbook", "Torn.wav", 512u, "Torn.mp3", 192u) == -1);
+            fd.fail_write_at = -1;
+
+            if (mode_clear) {
+                assert(apmem_save_pos(&vt, "/migbook", "Torn.mp3", 192u, 0u) == 0);
+                assert(apmem_load_pos(&vt, "/migbook", "Torn.mp3", 192u, &pos) == -1);
+                /* Retry on k = 1,3 or interleaved Other.wav migration on k = 2,4 */
+                if ((k & 1) != 0) {
+                    assert(apmem_migrate_file(&vt, "/migbook", "Torn.wav", 512u, "Torn.mp3", 192u) == 0);
+                } else {
+                    assert(apmem_migrate_file(&vt, "/migbook", "Other.wav", 640u, "Other.mp3", 256u) == 0);
+                    assert(apmem_load_pos(&vt, "/migbook", "Other.mp3", 256u, &pos) == 0 && pos == 777u);
+                    assert(apmem_load_pos(&vt, "/migbook", "Other.wav", 640u, &pos) == -1);
+                }
+                assert(apmem_load_pos(&vt, "/migbook", "Torn.wav", 512u, &pos) == -1);
+                assert(apmem_load_pos(&vt, "/migbook", "Torn.mp3", 192u, &pos) == -1);
+            } else {
+                /* Interleaved Other.wav migration recovers Torn.wav -> Torn.mp3 (for k >= 1) and migrates Other */
+                assert(apmem_migrate_file(&vt, "/migbook", "Other.wav", 640u, "Other.mp3", 256u) == 0);
+                assert(apmem_load_pos(&vt, "/migbook", "Other.mp3", 256u, &pos) == 0 && pos == 777u);
+                assert(apmem_load_pos(&vt, "/migbook", "Other.wav", 640u, &pos) == -1);
+                if (k == 0) {
+                    /* Write 0 failed before journal commit: Torn.wav untouched, retry completes it */
+                    assert(apmem_load_pos(&vt, "/migbook", "Torn.wav", 512u, &pos) == 0 && pos == 222u);
+                    assert(apmem_migrate_file(&vt, "/migbook", "Torn.wav", 512u, "Torn.mp3", 192u) == 0);
+                }
+                assert(apmem_load_pos(&vt, "/migbook", "Torn.mp3", 192u, &pos) == 0 && pos == 222u);
+                assert(apmem_load_pos(&vt, "/migbook", "Torn.wav", 512u, &pos) == -1);
+                assert(apmem_load_focus(&vt, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "Torn.mp3") == 0);
+            }
+        }
+    }
+
+    /* Transient read I/O failure while locating .autoplay.state MUST fail closed (-1), never 0 ("absent") */
+    apmem_invalidate_cache();
+    vol2.fat_cache_valid = 0u;
+    apmem_fail_read_countdown = 0;
+    assert(apmem_migrate_file(&vol2, "/migbook", "Torn.wav", 512u, "Torn.mp3", 192u) == -1);
+    apmem_fail_read_countdown = -1;
+    /* Confirmed absence of .autoplay.state returns 0 */
+    assert(exfat_mkdir(&vol2, "nostate_dir") == 0);
+    assert(apmem_migrate_file(&vol2, "/nostate_dir", "A.wav", 100u, "A.mp3", 50u) == 0);
+
+    /* Two-stage source-retaining replacement (apmem_migrate_prepare -> unlink -> apmem_migrate_finalize):
+     *   1) Source WAV bookmark & focus remain intact while WAV still exists (failed delete or power cut pre-unlink).
+     *   2) Finalize after a failed delete rolls back the prepared MP3 slot; if user advances the surviving WAV to
+     *      a newer position and retries deletion, the newer WAV position (not the stale earlier one) migrates!
+     *   3) Power cut pre-unlink followed by apmem_save_pos on surviving WAV also rolls back the prepared MP3 slot.
+     *   4) Power cut post-unlink before finalize still serves MP3 bookmark AND forwards focus to MP3 on read. */
+    {
+        apmem_make_file(&vol2, "/migbook", "Surv.wav", 1200u);
+        apmem_make_file(&vol2, "/migbook", "Surv.mp3", 420u);
+        assert(apmem_save_pos(&vol2, "/migbook", "Surv.wav", 1200u, 120u) == 0);
+        assert(apmem_save_focus(&vol2, "/migbook", "Surv.wav") == 0);
+
+        /* Prepare runs before unlink: both slots temporarily hold 120, focus stays Surv.wav */
+        assert(apmem_migrate_prepare(&vol2, "/migbook", "Surv.wav", 1200u, "Surv.mp3", 420u) == 0);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.wav", 1200u, &pos) == 0 && pos == 120u);
+        assert(apmem_load_focus(&vol2, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "Surv.wav") == 0);
+
+        /* Simulate failed deletion (Surv.wav still exists) -> finalize rolls back Surv.mp3 slot to empty */
+        assert(apmem_migrate_finalize(&vol2, "/migbook") == 0);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.wav", 1200u, &pos) == 0 && pos == 120u);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.mp3", 420u, &pos) == -1);
+        assert(apmem_load_focus(&vol2, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "Surv.wav") == 0);
+
+        /* Simulate power cut right after prepare (Surv.wav still exists, finalize never ran), then user listens
+         * further on surviving Surv.wav (120 -> 450): save_pos rolls back Surv.mp3 and updates Surv.wav to 450 */
+        assert(apmem_migrate_prepare(&vol2, "/migbook", "Surv.wav", 1200u, "Surv.mp3", 420u) == 0);
+        apmem_invalidate_cache();
+        assert(apmem_save_pos(&vol2, "/migbook", "Surv.wav", 1200u, 450u) == 0);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.wav", 1200u, &pos) == 0 && pos == 450u);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.mp3", 420u, &pos) == -1);
+
+        /* Retry replacement: prepare copies NEWER 450s, unlink removes Surv.wav; even BEFORE finalize runs
+         * (simulating power cut post-unlink), MP3 has 450s AND apmem_load_focus forwards focus to Surv.mp3 */
+        assert(apmem_migrate_prepare(&vol2, "/migbook", "Surv.wav", 1200u, "Surv.mp3", 420u) == 0);
+        assert(exfat_delete_file(&vol2, "/migbook", "Surv.wav") == 0);
+        apmem_invalidate_cache();
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.mp3", 420u, &pos) == 0 && pos == 450u);
+        assert(apmem_load_focus(&vol2, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "Surv.mp3") == 0);
+
+        /* Finalize commits source-slot cleanup and durable focus update */
+        assert(apmem_migrate_finalize(&vol2, "/migbook") == 0);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.wav", 1200u, &pos) == -1);
+        assert(apmem_load_pos(&vol2, "/migbook", "Surv.mp3", 420u, &pos) == 0 && pos == 450u);
+        assert(apmem_load_focus(&vol2, "/migbook", name, sizeof(name)) == 0 && strcmp(name, "Surv.mp3") == 0);
+
+        /* Full shared logical sector (old_lsec == new_lsec, all 31 slots occupied, source WAV has the OLDEST stamp):
+         * prepare MUST NOT evict the source WAV slot, failed-delete rollback MUST keep the source WAV slot intact,
+         * and confirmed deletion MUST migrate cleanly. */
+        enum { FS_SECS = 96u };
+        static uint8_t fs_disk[FS_SECS * 512u];
+        init_tiny_exfat(fs_disk, FS_SECS);
+        put_le64(&fs_disk[20u * 512u] + 24u, 10u);
+        fault_disk_t fs_fd = { fs_disk, FS_SECS, -1, 0 };
+        blkdev_t fs_dev = { fault_read_sectors, fault_write_sectors, FS_SECS, &fs_fd };
+        exfat_vol_t vfs;
+        assert(exfat_mount(&vfs, &fs_dev) == 0);
+        apmem_invalidate_cache();
+        assert(exfat_mkdir(&vfs, "fullsec") == 0);
+        char shared_wav[32], shared_mp3[32];
+        uint32_t target_lsec = 0u;
+        for (unsigned cand = 0u; cand < 500u; cand++) {
+            snprintf(shared_wav, sizeof(shared_wav), "Col_%u.wav", cand);
+            snprintf(shared_mp3, sizeof(shared_mp3), "Col_%u.mp3", cand);
+            uint32_t lw = apmem_slot_lsec(apmem_name_hash(shared_wav));
+            uint32_t lm = apmem_slot_lsec(apmem_name_hash(shared_mp3));
+            if (lw == lm) {
+                target_lsec = lw;
+                break;
+            }
+        }
+        assert(target_lsec >= 1u && target_lsec <= APMEM_SLOT_LSECS);
+        apmem_make_file(&vfs, "/fullsec", shared_wav, 1400u);
+        apmem_make_file(&vfs, "/fullsec", shared_mp3, 520u);
+        /* Insert source WAV FIRST so it holds the oldest stamp in target_lsec */
+        assert(apmem_save_pos(&vfs, "/fullsec", shared_wav, 1400u, 333u) == 0);
+        unsigned filled = 1u;
+        for (unsigned filler = 0u; filled < APMEM_SLOTS_PER_SEC; filler++) {
+            char fn[32];
+            snprintf(fn, sizeof(fn), "Fill_%u.wav", filler);
+            if (apmem_slot_lsec(apmem_name_hash(fn)) == target_lsec) {
+                assert(apmem_save_pos(&vfs, "/fullsec", fn, 800u + filler, 10u + filled) == 0);
+                filled++;
+            }
+        }
+        assert(filled == APMEM_SLOTS_PER_SEC);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_wav, 1400u, &pos) == 0 && pos == 333u);
+
+        /* Prepare into full shared sector: source WAV (oldest stamp!) MUST NOT be evicted */
+        assert(apmem_migrate_prepare(&vfs, "/fullsec", shared_wav, 1400u, shared_mp3, 520u) == 0);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_wav, 1400u, &pos) == 0 && pos == 333u);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_mp3, 520u, &pos) == 0 && pos == 333u);
+
+        /* Failed deletion (shared_wav still on disk) -> finalize rolls back shared_mp3 and preserves shared_wav */
+        assert(apmem_migrate_finalize(&vfs, "/fullsec") == 0);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_wav, 1400u, &pos) == 0 && pos == 333u);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_mp3, 520u, &pos) == -1);
+
+        /* Successful deletion -> prepare + delete + finalize migrates shared_wav -> shared_mp3 */
+        assert(apmem_migrate_prepare(&vfs, "/fullsec", shared_wav, 1400u, shared_mp3, 520u) == 0);
+        assert(exfat_delete_file(&vfs, "/fullsec", shared_wav) == 0);
+        assert(apmem_migrate_finalize(&vfs, "/fullsec") == 0);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_wav, 1400u, &pos) == -1);
+        assert(apmem_load_pos(&vfs, "/fullsec", shared_mp3, 520u, &pos) == 0 && pos == 333u);
+    }
 
     printf("  [PASS] apmem storage (lazy create, 1 sector/save, torn write, stale, 200 files, RO card, truncated file)\n");
 }
@@ -7180,6 +7418,616 @@ static void test_bt_phone_review_policy(void)
     printf("  [PASS] phone-sync policies\n");
 }
 
+typedef struct {
+    const uint8_t *buf;
+    uint64_t       len;
+} core_mp3_mem_t;
+
+static int core_mp3_read_cb(void *user, uint64_t off, uint8_t *dst, uint32_t len, uint32_t *out_got)
+{
+    const core_mp3_mem_t *m = (const core_mp3_mem_t *)user;
+    if (off >= m->len) {
+        *out_got = 0u;
+        return -1;
+    }
+    uint32_t avail = (uint32_t)((m->len - off > (uint64_t)len) ? len : (m->len - off));
+    memcpy(dst, m->buf + off, avail);
+    *out_got = avail;
+    return 0;
+}
+
+static void test_mp3_probe_and_browse(void)
+{
+    printf("Testing MP3 stream probing, Xing TOC seeking, and browse filter...\n");
+    uint8_t work[512];
+    mp3_stream_info_t info;
+
+    /* 1. Raw CBR 16 kHz mono 32 kbps MP3 (12 frames = 6,912 samples = 432 ms) */
+    core_mp3_mem_t raw_m = { g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono) };
+    assert(mp3_probe_stream(core_mp3_read_cb, &raw_m, raw_m.len, work, sizeof(work), &info) == 0);
+    assert(info.sample_rate == 16000u && info.channels == 1u && info.layer == 3u);
+    assert(info.samples_per_frame == 576u && info.bitrate_kbps == 32u);
+    assert(info.audio_offset == 0u && info.audio_bytes == sizeof(g_test_mp3_16k_mono));
+    assert(info.total_samples == 6912u && info.duration_ms == 432u);
+
+    /* 2. Large 70 KiB ID3v2 header (e.g. embedded album art) + MP3 + 128 B ID3v1 "TAG" trailer */
+    uint32_t id3_body = 70000u;
+    size_t   big_sz   = 10u + id3_body + sizeof(g_test_mp3_16k_mono) + 128u;
+    uint8_t *big      = (uint8_t *)calloc(1u, big_sz);
+    assert(big != NULL);
+    big[0] = 'I'; big[1] = 'D'; big[2] = '3';
+    big[3] = 4u;  big[4] = 0u;  big[5] = 0u;
+    big[6] = (uint8_t)((id3_body >> 21) & 0x7Fu);
+    big[7] = (uint8_t)((id3_body >> 14) & 0x7Fu);
+    big[8] = (uint8_t)((id3_body >> 7)  & 0x7Fu);
+    big[9] = (uint8_t)(id3_body & 0x7Fu);
+    /* Put fake MPEG sync inside ID3v2 body to prove O(1) synchsafe skip never false-syncs on cover art */
+    memcpy(big + 128u, g_test_mp3_16k_mono, 32u);
+    memcpy(big + 10u + id3_body, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+    memcpy(big + 10u + id3_body + sizeof(g_test_mp3_16k_mono), "TAGTitle", 8u);
+    core_mp3_mem_t big_m = { big, big_sz };
+    assert(mp3_probe_stream(core_mp3_read_cb, &big_m, big_m.len, work, sizeof(work), &info) == 0);
+    assert(info.audio_offset == 10u + id3_body);
+    assert(info.audio_bytes == sizeof(g_test_mp3_16k_mono));
+    assert(info.total_samples == 6912u);
+    free(big);
+
+    /* 3. Xing VBR header + 100-entry TOC interpolation */
+    uint8_t xing_mp3[144u + sizeof(g_test_mp3_16k_mono)];
+    memset(xing_mp3, 0, sizeof(xing_mp3));
+    /* MPEG-2 16 kHz mono 32 kbps header (144 B frame, side info = 9 B -> Xing at offset 4 + 9 = 13) */
+    xing_mp3[0] = 0xFFu; xing_mp3[1] = 0xF3u; xing_mp3[2] = 0x48u; xing_mp3[3] = 0xC4u;
+    memcpy(&xing_mp3[13], "Xing", 4u);
+    xing_mp3[20] = 0x07u; /* FRAMES | BYTES | TOC */
+    xing_mp3[24] = 12u;   /* 12 audio frames */
+    uint32_t xb = (uint32_t)sizeof(xing_mp3);
+    xing_mp3[25] = (uint8_t)(xb >> 24); xing_mp3[26] = (uint8_t)(xb >> 16);
+    xing_mp3[27] = (uint8_t)(xb >> 8);  xing_mp3[28] = (uint8_t)xb;
+    for (uint32_t t = 0u; t < 100u; t++) {
+        uint32_t off_in_xb = (t == 0u) ? 0u : (144u + (t * (uint32_t)sizeof(g_test_mp3_16k_mono)) / 100u);
+        xing_mp3[29u + t] = (uint8_t)((off_in_xb * 256u) / xb);
+    }
+    memcpy(xing_mp3 + 144u, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+    core_mp3_mem_t x_m = { xing_mp3, sizeof(xing_mp3) };
+    assert(mp3_probe_stream(core_mp3_read_cb, &x_m, x_m.len, work, sizeof(work), &info) == 0);
+    assert(info.is_vbr == 1u && info.has_toc == 1u);
+    assert(info.audio_offset == 144u && info.audio_bytes == sizeof(g_test_mp3_16k_mono));
+    assert(info.total_samples == 12u * 576u);
+    uint32_t mid_off = mp3_seek_byte_offset(&info, info.total_samples / 2u);
+    assert(mid_off >= 840u && mid_off <= 888u);
+
+    /* 4. Browse filter: >=24B .mp3 listed, <24B stub ignored, .mp3 stripped from display stem */
+    exfat_entry_t ok_mp3 = { .size = 1728u };
+    strcpy(ok_mp3.name, "01_Chapter_One.MP3");
+    assert(openfw_is_listable_wav_entry(&ok_mp3) == 1);
+    assert(openfw_unprobed_duration_sec(&ok_mp3) == 0u);
+    exfat_entry_t tiny_mp3 = { .size = 3u };
+    strcpy(tiny_mp3.name, "notes.mp3");
+    assert(openfw_is_listable_wav_entry(&tiny_mp3) == 0);
+    ui_file_entry_t fe;
+    memset(&fe, 0, sizeof(fe));
+    strcpy(fe.filename, "01_Chapter_One.mp3");
+    char title[32];
+    openfw_format_entry_title(title, (int)sizeof(title), &fe);
+    assert(strcmp(title, "01 Chapter One") == 0);
+
+    /* 5. Independent ffmpeg mp3float golden sample check + 61-byte streaming decode (mp3_decode_frame_ex) */
+    {
+        static mp3_dec_t     dec;
+        static mp3_scratch_t scr;
+        static int16_t       pcm_all[12u * 576u];
+        uint8_t              stream_buf[2048];
+        int                  in_len = 0;
+        size_t               src_pos = 0u;
+        size_t               out_samples = 0u;
+        mp3_dec_init(&dec);
+        for (;;) {
+            while (src_pos < sizeof(g_test_mp3_16k_mono) && in_len + 61 <= (int)sizeof(stream_buf)) {
+                size_t chunk = sizeof(g_test_mp3_16k_mono) - src_pos;
+                if (chunk > 61u) chunk = 61u;
+                memcpy(stream_buf + in_len, g_test_mp3_16k_mono + src_pos, chunk);
+                in_len  += (int)chunk;
+                src_pos += chunk;
+            }
+            int at_eof = (src_pos >= sizeof(g_test_mp3_16k_mono)) ? 1 : 0;
+            mp3_frame_info_t fi;
+            int ns = mp3_decode_frame_ex(&dec, &scr, stream_buf, in_len, at_eof,
+                                         pcm_all + out_samples, &fi);
+            if (ns > 0) {
+                assert(ns == 576 && fi.frame_bytes == 144);
+                out_samples += (size_t)ns;
+                memmove(stream_buf, stream_buf + fi.frame_bytes, (size_t)(in_len - fi.frame_bytes));
+                in_len -= fi.frame_bytes;
+            } else if (fi.frame_bytes > 0) {
+                memmove(stream_buf, stream_buf + fi.frame_bytes, (size_t)(in_len - fi.frame_bytes));
+                in_len -= fi.frame_bytes;
+            } else {
+                assert(at_eof && in_len == 0);
+                break;
+            }
+        }
+        assert(out_samples == 12u * 576u);
+        for (size_t g = 0u; g < sizeof(g_test_mp3_16k_golden) / sizeof(g_test_mp3_16k_golden[0]); g++) {
+            int diff = (int)pcm_all[g_test_mp3_16k_golden[g].idx] - (int)g_test_mp3_16k_golden[g].val;
+            if (diff < 0) diff = -diff;
+            assert(diff <= 1);
+        }
+    }
+
+    /* 6. 8 kHz MPEG-2.5 mixed-block regression (g_scf_mixed[1] + L3_reorder bounds under ASan/UBSan) */
+    {
+        static mp3_dec_t     dec8;
+        static mp3_scratch_t scr8;
+        int16_t              pcm8[576];
+        mp3_frame_info_t     fi8;
+        mp3_dec_init(&dec8);
+        int n0 = mp3_decode_frame(&dec8, &scr8, g_test_mp3_8k_mixed, (int)sizeof(g_test_mp3_8k_mixed), pcm8, &fi8);
+        assert(n0 == 576 && fi8.hz == 8000 && fi8.channels == 1 && fi8.frame_bytes == 288);
+    }
+
+    /* 7. LAME/Xing gapless VBR: exact lead_skip, total_samples == 2500, and <= 1 LSB vs ffmpeg mp3float */
+    {
+        uint8_t work2k[2048];
+        core_mp3_mem_t vm = { g_test_mp3_16k_vbr_lame, sizeof(g_test_mp3_16k_vbr_lame) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &vm, vm.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.duration_exact == 1u && info.has_toc == 1u);
+        assert(info.lead_skip > 529u && info.total_samples == 2500u);
+        static mp3_dec_t     vdec;
+        static mp3_scratch_t vscr;
+        static int16_t       vpcm[8u * 576u];
+        mp3_dec_init(&vdec);
+        size_t pos = info.audio_offset, raw_out = 0u;
+        while (pos < sizeof(g_test_mp3_16k_vbr_lame)) {
+            mp3_frame_info_t fi;
+            int ns = mp3_decode_frame(&vdec, &vscr, g_test_mp3_16k_vbr_lame + pos,
+                                      (int)(sizeof(g_test_mp3_16k_vbr_lame) - pos),
+                                      vpcm + raw_out, &fi);
+            if (ns <= 0) break;
+            raw_out += (size_t)ns;
+            pos     += (size_t)fi.frame_bytes;
+        }
+        assert(raw_out >= (size_t)info.lead_skip + (size_t)info.total_samples);
+        const int16_t *trimmed = vpcm + info.lead_skip;
+        for (size_t g = 0u; g < sizeof(g_test_mp3_16k_vbr_golden) / sizeof(g_test_mp3_16k_vbr_golden[0]); g++) {
+            int diff = (int)trimmed[g_test_mp3_16k_vbr_golden[g].idx] - (int)g_test_mp3_16k_vbr_golden[g].val;
+            if (diff < 0) diff = -diff;
+            assert(diff <= 1);
+        }
+    }
+
+    /* 8. Xing non-monotonic TOC rejection, VBRI v1 TOC normalization, chained ID3v2 (>32 rejected),
+     *    152 B tiny-frame + ID3v1 & APEv2+ID3v1 stripping, and >= 4 GiB rejection */
+    {
+        uint8_t work2k[4096];
+        /* Non-monotonic Xing TOC -> has_toc cleared */
+        uint8_t bad_toc[sizeof(xing_mp3)];
+        memcpy(bad_toc, xing_mp3, sizeof(xing_mp3));
+        bad_toc[29u + 50u] = 10u;
+        core_mp3_mem_t btm = { bad_toc, sizeof(bad_toc) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &btm, btm.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.has_toc == 0u && info.total_samples == 12u * 576u);
+
+        /* Fraunhofer VBRI v1 header at offset 4 + 32 = 36 (strictly num_ent = 4 declared entries;
+         * trailing non-zero bytes after entry 3 must NOT inflate cum_total or distort seek offsets) */
+        uint8_t vbri_mp3[144u + sizeof(g_test_mp3_16k_mono)];
+        memset(vbri_mp3, 0, sizeof(vbri_mp3));
+        vbri_mp3[0] = 0xFFu; vbri_mp3[1] = 0xF3u; vbri_mp3[2] = 0x48u; vbri_mp3[3] = 0xC4u;
+        memcpy(&vbri_mp3[36], "VBRI", 4u);
+        vbri_mp3[41] = 1u; /* version 1 */
+        uint32_t vb_tot = (uint32_t)sizeof(vbri_mp3);
+        vbri_mp3[46] = (uint8_t)(vb_tot >> 24); vbri_mp3[47] = (uint8_t)(vb_tot >> 16);
+        vbri_mp3[48] = (uint8_t)(vb_tot >> 8);  vbri_mp3[49] = (uint8_t)vb_tot;
+        vbri_mp3[53] = 12u; /* 12 frames */
+        vbri_mp3[55] = 4u;  /* 4 declared table entries */
+        vbri_mp3[57] = 1u;  /* scale = 1 */
+        vbri_mp3[59] = 2u;  /* 2 bytes per entry */
+        vbri_mp3[61] = 3u;  /* 3 frames per entry */
+        put_be16(&vbri_mp3[62], 432u);
+        put_be16(&vbri_mp3[64], 432u);
+        put_be16(&vbri_mp3[66], 432u);
+        put_be16(&vbri_mp3[68], 576u);
+        put_be16(&vbri_mp3[70], 60000u); /* non-zero bytes past declared num_ent=4 MUST be ignored! */
+        memcpy(vbri_mp3 + 144u, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        core_mp3_mem_t vbm = { vbri_mp3, sizeof(vbri_mp3) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &vbm, vbm.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.is_vbr == 1u && info.has_toc == 1u && info.total_samples == 12u * 576u);
+        uint32_t vb_mid = mp3_seek_byte_offset(&info, info.total_samples / 2u);
+        assert(vb_mid >= 700u && vb_mid <= 760u);
+
+        /* VBRI under-covered table (num_ent=1 * f_per_ent=6 < total_frames=12) MUST clear has_toc == 0 */
+        uint8_t vbri_short[sizeof(vbri_mp3)];
+        memcpy(vbri_short, vbri_mp3, sizeof(vbri_short));
+        vbri_short[55] = 1u; /* num_ent = 1 */
+        vbri_short[61] = 6u; /* f_per_ent = 6 -> covers only 6 of 12 frames */
+        put_be16(&vbri_short[62], (uint16_t)sizeof(vbri_short));
+        core_mp3_mem_t vbsm = { vbri_short, sizeof(vbri_short) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &vbsm, vbsm.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.has_toc == 0u);
+
+        /* VBRI excess-segments table ((num_ent - 1) * f_per_ent >= total_frames) MUST also clear has_toc == 0 */
+        uint8_t vbri_excess[sizeof(vbri_mp3)];
+        memcpy(vbri_excess, vbri_mp3, sizeof(vbri_excess));
+        vbri_excess[55] = 2u;  /* num_ent = 2 */
+        vbri_excess[61] = 12u; /* f_per_ent = 12 -> (2 - 1) * 12 == 12 is NOT < 12 */
+        put_be16(&vbri_excess[62], (uint16_t)(sizeof(vbri_excess) / 2u));
+        put_be16(&vbri_excess[64], (uint16_t)(sizeof(vbri_excess) / 2u));
+        core_mp3_mem_t vbem = { vbri_excess, sizeof(vbri_excess) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &vbem, vbem.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.has_toc == 0u);
+
+        /* Chained ID3v2: 2 tags (second with v2.4 "3DI" footer flag 0x10) succeed; 33 tags rejected */
+        uint8_t chain2[30u + sizeof(g_test_mp3_16k_mono)];
+        memset(chain2, 0, sizeof(chain2));
+        memcpy(&chain2[0], "ID3\x03\x00\x00\x00\x00\x00\x00", 10u);
+        memcpy(&chain2[10], "ID3\x04\x00\x10\x00\x00\x00\x00", 10u);
+        memcpy(&chain2[20], "3DI\x04\x00\x10\x00\x00\x00\x00", 10u);
+        memcpy(&chain2[30], g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        core_mp3_mem_t c2m = { chain2, sizeof(chain2) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &c2m, c2m.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.audio_offset == 30u);
+
+        uint8_t chain33[33u * 10u + sizeof(g_test_mp3_16k_mono)];
+        for (uint32_t t = 0u; t < 33u; t++) {
+            memcpy(&chain33[t * 10u], "ID3\x03\x00\x00\x00\x00\x00\x00", 10u);
+        }
+        memcpy(&chain33[330], g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        core_mp3_mem_t c33m = { chain33, sizeof(chain33) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &c33m, c33m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Stacked APEv2 (32B header + 16B valid item + 32B footer = 80B) + ID3v1 (128B) stripped cleanly */
+        uint8_t ape_id3[sizeof(g_test_mp3_16k_mono) + 80u + 128u];
+        memset(ape_id3, 0, sizeof(ape_id3));
+        memcpy(ape_id3, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        uint8_t *ape_h = ape_id3 + sizeof(g_test_mp3_16k_mono);
+        memcpy(ape_h, "APETAGEX", 8u);
+        put_le32(ape_h + 8u, 2000u);
+        put_le32(ape_h + 12u, 48u); /* tag size excluding header = 16B item + 32B footer */
+        put_le32(ape_h + 16u, 1u);  /* 1 item */
+        put_le32(ape_h + 20u, 0xA0000000u); /* has header, is header */
+        uint8_t *ape_it = ape_h + 32u;
+        put_le32(ape_it + 0u, 2u);  /* 2-byte UTF-8 value */
+        put_le32(ape_it + 4u, 0u);  /* UTF-8 text item flags */
+        memcpy(ape_it + 8u, "Title\0Hi", 8u); /* 6B key+NUL + 2B value = 16B item total */
+        uint8_t *ape_f = ape_h + 32u + 16u;
+        memcpy(ape_f, "APETAGEX", 8u);
+        put_le32(ape_f + 8u, 2000u);
+        put_le32(ape_f + 12u, 48u);
+        put_le32(ape_f + 16u, 1u);
+        put_le32(ape_f + 20u, 0x80000000u); /* has header, is footer */
+        memcpy(ape_f + 32u, "TAG+Song", 8u); /* ID3v1 title starting with '+' MUST still strip cleanly! */
+        core_mp3_mem_t aim = { ape_id3, sizeof(ape_id3) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &aim, aim.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.audio_bytes == sizeof(g_test_mp3_16k_mono));
+        assert(mp3_validate_stream(core_mp3_read_cb, &aim, aim.len, work2k, MP3_VALIDATE_WORK_MIN - 1u, &info) == -1);
+        assert(mp3_validate_stream(core_mp3_read_cb, &aim, aim.len, work2k, sizeof(work2k), &info) == 0);
+
+        /* Fake APEv2 footer (claiming has_header=1, ape_sz=32) after a 32-byte partial 3rd frame MUST fail validation! */
+        uint8_t fake_ape[2u * 144u + 32u + 32u];
+        memset(fake_ape, 0u, sizeof(fake_ape));
+        memcpy(fake_ape, g_test_mp3_16k_mono, 2u * 144u);
+        memcpy(fake_ape + 2u * 144u, g_test_mp3_16k_mono, 32u); /* partial 3rd MPEG frame */
+        uint8_t *ff = fake_ape + 2u * 144u + 32u;
+        memcpy(ff, "APETAGEX", 8u);
+        put_le32(ff + 8u, 2000u);
+        put_le32(ff + 12u, 32u);
+        put_le32(ff + 16u, 0u);
+        put_le32(ff + 20u, 0x80000000u); /* claims header exists at -64 (the partial frame!) */
+        core_mp3_mem_t fape_m = { fake_ape, sizeof(fake_ape) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &fape_m, fape_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* >64-frame CBR prefix without Xing/VBRI keeps duration_exact == 0; mp3_validate_stream checks 100% of frames */
+        uint8_t cbr72[6u * sizeof(g_test_mp3_16k_mono) + 144u];
+        for (uint32_t b = 0u; b < 6u; b++) {
+            memcpy(cbr72 + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        core_mp3_mem_t c72_ok = { cbr72, 6u * sizeof(g_test_mp3_16k_mono) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &c72_ok, c72_ok.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.duration_exact == 0u && info.total_samples == 72u * 576u);
+        assert(mp3_validate_stream(core_mp3_read_cb, &c72_ok, c72_ok.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.duration_exact == 1u && info.total_samples == 72u * 576u);
+
+        /* Corruption after frame 72 (or 4 zero bytes followed by non-zero data) MUST fail mp3_validate_stream */
+        memset(cbr72 + 6u * sizeof(g_test_mp3_16k_mono), 0x55u, 144u);
+        core_mp3_mem_t c72_bad = { cbr72, sizeof(cbr72) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &c72_bad, c72_bad.len, work2k, sizeof(work2k), &info) == -1);
+        memset(cbr72 + 6u * sizeof(g_test_mp3_16k_mono), 0u, 8u);
+        assert(mp3_validate_stream(core_mp3_read_cb, &c72_bad, c72_bad.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* 2 valid frames + 32-byte truncated partial 3rd frame: lenient probe trims for playback,
+         * but strict mp3_validate_stream MUST reject the truncated stream! */
+        uint8_t trunc3[2u * 144u + 32u];
+        memcpy(trunc3, g_test_mp3_16k_mono, 2u * 144u);
+        memcpy(trunc3 + 2u * 144u, g_test_mp3_16k_mono, 32u);
+        core_mp3_mem_t tr3_m = { trunc3, sizeof(trunc3) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &tr3_m, tr3_m.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.audio_bytes == 2u * 144u);
+        assert(mp3_validate_stream(core_mp3_read_cb, &tr3_m, tr3_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Frame 0 with main_data_begin > 0 (bit-reservoir underflow) MUST fail mp3_validate_stream */
+        uint8_t bad_res[2u * 144u];
+        memset(bad_res, 0u, sizeof(bad_res));
+        bad_res[0] = 0xFFu; bad_res[1] = 0xF3u; bad_res[2] = 0x48u; bad_res[3] = 0xC4u;
+        bad_res[4] = 0x10u; /* main_data_begin = 16 B with 0 B reservoir available */
+        bad_res[144] = 0xFFu; bad_res[145] = 0xF3u; bad_res[146] = 0x48u; bad_res[147] = 0xC4u;
+        core_mp3_mem_t br_m = { bad_res, sizeof(bad_res) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &br_m, br_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Layer-III granule whose scalefac_compress bits exceed part_23_length=0 MUST fail mp3_validate_stream */
+        uint8_t bad_scf[2u * 144u];
+        memset(bad_scf, 0u, sizeof(bad_scf));
+        bad_scf[0] = 0xFFu; bad_scf[1] = 0xF3u; bad_scf[2] = 0x48u; bad_scf[3] = 0xC4u;
+        bad_scf[9] = 0x02u; /* scalefac_compress = 1 (scf_size[3] = 1 -> 10 bits) while part_23_length = 0 */
+        bad_scf[144] = 0xFFu; bad_scf[145] = 0xF3u; bad_scf[146] = 0x48u; bad_scf[147] = 0xC4u;
+        core_mp3_mem_t bs_m = { bad_scf, sizeof(bad_scf) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &bs_m, bs_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Incomplete Layer-III Huffman codeword (big_values=1, table 1, part_23_length=1, payload bit '0' -> 3-bit code)
+         * MUST fail mp3_validate_stream, whereas payload bit '1' (1-bit '(0,0)' code in table 1) succeeds! */
+        uint8_t huff_chk[2u * 144u];
+        memset(huff_chk, 0u, sizeof(huff_chk));
+        huff_chk[0] = 0xFFu; huff_chk[1] = 0xF3u; huff_chk[2] = 0x48u; huff_chk[3] = 0xC4u;
+        huff_chk[6]  = 0x08u; /* part_23_length = 1 */
+        huff_chk[7]  = 0x04u; /* big_values = 1 */
+        huff_chk[10] = 0x08u; /* table_select[0] = 1 */
+        huff_chk[13] = 0x00u; /* bit '0' -> incomplete 3-bit codeword in table 1 */
+        huff_chk[144] = 0xFFu; huff_chk[145] = 0xF3u; huff_chk[146] = 0x48u; huff_chk[147] = 0xC4u;
+        core_mp3_mem_t hc_m = { huff_chk, sizeof(huff_chk) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &hc_m, hc_m.len, work2k, sizeof(work2k), &info) == -1);
+        huff_chk[13] = 0x80u; /* bit '1' -> complete 1-bit '(0,0)' codeword in table 1 */
+        assert(mp3_validate_stream(core_mp3_read_cb, &hc_m, hc_m.len, work2k, sizeof(work2k), &info) == 0);
+
+        /* Under-reported Xing vbr_bytes_raw bisecting a complete physical frame whose final 10 bytes are 0x00
+         * MUST NOT discard the 3rd audio frame in mp3_probe_stream */
+        uint8_t xing_bisect[4u * 144u];
+        memset(xing_bisect, 0u, sizeof(xing_bisect));
+        for (uint32_t f = 0u; f < 4u; f++) {
+            xing_bisect[f * 144u + 0u] = 0xFFu;
+            xing_bisect[f * 144u + 1u] = 0xF3u;
+            xing_bisect[f * 144u + 2u] = 0x48u;
+            xing_bisect[f * 144u + 3u] = 0xC4u;
+        }
+        memcpy(&xing_bisect[13], "Xing", 4u);
+        xing_bisect[20] = 0x03u; /* frames + bytes */
+        xing_bisect[24] = 3u;    /* 3 audio frames */
+        put_be16(&xing_bisect[27], 566u); /* 566 instead of 576: bisects last 10 zero bytes of frame 3! */
+        core_mp3_mem_t xbm = { xing_bisect, sizeof(xing_bisect) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &xbm, xbm.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.audio_bytes == 3u * 144u && info.total_samples == 3u * 576u);
+
+        /* Short malformed Layer-I frame with max subband allocations (tests UB-free get_bits bounds under UBSan/ASan) */
+        uint8_t bad_l1[2u * 48u];
+        memset(bad_l1, 0xEEu, sizeof(bad_l1)); /* 0xE = 14 -> max valid 15-bit Layer-I subband allocation across all 32 bands */
+        bad_l1[0] = 0xFFu; bad_l1[1] = 0xF7u; bad_l1[2] = 0x40u; bad_l1[3] = 0xC4u; /* MPEG-2 Layer-I 32 kbps 22.05 kHz mono -> 48 B */
+        bad_l1[48] = 0xFFu; bad_l1[49] = 0xF7u; bad_l1[50] = 0x40u; bad_l1[51] = 0xC4u;
+        core_mp3_mem_t bl1_m = { bad_l1, sizeof(bad_l1) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &bl1_m, bl1_m.len, work2k, sizeof(work2k), &info) == -1);
+        mp3_dec_t l1_dec;
+        mp3_scratch_t l1_scr;
+        mp3_frame_info_t l1_fi;
+        int16_t l1_pcm[MP3_MAX_SAMPLES_PER_FRAME];
+        mp3_dec_init(&l1_dec);
+        assert(mp3_decode_frame(&l1_dec, &l1_scr, bad_l1, (int)sizeof(bad_l1), l1_pcm, &l1_fi) == 0);
+
+        /* Layer-I 12-sample-group validation: two 32-byte FF FF 14 C0 frames (MPEG-1 Layer I, 32 kbps, 48 kHz mono)
+         * with first allocation nibble 0xE (ba = 15 -> 134 alloc/scf bits + 12 * 15 = 180 sample bits = 314 > 224)
+         * fail decode AND MUST be rejected by mp3_validate_stream (4 groups = 60 bits would falsely fit in 224!). */
+        uint8_t bad_l1_12g[64];
+        memset(bad_l1_12g, 0u, sizeof(bad_l1_12g));
+        for (unsigned fi = 0u; fi < 2u; fi++) {
+            uint8_t *f = &bad_l1_12g[fi * 32u];
+            f[0] = 0xFFu; f[1] = 0xFFu; f[2] = 0x14u; f[3] = 0xC0u;
+            f[4] = 0xE0u;
+        }
+        mp3_dec_init(&l1_dec);
+        assert(mp3_decode_frame(&l1_dec, &l1_scr, bad_l1_12g, 32, l1_pcm, &l1_fi) == 0);
+        core_mp3_mem_t bad_l1_12g_m = { bad_l1_12g, sizeof(bad_l1_12g) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &bad_l1_12g_m, bad_l1_12g_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Same 0xE0 allocation in a 160 kbps 48 kHz mono Layer-I frame (160 B -> 1248 payload bits >= 314) decodes 384 samples & validates */
+        uint8_t ok_l1_12g[320];
+        memset(ok_l1_12g, 0u, sizeof(ok_l1_12g));
+        for (unsigned fi = 0u; fi < 2u; fi++) {
+            uint8_t *f = &ok_l1_12g[fi * 160u];
+            f[0] = 0xFFu; f[1] = 0xFFu; f[2] = 0x54u; f[3] = 0xC0u; /* bitrate idx 5 = 160 kbps -> 160 B */
+            f[4] = 0xE0u;
+        }
+        mp3_dec_init(&l1_dec);
+        assert(mp3_decode_frame(&l1_dec, &l1_scr, ok_l1_12g, 160, l1_pcm, &l1_fi) == 384);
+        core_mp3_mem_t ok_l1_12g_m = { ok_l1_12g, sizeof(ok_l1_12g) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &ok_l1_12g_m, ok_l1_12g_m.len, work2k, sizeof(work2k), &info) == 0);
+
+        /* MPEG-1 private bits MUST NOT leak into Granule-0 scfsi (both mono 5-bit private=0x1F and stereo 3-bit private=0x07):
+         * with scalefac_compress=1 (part2_bits = 10 when scfsi=0), part_23_length=9 (<10) MUST fail validation while
+         * part_23_length=10 MUST pass validation and decode 1152 samples. */
+        for (int is_st = 0; is_st <= 1; is_st++) {
+            for (int p23_val = 9; p23_val <= 10; p23_val++) {
+                uint8_t priv_mp3[2u * 417u];
+                memset(priv_mp3, 0xFFu, sizeof(priv_mp3));
+                for (unsigned fi = 0u; fi < 2u; fi++) {
+                    uint8_t *f = &priv_mp3[fi * 417u];
+                    uint32_t side_bytes = is_st ? 32u : 17u;
+                    f[0] = 0xFFu; f[1] = 0xFBu; f[2] = 0x90u; f[3] = is_st ? 0x04u : 0xC4u;
+                    memset(f + 4u, 0u, side_bytes);
+                    uint32_t bp = 0u;
+                    #define PUT_SIDE_BIT(v) do { \
+                        if (v) f[4u + (bp >> 3)] |= (uint8_t)(0x80u >> (bp & 7u)); \
+                        bp++; \
+                    } while (0)
+                    #define PUT_SIDE_BITS(val, nb) do { \
+                        for (int _b = (nb) - 1; _b >= 0; _b--) PUT_SIDE_BIT(((uint32_t)(val) >> _b) & 1u); \
+                    } while (0)
+                    PUT_SIDE_BITS(0u, 9);                        /* main_data_begin = 0 */
+                    PUT_SIDE_BITS(is_st ? 0x7u : 0x1Fu, is_st ? 3 : 5); /* all private bits = 1 */
+                    PUT_SIDE_BITS(0u, is_st ? 8 : 4);            /* scfsi = 0 */
+                    int ngr_ch = is_st ? 4 : 2;
+                    int target_g = is_st ? 1 : 0;                /* mono Gr0Ch0 or stereo Gr0Ch1 */
+                    for (int gi = 0; gi < ngr_ch; gi++) {
+                        PUT_SIDE_BITS((gi == target_g) ? (uint32_t)p23_val : 0u, 12); /* part_23_length */
+                        PUT_SIDE_BITS(0u, 9);                    /* big_values = 0 */
+                        PUT_SIDE_BITS(100u, 8);                  /* global_gain */
+                        PUT_SIDE_BITS((gi == target_g) ? 1u : 0u, 4); /* scalefac_compress = 1 -> 10 bits */
+                        PUT_SIDE_BITS(0u, 1 + 15 + 7 + 3);       /* long block, tables=0, regions=0, flags=0 */
+                    }
+                    assert(bp == side_bytes * 8u);
+                    #undef PUT_SIDE_BITS
+                    #undef PUT_SIDE_BIT
+                }
+                core_mp3_mem_t priv_m = { priv_mp3, sizeof(priv_mp3) };
+                if (p23_val == 9) {
+                    assert(mp3_validate_stream(core_mp3_read_cb, &priv_m, priv_m.len, work2k, sizeof(work2k), &info) == -1);
+                } else {
+                    assert(mp3_validate_stream(core_mp3_read_cb, &priv_m, priv_m.len, work2k, sizeof(work2k), &info) == 0);
+                    mp3_dec_init(&l1_dec);
+                    assert(mp3_decode_frame(&l1_dec, &l1_scr, priv_mp3, 417, l1_pcm, &l1_fi) == 1152);
+                }
+            }
+        }
+
+        /* Frame-boundary-truncated Xing stream (144 B Xing frame advertising 12 audio frames followed by only 2 valid
+         * 144 B audio frames): lenient mp3_probe_stream falls back to physical 2 frames for best-effort playback, while
+         * strict mp3_validate_stream MUST reject the mismatch (-1). */
+        uint8_t trunc_xing[3u * 144u];
+        memset(trunc_xing, 0u, 144u);
+        trunc_xing[0] = 0xFFu; trunc_xing[1] = 0xF3u; trunc_xing[2] = 0x48u; trunc_xing[3] = 0xC4u;
+        memcpy(&trunc_xing[13], "Xing", 4u);
+        trunc_xing[20] = 0x01u; /* frames flag */
+        trunc_xing[24] = 12u;   /* advertises 12 frames, only 2 follow */
+        memcpy(trunc_xing + 144u, g_test_mp3_16k_mono, 288u);
+        core_mp3_mem_t trunc_xing_m = { trunc_xing, sizeof(trunc_xing) };
+        assert(mp3_probe_stream(core_mp3_read_cb, &trunc_xing_m, trunc_xing_m.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.total_samples == 2u * 576u);
+        assert(mp3_validate_stream(core_mp3_read_cb, &trunc_xing_m, trunc_xing_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Metadata-only 144 B Xing frame with ZERO following audio frames (both advertising 12 frames AND xflags=0):
+         * lenient probe leaves hdr_frame_bytes == 0, while strict mp3_validate_stream MUST reject both (-1). */
+        core_mp3_mem_t xing_only_12_m = { trunc_xing, 144u };
+        assert(mp3_probe_stream(core_mp3_read_cb, &xing_only_12_m, xing_only_12_m.len, work2k, sizeof(work2k), &info) == 0);
+        assert(info.hdr_frame_bytes == 0u);
+        assert(mp3_validate_stream(core_mp3_read_cb, &xing_only_12_m, xing_only_12_m.len, work2k, sizeof(work2k), &info) == -1);
+        uint8_t xing_only_0[144];
+        memcpy(xing_only_0, trunc_xing, 144u);
+        xing_only_0[20] = 0x00u;
+        xing_only_0[24] = 0x00u;
+        core_mp3_mem_t xing_only_0_m = { xing_only_0, sizeof(xing_only_0) };
+        assert(mp3_validate_stream(core_mp3_read_cb, &xing_only_0_m, xing_only_0_m.len, work2k, sizeof(work2k), &info) == -1);
+
+        /* Real LAME CBR/VBR vectors MUST pass full Huffman + reservoir mp3_validate_stream, while the synthetic
+         * pseudo-random 8k mixed-block fuzz vector (truncated random Huffman tail) MUST be rejected by strict validation */
+        core_mp3_mem_t v48_m  = { g_test_mp3_48k_stereo,   sizeof(g_test_mp3_48k_stereo)   };
+        core_mp3_mem_t vvbr_m = { g_test_mp3_16k_vbr_lame, sizeof(g_test_mp3_16k_vbr_lame) };
+        core_mp3_mem_t v8k_m  = { g_test_mp3_8k_mixed,     sizeof(g_test_mp3_8k_mixed)     };
+        assert(mp3_validate_stream(core_mp3_read_cb, &v48_m,  v48_m.len,  work2k, sizeof(work2k), &info) == 0);
+        assert(mp3_validate_stream(core_mp3_read_cb, &vvbr_m, vvbr_m.len, work2k, sizeof(work2k), &info) == 0);
+        assert(mp3_validate_stream(core_mp3_read_cb, &v8k_m,  v8k_m.len,  work2k, sizeof(work2k), &info) == -1);
+
+        /* >= 4 GiB rejected */
+        assert(mp3_probe_stream(core_mp3_read_cb, &raw_m, 0x100000000ull, work2k, sizeof(work2k), &info) == -1);
+    }
+
+    /* 9. Mixed <stem>.wav + <stem>.mp3 deduplication in merged Files, unsynced counter, and book focus */
+    {
+        memset(g_disk, 0, sizeof(g_disk));
+        init_tiny_exfat(g_disk, MEM_DISK_SECTORS);
+        blkdev_t dev = { mem_read_sectors, mem_write_sectors, MEM_DISK_SECTORS, NULL };
+        exfat_vol_t vol;
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "record") == 0);
+
+        uint8_t wav_hdr[64];
+        memset(wav_hdr, 0, sizeof(wav_hdr));
+        assert(wav_build_header(wav_hdr, 16000u, 1u, 16u, 20u) == 0);
+
+        exfat_writer_t w;
+        /* REC_0001 has BOTH .mp3 and .wav (untranscribed); REC_0002 has .mp3 + .cwx; REC_0003 has .mp3 only */
+        exfat_set_timestamp(&vol, 0x5D738420u);
+        assert(exfat_create_file(&vol, "/record", "REC_0001.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&vol, "/record", "REC_0001.wav", &w) == 0);
+        assert(exfat_write(&w, wav_hdr, sizeof(wav_hdr)) == 0 && exfat_close_file(&w) == 0);
+
+        exfat_set_timestamp(&vol, 0x5D738440u);
+        assert(exfat_create_file(&vol, "/record", "REC_0002.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&vol, "/record", "REC_0002.cwx", &w) == 0);
+        assert(exfat_write(&w, "CWX1", 4u) == 0 && exfat_close_file(&w) == 0);
+
+        exfat_set_timestamp(&vol, 0x5D738460u);
+        assert(exfat_create_file(&vol, "/record", "REC_0003.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+
+        ui_file_entry_t items[16];
+        openfw_wav_loc_t locs[16];
+        uint64_t scratch_hashes[32];
+        int cwx_cnt = 0, cwx_ovf = 0;
+        int n_merged = openfw_scan_merged_files(&vol, items, locs, 16, scratch_hashes, 32, &cwx_cnt, &cwx_ovf, NULL);
+        assert(n_merged == 3); /* REC_0003.mp3, REC_0002.mp3 [T], REC_0001.wav (REC_0001.mp3 deduplicated!) */
+        assert(strcmp(items[0].filename, "REC_0003.mp3") == 0 && items[0].has_transcript == 0u);
+        assert(strcmp(items[1].filename, "REC_0002.mp3") == 0 && items[1].has_transcript == 1u);
+        assert(strcmp(items[2].filename, "REC_0001.wav") == 0 && items[2].has_transcript == 0u);
+
+        int unsynced = openfw_count_record_unsynced(&vol, scratch_hashes, 32, NULL);
+        assert(unsynced == 2); /* REC_0001 logical stem + REC_0003.mp3 */
+
+        /* Book focus stem fallback: saved focus/loc "01_Intro.wav"/"02_Next.wav" resolve to ".mp3" */
+        ui_file_entry_t book_items[2];
+        memset(book_items, 0, sizeof(book_items));
+        strcpy(book_items[0].filename, "01_Intro.mp3");
+        strcpy(book_items[1].filename, "02_Next.mp3");
+        assert(openfw_resolve_book_entry_focus(book_items, 2, "01_Intro.wav", 0u, NULL) == 0);
+        assert(openfw_resolve_book_entry_focus(book_items, 2, "02_Next.wav", 0u, NULL) == 1);
+        assert(openfw_resolve_book_entry_focus(book_items, 2, NULL, 0u, "02_Next.wav") == 1);
+
+        /* Bounded top-2 newest-N dedup order: C.mp3(30), A.wav(20), B.wav(15), C.wav(10) -> [A.wav, B.wav] */
+        memset(g_disk, 0, sizeof(g_disk));
+        init_tiny_exfat(g_disk, MEM_DISK_SECTORS);
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_mkdir(&vol, "record") == 0);
+        exfat_set_timestamp(&vol, 0x5D738480u); /* ts 30 */
+        assert(exfat_create_file(&vol, "/record", "C.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+        exfat_set_timestamp(&vol, 0x5D738460u); /* ts 20 */
+        assert(exfat_create_file(&vol, "/record", "A.wav", &w) == 0);
+        assert(exfat_write(&w, wav_hdr, sizeof(wav_hdr)) == 0 && exfat_close_file(&w) == 0);
+        exfat_set_timestamp(&vol, 0x5D738440u); /* ts 15 */
+        assert(exfat_create_file(&vol, "/record", "B.wav", &w) == 0);
+        assert(exfat_write(&w, wav_hdr, sizeof(wav_hdr)) == 0 && exfat_close_file(&w) == 0);
+        exfat_set_timestamp(&vol, 0x5D738420u); /* ts 10 */
+        assert(exfat_create_file(&vol, "/record", "C.wav", &w) == 0);
+        assert(exfat_write(&w, wav_hdr, sizeof(wav_hdr)) == 0 && exfat_close_file(&w) == 0);
+        int n_top2 = openfw_scan_merged_files(&vol, items, locs, 2, scratch_hashes, 32, &cwx_cnt, &cwx_ovf, NULL);
+        assert(n_top2 == 2);
+        assert(strcmp(items[0].filename, "A.wav") == 0);
+        assert(strcmp(items[1].filename, "B.wav") == 0);
+
+        /* Root-level loose audio dedup MUST NOT match or overwrite directory/header rows (e.g. ChapterBook vs Chapter.wav,
+         * or directory Book.mp3 vs loose Book.wav) */
+        assert(exfat_mkdir(&vol, "audiobooks") == 0);
+        assert(test_mkdir_in(&vol, "/audiobooks", "ChapterBook") == 0);
+        assert(test_mkdir_in(&vol, "/audiobooks", "Book.mp3") == 0);
+        assert(exfat_mount(&vol, &dev) == 0);
+        assert(exfat_create_file(&vol, "/audiobooks/ChapterBook", "01.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&vol, "/audiobooks/Book.mp3", "01.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&vol, "/audiobooks", "Chapter.wav", &w) == 0);
+        assert(exfat_write(&w, wav_hdr, sizeof(wav_hdr)) == 0 && exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&vol, "/audiobooks", "Book.wav", &w) == 0);
+        assert(exfat_write(&w, wav_hdr, sizeof(wav_hdr)) == 0 && exfat_close_file(&w) == 0);
+        assert(exfat_create_file(&vol, "/audiobooks", "Book.mp3_sib_skip.mp3", &w) == 0);
+        assert(exfat_write(&w, g_test_mp3_16k_mono, 144u) == 0 && exfat_close_file(&w) == 0);
+        int n_books = openfw_scan_library_root(&vol, "/audiobooks", 0, items, locs, 16, 0u, NULL, NULL);
+        int saw_dir_chbook = 0, saw_dir_bookmp3 = 0, saw_loose_chap = 0, saw_loose_book = 0;
+        for (int bi = 0; bi < n_books; bi++) {
+            if (items[bi].is_dir && strcmp(items[bi].filename, "ChapterBook") == 0) saw_dir_chbook = 1;
+            if (items[bi].is_dir && strcmp(items[bi].filename, "Book.mp3") == 0) saw_dir_bookmp3 = 1;
+            if (!items[bi].is_dir && !items[bi].is_header && strcmp(items[bi].filename, "Chapter.wav") == 0) saw_loose_chap = 1;
+            if (!items[bi].is_dir && !items[bi].is_header && strcmp(items[bi].filename, "Book.wav") == 0) saw_loose_book = 1;
+        }
+        assert(saw_dir_chbook && saw_dir_bookmp3 && saw_loose_chap && saw_loose_book);
+    }
+    printf("  [PASS] MP3 stream probing, golden PCM, 8k mixed, LAME gapless, VBRI, chained ID3/APE, and stem dedup\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--exfat-img") == 0) {
@@ -7232,6 +8080,7 @@ int main(int argc, char **argv)
     test_crash_log_persistence();
     test_bt_log_persistence();
     test_bt_phone_review_policy();
+    test_mp3_probe_and_browse();
     printf("All open_fw host unit tests PASSED!\n");
     return 0;
 }

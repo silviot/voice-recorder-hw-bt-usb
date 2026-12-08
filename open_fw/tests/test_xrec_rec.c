@@ -23,6 +23,7 @@
 #include "openfw_fs.h"
 #include "openfw_xrec.h"
 #include "openfw_bench_meas.h"
+#include "mp3_test_vec.h"
 
 static char     g_out[65536];
 static uint32_t g_out_len;
@@ -56,11 +57,16 @@ static int cap_send(void *user, const uint8_t *data, uint16_t len)
     return 0;
 }
 
+static int g_fail_reads;          /* fault injection: every sector read fails while set */
+
 static int file_read_sectors(void *ctx, uint32_t lba, uint32_t count, void *buf)
 {
     FILE *fp = (FILE *)ctx;
     g_reads++;
     g_now_us += g_read_cost_us;
+    if (g_fail_reads) {
+        return -1;
+    }
     if (fseek(fp, (long)lba * 512L, SEEK_SET) != 0) {
         return -1;
     }
@@ -97,6 +103,39 @@ static int file_write_sectors(void *ctx, uint32_t lba, uint32_t count, const voi
 static exfat_vol_t g_vol;
 static xrec_ctx_t  g_x;
 static uint32_t    g_now = 1000u;   /* ops.now_ms: the transfer status' clock */
+
+static int      g_rep_fail;
+static unsigned g_rep_calls;
+static unsigned g_rep_fin_calls;
+static int      g_rep_wav_existed_at_fin;
+static char     g_rep_old[EXFAT_MAX_NAME];
+static char     g_rep_new[EXFAT_MAX_NAME];
+static uint32_t g_rep_old_tag;
+static uint32_t g_rep_new_tag;
+
+static int fake_on_file_replace_prepare(void *user, exfat_vol_t *vol, const char *dir,
+                                        const char *old_name, uint32_t old_size_tag,
+                                        const char *new_name, uint32_t new_size_tag)
+{
+    (void)user;
+    assert(vol == &g_vol && strcmp(dir, "/record") == 0);
+    g_rep_calls++;
+    snprintf(g_rep_old, sizeof(g_rep_old), "%s", old_name);
+    snprintf(g_rep_new, sizeof(g_rep_new), "%s", new_name);
+    g_rep_old_tag = old_size_tag;
+    g_rep_new_tag = new_size_tag;
+    return g_rep_fail ? -1 : 0;
+}
+
+static int fake_on_file_replace_finalize(void *user, exfat_vol_t *vol, const char *dir)
+{
+    (void)user;
+    assert(vol == &g_vol && strcmp(dir, "/record") == 0);
+    g_rep_fin_calls++;
+    exfat_entry_t e;
+    g_rep_wav_existed_at_fin = (exfat_find_path(&g_vol, "/record/REC_COMP.wav", &e) == 0) ? 1 : 0;
+    return 0;
+}
 
 static uint32_t fake_now(void *user)
 {
@@ -1724,6 +1763,248 @@ int main(int argc, char **argv)
         assert(fflush(fp) == 0);
         free(img_snap);
         printf("xrec partial DEL fs_change + cache invalidation test: OK\n");
+    }
+
+    /* 14. Phone compressed-companion workflow: PUT REC,<stem>.mp3 + DEL <stem>.wav keeps <stem>.cwx */
+    {
+        assert(strstr(cmd("+XREC:PING"), ",mp3=1") != NULL);
+        assert(strcmp(put(0u, "REC,NO_ORIG.mp3", g_test_mp3_16k_mono, 256u), "+XREC:ERR,NOENT\r\n") == 0);
+
+        const uint32_t orig_ts = 0x5A894321u;
+        exfat_set_timestamp(&g_vol, orig_ts);
+        uint8_t orig_wav[128];
+        fill(orig_wav, sizeof(orig_wav), 0x4Du);
+        make_wav("REC_COMP.wav", orig_wav, sizeof(orig_wav));
+        exfat_set_timestamp(&g_vol, 0x5D738420u); /* advance clock so we prove .mp3 inherits orig_ts! */
+
+        exfat_entry_t wav_before;
+        assert(exfat_find_path(&g_vol, "/record/REC_COMP.wav", &wav_before) == 0);
+        assert(wav_before.modified_timestamp == orig_ts);
+
+        uint8_t cwx_ok[64];
+        memset(cwx_ok, 0, sizeof(cwx_ok));
+        memcpy(cwx_ok, "CWX1", 4u);
+        cwx_ok[4]  = 1u;
+        cwx_ok[16] = 64u;
+        cwx_ok[20] = 64u;
+        cwx_ok[28] = 64u;
+        expect_put_ok(0u, "REC,REC_COMP.cwx", cwx_ok, sizeof(cwx_ok));
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:OK,PUTEND,64\r\n") == 0);
+
+        /* Non-MP3 payload uploaded to .mp3 must be rejected with ERR,FMT */
+        uint8_t bad_mp3[64];
+        memset(bad_mp3, 0x33u, sizeof(bad_mp3));
+        expect_put_ok(0u, "REC,REC_COMP.mp3", bad_mp3, sizeof(bad_mp3));
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,FMT\r\n") == 0);
+        assert(!exists("/record/REC_COMP.mp3") && !exists("/record/.xrec_rec.tmp"));
+
+        /* 24-byte fake ID3v2 header with no MPEG frames must ALSO be rejected by mp3_probe_stream (ERR,FMT) */
+        uint8_t fake_id3[24] = { 'I', 'D', '3', 4u, 0u, 0u, 0u, 0u, 0u, 14u };
+        expect_put_ok(0u, "REC,REC_COMP.mp3", fake_id3, sizeof(fake_id3));
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,FMT\r\n") == 0);
+        assert(!exists("/record/REC_COMP.mp3") && !exists("/record/.xrec_rec.tmp"));
+
+        /* Truncated 32-byte partial MPEG frame (144 B declared in header) must ALSO be rejected (ERR,FMT) */
+        expect_put_ok(0u, "REC,REC_COMP.mp3", g_test_mp3_16k_mono, 32u);
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,FMT\r\n") == 0);
+        assert(!exists("/record/REC_COMP.mp3") && !exists("/record/.xrec_rec.tmp"));
+
+        /* 72 valid frames (>64-frame probe window!) followed by corruption at frame 73 MUST ALSO fail PUTEND (ERR,FMT) */
+        {
+            uint8_t long_bad[6u * sizeof(g_test_mp3_16k_mono) + 144u];
+            for (uint32_t b = 0u; b < 6u; b++) {
+                memcpy(long_bad + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+            }
+            memset(long_bad + 6u * sizeof(g_test_mp3_16k_mono), 0x55u, 144u);
+            uint32_t lb_len = (uint32_t)sizeof(long_bad);
+            for (uint32_t off = 0u; off < lb_len; ) {
+                uint32_t clen = (lb_len - off > 600u) ? 600u : (lb_len - off);
+                expect_put_ok(off, "REC,REC_COMP.mp3", long_bad + off, (uint16_t)clen);
+                off += clen;
+            }
+            assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,FMT\r\n") == 0);
+            assert(!exists("/record/REC_COMP.mp3") && !exists("/record/.xrec_rec.tmp"));
+        }
+
+        /* Live/checkpointed WAV growth during .cwx upload MUST still succeed at PUTEND */
+        {
+            expect_put_ok(0u, "REC,REC_COMP.cwx", cwx_ok, sizeof(cwx_ok));
+            exfat_entry_t before_grow;
+            assert(exfat_find_path(&g_vol, "/record/REC_COMP.wav", &before_grow) == 0);
+            assert(exfat_delete_file(&g_vol, "/record", "REC_COMP.wav") == 0);
+            uint8_t grown_wav[256];
+            fill(grown_wav, sizeof(grown_wav), 0x4Du);
+            exfat_set_timestamp(&g_vol, orig_ts);
+            make_wav("REC_COMP.wav", grown_wav, sizeof(grown_wav));
+            exfat_set_timestamp(&g_vol, 0x5D738420u);
+            exfat_entry_t after_grow;
+            assert(exfat_find_path(&g_vol, "/record/REC_COMP.wav", &after_grow) == 0);
+            if (after_grow.first_cluster == before_grow.first_cluster) {
+                assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:OK,PUTEND,64\r\n") == 0);
+            } else {
+                assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,NOENT\r\n") == 0);
+            }
+        }
+
+        /* Long >=40-byte filename DEL of .wav when .mp3 exists MUST preserve .cwx sidecar (Codex Pass-2 #3) */
+        {
+            static const char *const placeholders[3] = {
+                "CJK012345678901.wav", "CJK012345678901.mp3", "CJK012345678901.cwx"
+            };
+            static const char *const exts[3] = { ".wav", ".mp3", ".cwx" };
+            char long_names[3][64];
+            for (int fi = 0; fi < 3; fi++) {
+                exfat_writer_t lw_w;
+                assert(exfat_create_file(&g_vol, "/record", placeholders[fi], &lw_w) == 0);
+                if (fi == 0) {
+                    assert(exfat_write(&lw_w, orig_wav, sizeof(orig_wav)) == 0);
+                } else if (fi == 1) {
+                    assert(exfat_write(&lw_w, g_test_mp3_16k_mono, 144u) == 0);
+                } else {
+                    assert(exfat_write(&lw_w, cwx_ok, sizeof(cwx_ok)) == 0);
+                }
+                uint32_t lba = lw_w.dir_lba;
+                uint8_t slot = lw_w.dir_slot, ents = lw_w.total_ents;
+                assert(exfat_close_file(&lw_w) == 0);
+                /* 15 x U+4E00 (45 UTF-8 bytes, caseless in exFAT Up-case Table) + 4-byte ext = 49 bytes (>= 40!) */
+                assert(ents == 4u && slot <= 12u);
+                uint16_t u16[19];
+                int up = 0;
+                for (int k = 0; k < 15; k++) {
+                    u16[k] = 0x4E00u;
+                    long_names[fi][up++] = (char)0xE4u;
+                    long_names[fi][up++] = (char)0xB8u;
+                    long_names[fi][up++] = (char)0x80u;
+                }
+                for (int k = 0; k < 4; k++) {
+                    u16[15 + k] = (uint16_t)(uint8_t)exts[fi][k];
+                    long_names[fi][up++] = exts[fi][k];
+                }
+                long_names[fi][up] = '\0';
+                assert(strlen(long_names[fi]) == 49u);
+
+                uint8_t sec[512];
+                assert(g_vol.dev->read_sectors(g_vol.dev->ctx, lba, 1u, sec) == 0);
+                uint8_t *p = &sec[(uint32_t)slot * 32u];
+                uint8_t *se = p + 32u, *ne0 = p + 64u, *ne1 = p + 96u;
+                se[3] = 19u;
+                memset(ne0 + 2u, 0, 30u);
+                memset(ne1 + 2u, 0, 30u);
+                for (int k = 0; k < 15; k++) {
+                    ne0[2 + k * 2] = (uint8_t)(u16[k] & 0xFFu);
+                    ne0[3 + k * 2] = (uint8_t)(u16[k] >> 8);
+                }
+                for (int k = 0; k < 4; k++) {
+                    ne1[2 + k * 2] = (uint8_t)(u16[15 + k] & 0xFFu);
+                    ne1[3 + k * 2] = (uint8_t)(u16[15 + k] >> 8);
+                }
+                uint16_t nh = 0u;
+                for (int k = 0; k < 19; k++) {
+                    uint16_t ch = u16[k];
+                    if (ch >= 'a' && ch <= 'z') ch = (uint16_t)(ch - ('a' - 'A'));
+                    nh = (uint16_t)(((nh & 1u) ? 0x8000u : 0u) + (nh >> 1) + (uint16_t)(ch & 0xFFu));
+                    nh = (uint16_t)(((nh & 1u) ? 0x8000u : 0u) + (nh >> 1) + (uint16_t)(ch >> 8));
+                }
+                se[4] = (uint8_t)(nh & 0xFFu);
+                se[5] = (uint8_t)(nh >> 8);
+                uint16_t sum = 0u;
+                for (uint32_t b = 0u; b < (uint32_t)ents * 32u; b++) {
+                    if (b == 2u || b == 3u) continue;
+                    sum = (uint16_t)(((sum & 1u) ? 0x8000u : 0u) + (sum >> 1) + (uint16_t)p[b]);
+                }
+                p[2] = (uint8_t)(sum & 0xFFu);
+                p[3] = (uint8_t)(sum >> 8);
+                assert(g_vol.dev->write_sectors(g_vol.dev->ctx, lba, 1u, sec) == 0);
+            }
+
+            char del_cmd[96], path_mp3[96], path_cwx[96];
+            snprintf(del_cmd, sizeof(del_cmd), "+XREC:DEL,%s", long_names[0]);
+            snprintf(path_mp3, sizeof(path_mp3), "/record/%s", long_names[1]);
+            snprintf(path_cwx, sizeof(path_cwx), "/record/%s", long_names[2]);
+            assert(exists(path_mp3) && exists(path_cwx));
+            assert(strcmp(cmd(del_cmd), "+XREC:OK,DEL\r\n") == 0);
+            assert(exists(path_mp3) && exists(path_cwx)); /* 49-byte .cwx MUST survive when .mp3 remains! */
+            snprintf(del_cmd, sizeof(del_cmd), "+XREC:DEL,%s", long_names[1]);
+            assert(strcmp(cmd(del_cmd), "+XREC:OK,DEL\r\n") == 0);
+            assert(!exists(path_cwx));
+        }
+
+        /* 1) Deleting REC_COMP.wav mid-upload aborts staged .mp3 immediately (PUTEND -> ERR,NOENT) */
+        expect_put_ok(0u, "REC,REC_COMP.mp3", g_test_mp3_16k_mono, 600u);
+        assert(exists("/record/.xrec_rec.tmp"));
+        assert(strcmp(cmd("+XREC:DEL,REC_COMP.wav"), "+XREC:OK,DEL\r\n") == 0);
+        assert(!exists("/record/.xrec_rec.tmp") && !exists("/record/REC_COMP.cwx"));
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,NOENT\r\n") == 0);
+        assert(!exists("/record/REC_COMP.mp3"));
+
+        /* 2) Replacing REC_COMP.wav out-of-band with a different size/cluster mid-upload also fails PUTEND (ERR,NOENT) */
+        exfat_set_timestamp(&g_vol, orig_ts);
+        make_wav("REC_COMP.wav", orig_wav, sizeof(orig_wav));
+        exfat_set_timestamp(&g_vol, 0x5D738420u);
+        expect_put_ok(0u,    "REC,REC_COMP.mp3", g_test_mp3_16k_mono, 600u);
+        expect_put_ok(600u,  "REC,REC_COMP.mp3", g_test_mp3_16k_mono + 600u, 600u);
+        expect_put_ok(1200u, "REC,REC_COMP.mp3", g_test_mp3_16k_mono + 1200u, 528u);
+        assert(exfat_delete_file(&g_vol, "/record", "REC_COMP.wav") == 0);
+        exfat_set_timestamp(&g_vol, orig_ts);
+        make_wav("REC_COMP.wav", orig_wav, sizeof(orig_wav) - 16u);
+        exfat_set_timestamp(&g_vol, 0x5D738420u);
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:ERR,NOENT\r\n") == 0);
+        assert(!exists("/record/REC_COMP.mp3") && !exists("/record/.xrec_rec.tmp"));
+
+        expect_put_ok(0u, "REC,REC_COMP.cwx", cwx_ok, sizeof(cwx_ok));
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:OK,PUTEND,64\r\n") == 0);
+
+        /* Valid multi-chunk MP3 upload commits atomically and preserves REC_COMP.wav's original DOS timestamp */
+        expect_put_ok(0u,    "REC,REC_COMP.mp3", g_test_mp3_16k_mono, 600u);
+        expect_put_ok(600u,  "REC,REC_COMP.mp3", g_test_mp3_16k_mono + 600u, 600u);
+        expect_put_ok(1200u, "REC,REC_COMP.mp3", g_test_mp3_16k_mono + 1200u, 528u);
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:OK,PUTEND,1728\r\n") == 0);
+        expect_file("/record/REC_COMP.mp3", g_test_mp3_16k_mono, (uint32_t)sizeof(g_test_mp3_16k_mono));
+        exfat_entry_t mp3_after;
+        assert(exfat_find_path(&g_vol, "/record/REC_COMP.mp3", &mp3_after) == 0);
+        assert(mp3_after.modified_timestamp == orig_ts);
+
+        /* Deleting lossless REC_COMP.wav runs two-stage prepare (before unlink) + finalize (after unlink),
+         * aborting DEL on SDIO/lookup failure and rolling back via finalize if exfat_delete_file fails */
+        g_x.ops.on_file_replace_prepare  = fake_on_file_replace_prepare;
+        g_x.ops.on_file_replace_finalize = fake_on_file_replace_finalize;
+        g_rep_calls     = 0u;
+        g_rep_fin_calls = 0u;
+        g_vol.fat_cache_valid = 0u;
+        g_fail_reads = 1;
+        assert(strcmp(cmd("+XREC:DEL,REC_COMP.wav"), "+XREC:ERR,SDIO\r\n") == 0);
+        g_fail_reads = 0;
+        assert(g_rep_calls == 0u && g_rep_fin_calls == 0u && exists("/record/REC_COMP.wav"));
+
+        g_rep_fail  = 1;
+        assert(strcmp(cmd("+XREC:DEL,REC_COMP.wav"), "+XREC:ERR,SDIO\r\n") == 0);
+        assert(g_rep_calls == 1u && g_rep_fin_calls == 0u && exists("/record/REC_COMP.wav"));
+        g_rep_fail = 0;
+
+        /* Write failure during exfat_delete_file keeps REC_COMP.wav on disk AND calls finalize so prepare rolls back */
+        g_fail_writes = 1;
+        assert(strcmp(cmd("+XREC:DEL,REC_COMP.wav"), "+XREC:ERR,DEL\r\n") == 0);
+        g_fail_writes = 0;
+        assert(g_rep_calls == 2u && g_rep_fin_calls == 1u && g_rep_wav_existed_at_fin == 1);
+        assert(exists("/record/REC_COMP.wav"));
+
+        assert(strcmp(cmd("+XREC:DEL,REC_COMP.wav"), "+XREC:OK,DEL\r\n") == 0);
+        assert(g_rep_calls == 3u && g_rep_fin_calls == 2u && g_rep_wav_existed_at_fin == 0);
+        assert(strcmp(g_rep_old, "REC_COMP.wav") == 0 && g_rep_old_tag == (uint32_t)(sizeof(orig_wav) - 16u));
+        assert(strcmp(g_rep_new, "REC_COMP.mp3") == 0 && g_rep_new_tag == 1728u);
+        assert(!exists("/record/REC_COMP.wav"));
+        assert(exists("/record/REC_COMP.mp3"));
+        assert(exists("/record/REC_COMP.cwx"));
+
+        /* Transcript sidecar can still be updated when only REC_COMP.mp3 remains */
+        expect_put_ok(0u, "REC,REC_COMP.cwx", cwx_ok, sizeof(cwx_ok));
+        assert(strcmp(cmd("+XREC:PUTEND"), "+XREC:OK,PUTEND,64\r\n") == 0);
+
+        /* Deleting the last audio file (REC_COMP.mp3) also deletes REC_COMP.cwx */
+        assert(strcmp(cmd("+XREC:DEL,REC_COMP.mp3"), "+XREC:OK,DEL\r\n") == 0);
+        assert(!exists("/record/REC_COMP.mp3"));
+        assert(!exists("/record/REC_COMP.cwx"));
+        printf("xrec PUT REC,<stem>.mp3 compressed replacement + sidecar lifecycle tests: OK\n");
     }
 
     fclose(fp);

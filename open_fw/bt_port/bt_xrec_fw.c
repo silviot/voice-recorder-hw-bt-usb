@@ -23,6 +23,7 @@
 #include "sl6801_regs.h"
 #include "sl6801_rom.h"
 #include "openfw.h"
+#include "openfw_apmem.h"
 #include "openfw_crypto.h"
 #include "openfw_exp.h"
 #include "openfw_power_policy.h"
@@ -830,6 +831,26 @@ static int dev_audio_cfg(void *user, int set, uint8_t *dsp_profile, uint8_t *gai
     return 0;
 }
 
+static void dev_wdt_kick(void *u)
+{
+    (void)u;
+    wdt_feed();
+}
+
+static int dev_on_file_replace_prepare(void *u, exfat_vol_t *vol, const char *dir,
+                                       const char *old_name, uint32_t old_size_tag,
+                                       const char *new_name, uint32_t new_size_tag)
+{
+    (void)u;
+    return apmem_migrate_prepare(vol, dir, old_name, old_size_tag, new_name, new_size_tag);
+}
+
+static int dev_on_file_replace_finalize(void *u, exfat_vol_t *vol, const char *dir)
+{
+    (void)u;
+    return apmem_migrate_finalize(vol, dir);
+}
+
 /* send / get_entropy / on_bound_key / on_reboot / on_ota / on_dfu / get_mtu are filled in by the session. */
 static const xrec_ops_t k_dev_ops = {
     .get_stat = dev_get_stat,
@@ -847,11 +868,14 @@ static const xrec_ops_t k_dev_ops = {
     .reset_log = dev_reset_log,
 #endif
     .audio_cfg = dev_audio_cfg,
-    .rec_channels     = dev_rec_channels,
-    .rec_pending      = dev_rec_pending,
-    .rec_flushed_size = dev_rec_flushed_size,
-    .live_entry = recorder_live_entry,
-    .now_us           = dev_now_us,
+    .rec_channels             = dev_rec_channels,
+    .rec_pending              = dev_rec_pending,
+    .rec_flushed_size         = dev_rec_flushed_size,
+    .live_entry               = recorder_live_entry,
+    .now_us                   = dev_now_us,
+    .wdt_kick                 = dev_wdt_kick,
+    .on_file_replace_prepare  = dev_on_file_replace_prepare,
+    .on_file_replace_finalize = dev_on_file_replace_finalize,
 };
 
 const xrec_ops_t *bt_xrec_plat_device_ops(void) { return &k_dev_ops; }

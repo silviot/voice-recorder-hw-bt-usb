@@ -25,6 +25,7 @@
 #ifdef OPENFW_HOST_MODE_SCRATCH
 #include "openfw_player.h"
 #include "openfw_mode_scratch.h"
+#include "mp3_test_vec.h"
 openfw_mode_scratch_t g_openfw_mode_scratch;
 #endif
 
@@ -2014,7 +2015,29 @@ void test_mode_scratch_player_guard(exfat_vol_t *v)
     (void)openfw_play_file_ui(v, "/record", "REC_0001.wav", &m);
     assert(openfw_player_audio_started() == 1);
     assert(s_scratch_player_renders >= 1);
-    printf("[OK] g_openfw_mode_scratch cross-mode overlap guard (recorder error -> player refused -> stop -> player ok)\n");
+
+    /* Write REC_0009.mp3 into /record, play it via g_openfw_mode_scratch.mp3, then verify next recording
+     * picks a free index (never colliding with REC_0009.mp3) and records cleanly over the shared union. */
+    {
+        exfat_writer_t mw;
+        assert(exfat_create_file(v, "/record", "REC_0009.mp3", &mw) == 0);
+        assert(exfat_write(&mw, g_test_mp3_16k_mono, (uint32_t)sizeof(g_test_mp3_16k_mono)) == 0);
+        assert(exfat_close_file(&mw) == 0);
+        s_scratch_player_renders = 0;
+        s_scratch_back_sent = 0;
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        (void)openfw_play_file_ui(v, "/record", "REC_0009.mp3", &m);
+        assert(openfw_player_audio_started() == 1);
+        assert(s_scratch_player_renders >= 1);
+
+        assert(recorder_start(v, 1) == 0);
+        assert(strcmp(recorder_get_filename(), "REC_0009.wav") != 0);
+        sim_dma_deliver_frame(0, 3000, NULL);
+        recorder_poll();
+        assert(recorder_stop() == 0);
+    }
+    printf("[OK] g_openfw_mode_scratch cross-mode overlap guard (WAV/MP3/Recorder union + REC_NNNN.mp3 reservation)\n");
 }
 #endif
 

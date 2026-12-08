@@ -28,6 +28,7 @@
 #include "ui/ui_port.h"
 #include "openfw_exp.h"
 #include "openfw_wav.h"
+#include "openfw_mp3.h"
 #include "openfw_player.h"
 #include "openfw_apmem.h"
 #include "openfw_hsprobe.h"
@@ -79,6 +80,22 @@ static uint8_t          g_cfg_dirty = 0u;
 static int              g_cached_vbus = 0;
 static uint32_t         g_vbus_poll_ms = 0u;
 static int              g_vbus_cache_valid = 0;
+#if defined(OPENFW_WASM) && OPENFW_WASM
+static volatile uint8_t g_wasm_sd_ext_dirty = 0u;
+static volatile uint8_t g_wasm_sd_safe_idle = 0u;
+
+__attribute__((export_name("wasm_sd_can_import")))
+uint32_t wasm_sd_can_import(void)
+{
+    return (uint32_t)g_wasm_sd_safe_idle;
+}
+
+__attribute__((export_name("wasm_notify_sd_changed")))
+void wasm_notify_sd_changed(void)
+{
+    g_wasm_sd_ext_dirty = 1u;
+}
+#endif
 
 static int  save_persisted_state(void);
 static int  save_loc_v2_only(void);
@@ -378,6 +395,9 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
     char     po_name[32];
     copy_cstr(po_name, (int)sizeof(po_name), recorder_get_filename());
     lcd_shutdown();
+    if (screen == UI_SCR_PLAYER && openfw_player_audio_started()) {
+        (void)openfw_player_calibrate_pos_now(&g_ui);
+    }
 #if OPENFW_BT_HP
     g_bt_bg.active      = 0u;
     g_bt_bg.requested   = 0u;
@@ -403,13 +423,15 @@ static void perform_clean_poweroff(ui_screen_id_t screen)
         audio_dac_stop();
         if (openfw_player_audio_started()) {
             apm_commit_started();
-            /* last_file is the track being played (committed once audio started) */
-            g_ui.last_file.resume_sec = (g_ui.play_state == 2u) ? 0u : g_ui.play_pos_sec;
-            uint8_t act_lib = (g_loc_v2.active_lib < OPENFW_LIB_COUNT) ? g_loc_v2.active_lib : OPENFW_LIB_FILES;
-            g_loc_v2.lib[act_lib].resume_sec = (act_lib == OPENFW_LIB_MUSIC || g_ui.play_state == 2u)
-                                             ? 0u
-                                             : g_ui.play_pos_sec;
-            g_cfg_dirty |= CFG_DIRTY_LOC;
+            if (g_ui.play_state == 2u || openfw_player_pos_calibrated()) {
+                /* last_file is the track being played (committed once audio started) */
+                g_ui.last_file.resume_sec = (g_ui.play_state == 2u) ? 0u : g_ui.play_pos_sec;
+                uint8_t act_lib = (g_loc_v2.active_lib < OPENFW_LIB_COUNT) ? g_loc_v2.active_lib : OPENFW_LIB_FILES;
+                g_loc_v2.lib[act_lib].resume_sec = (act_lib == OPENFW_LIB_MUSIC || g_ui.play_state == 2u)
+                                                 ? 0u
+                                                 : g_ui.play_pos_sec;
+                g_cfg_dirty |= CFG_DIRTY_LOC;
+            }
         }
     }
     if (screen != UI_SCR_PLAYER) {
@@ -1509,30 +1531,52 @@ static rtc_datetime_t file_datetime(const exfat_entry_t *entry)
     return modified.year ? modified : rtc_from_dos_timestamp(entry->created_timestamp);
 }
 
+static int main_mp3_read_cb(void *user, uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
+{
+    const exfat_entry_t *ent = (const exfat_entry_t *)user;
+    return exfat_read_file(&g_exfat_vol, ent, offset, dst, len, out_got);
+}
+
 static void fill_wav_metadata(const exfat_entry_t *entry, ui_file_entry_t *dst)
 {
-    dst->channels     = 1u;
-    dst->duration_sec = (entry->size > 44u) ? ((uint32_t)(entry->size - 44u) / 32000u) : 0u;
+    dst->channels       = 1u;
+    dst->duration_sec   = 0u;
+    dst->duration_known = 0u;
 
     /* Fast path: parse standard WAV headers within the first 512 B sector.
-     * Fall back to scanning RIFF chunks up to 4096 B with zero .bss growth. */
+     * Fall back to scanning RIFF chunks up to 4096 B or probing MPEG/MP3 streams with zero .bss growth. */
     uint8_t hdr[512];
     uint32_t got = 0u;
-    if (entry->size < 44u ||
-        exfat_read_file(&g_exfat_vol, entry, 0u, hdr, (uint32_t)sizeof(hdr), &got) != 0 ||
-        got < 44u) {
+    if (entry->size < 24u ||
+        exfat_read_file(&g_exfat_vol, entry, 0u, hdr,
+                        (entry->size < sizeof(hdr)) ? (uint32_t)entry->size : (uint32_t)sizeof(hdr), &got) != 0 ||
+        got < 24u) {
+        return;
+    }
+    if (got >= 44u) {
+        wav_stream_info_t wi;
+        if (wav_parse_stream(hdr, got, &wi) == 0) {
+            dst->duration_sec   = (wi.duration_ms + 500u) / 1000u;
+            dst->channels       = (uint8_t)(wi.channels ? wi.channels : 1u);
+            dst->duration_known = 1u;
+            return;
+        }
+    }
+    if (got < 12u || hdr[0] != 'R' || hdr[1] != 'I' || hdr[2] != 'F' || hdr[3] != 'F' ||
+        hdr[8] != 'W' || hdr[9] != 'A' || hdr[10] != 'V' || hdr[11] != 'E') {
+        mp3_stream_info_t mi;
+        if (mp3_probe_stream(main_mp3_read_cb, (void *)(uintptr_t)entry, entry->size,
+                             hdr, (uint32_t)sizeof(hdr), &mi) == 0) {
+            dst->duration_sec   = (mi.duration_ms + 500u) / 1000u;
+            dst->channels       = (uint8_t)(mi.channels ? mi.channels : 1u);
+            dst->duration_known = mi.duration_exact ? 1u : 0u;
+        }
+        return;
+    }
+    if (entry->size <= 512u) {
         return;
     }
     wav_stream_info_t wi;
-    if (wav_parse_stream(hdr, got, &wi) == 0) {
-        dst->duration_sec = (wi.duration_ms + 500u) / 1000u;
-        dst->channels     = (uint8_t)(wi.channels ? wi.channels : 1u);
-        return;
-    }
-    if (entry->size <= 512u || hdr[0] != 'R' || hdr[1] != 'I' || hdr[2] != 'F' || hdr[3] != 'F' ||
-        hdr[8] != 'W' || hdr[9] != 'A' || hdr[10] != 'V' || hdr[11] != 'E') {
-        return;
-    }
     uint8_t synth[64];
     for (uint32_t i = 0u; i < 12u; i++) {
         synth[i] = hdr[i];
@@ -1595,24 +1639,81 @@ static void fill_wav_metadata(const exfat_entry_t *entry, ui_file_entry_t *dst)
         pos += step;
     }
     if (have_fmt && have_data && wav_parse_stream(synth, spos, &wi) == 0) {
-        dst->duration_sec = (wi.duration_ms + 500u) / 1000u;
-        dst->channels     = (uint8_t)(wi.channels ? wi.channels : 1u);
+        dst->duration_sec   = (wi.duration_ms + 500u) / 1000u;
+        dst->channels       = (uint8_t)(wi.channels ? wi.channels : 1u);
+        dst->duration_known = 1u;
     }
 }
 
-static void probe_selected_wav_now(void)
+static uint32_t clamp_resume_if_known(uint32_t resume_sec, const ui_file_entry_t *f)
 {
-    if (!g_sd_mounted || g_ui.file_sel < 0 || g_ui.file_sel >= g_ui.file_count) {
+    if (!f || !f->duration_known) {
+        return resume_sec;
+    }
+    return (resume_sec < f->duration_sec) ? resume_sec : 0u;
+}
+
+static void probe_file_slot_if_needed(int idx)
+{
+    if (!g_sd_mounted || idx < 0 || idx >= g_ui.file_count) {
         return;
     }
-    ui_file_entry_t *f = &g_files[g_ui.file_sel];
+    ui_file_entry_t *f = &g_files[idx];
     if (f->is_dir || f->is_header || f->mark == UI_MARK_SHUFFLE || f->wav_probed) {
         return;
     }
     exfat_entry_t wav_ent = {0};
-    openfw_wav_loc_to_exfat(&g_scan_locs[g_ui.file_sel], &wav_ent);
+    openfw_wav_loc_to_exfat(&g_scan_locs[idx], &wav_ent);
     fill_wav_metadata(&wav_ent, f);
     f->wav_probed = 1u;
+}
+
+static void probe_selected_wav_now(void)
+{
+    if (!g_sd_mounted || g_ui.file_count <= 0) {
+        return;
+    }
+    probe_file_slot_if_needed(g_ui.file_sel);
+}
+
+static int swap_audio_companion_name(char *dst, int cap, const char *name)
+{
+    if (!dst || cap <= 0 || !name) {
+        return 0;
+    }
+    int len = (int)openfw_browse_strlen(name);
+    if (len < 5 || len + 1 > cap || !openfw_is_playable_audio_name(name)) {
+        return 0;
+    }
+    copy_cstr(dst, cap, name);
+    if (name_ends_with_ci(name, ".wav")) {
+        dst[len - 3] = 'm';
+        dst[len - 2] = 'p';
+        dst[len - 1] = '3';
+        return 1;
+    }
+    dst[len - 3] = 'w';
+    dst[len - 2] = 'a';
+    dst[len - 1] = 'v';
+    return 1;
+}
+
+/* Tri-state audio companion check in dir: 1 = present, 0 = absent, -1 = storage lookup error */
+static int dir_audio_entry_state(const char *dir, const char *filename, exfat_entry_t *out_ent)
+{
+    exfat_entry_t dir_ent;
+    if (!g_sd_mounted || !dir || !filename ||
+        exfat_find_path(&g_exfat_vol, dir, &dir_ent) != 0 || !dir_ent.is_dir) {
+        return -1;
+    }
+    exfat_dir_pos_t pos = {0};
+    exfat_entry_t tmp;
+    exfat_entry_t *dst = out_ent ? out_ent : &tmp;
+    int rc = exfat_find_in_dir_resume(&g_exfat_vol, &dir_ent, filename, &pos, 0, 0, dst);
+    if (rc == 0) {
+        return (!dst->is_dir && !dst->name_lossy) ? 1 : 0;
+    }
+    return (rc == 1) ? 0 : -1;
 }
 
 typedef struct {
@@ -1723,20 +1824,36 @@ static int find_file_under_root(const char *root_dir, const char *filename,
 
 static void reconcile_files_cursor_in_list(void)
 {
-    const openfw_lib_cursor_t *fc = &g_loc_v2.lib[OPENFW_LIB_FILES];
+    openfw_lib_cursor_t *fc = &g_loc_v2.lib[OPENFW_LIB_FILES];
     if (g_browse_dir[0] != '\0' || !fc->valid || fc->filename[0] == '\0') {
         return;
     }
+    int match_idx = -1;
+    int stem_idx  = -1;
     for (int i = 0; i < g_ui.file_count; i++) {
         char ed[MENU_DIR_CAP];
         entry_dir(i, ed, (int)sizeof(ed));
-        if (!g_files[i].is_dir && !g_files[i].is_header &&
-            str_eq_ci(ed, fc->dir) && str_eq_ci(g_files[i].filename, fc->filename)) {
-            g_files[i].resume_sec = (fc->resume_sec < g_files[i].duration_sec)
-                                  ? fc->resume_sec : 0u;
-            g_files[i].unplayed   = 0u;
-            break;
+        if (!g_files[i].is_dir && !g_files[i].is_header && str_eq_ci(ed, fc->dir)) {
+            if (str_eq_ci(g_files[i].filename, fc->filename)) {
+                match_idx = i;
+                break;
+            }
+            if (stem_idx < 0 &&
+                openfw_is_playable_audio_name(g_files[i].filename) &&
+                openfw_is_playable_audio_name(fc->filename) &&
+                openfw_stem_eq_ci(g_files[i].filename, fc->filename)) {
+                stem_idx = i;
+            }
         }
+    }
+    if (match_idx < 0 && stem_idx >= 0) {
+        match_idx = stem_idx;
+        copy_cstr(fc->filename, (int)sizeof(fc->filename), g_files[match_idx].filename);
+    }
+    if (match_idx >= 0) {
+        probe_file_slot_if_needed(match_idx);
+        g_files[match_idx].resume_sec = clamp_resume_if_known(fc->resume_sec, &g_files[match_idx]);
+        g_files[match_idx].unplayed   = 0u;
     }
 }
 
@@ -1824,45 +1941,84 @@ static void load_persisted_state(void)
         }
         int found = 0;
         if (!bad_path && loc_dir[0] != '\0') {
+            int match_idx = -1;
+            int stem_idx  = -1;
             for (int i = 0; i < g_ui.file_count; i++) {
                 char ed[MENU_DIR_CAP];
                 entry_dir(i, ed, (int)sizeof(ed));
-                if (!g_files[i].is_dir && !g_files[i].is_header &&
-                    str_eq_ci(ed, loc_dir) && str_eq_ci(g_files[i].filename, last_name)) {
-                    g_files[i].resume_sec = (last_resume < g_files[i].duration_sec) ? last_resume : 0u;
-                    g_files[i].unplayed   = 0u;
-                    g_ui.last_file        = g_files[i];
-                    g_ui.has_last         = 1;
-                    found = 1;
-                    break;
+                if (!g_files[i].is_dir && !g_files[i].is_header && str_eq_ci(ed, loc_dir)) {
+                    if (str_eq_ci(g_files[i].filename, last_name)) {
+                        match_idx = i;
+                        break;
+                    }
+                    if (stem_idx < 0 &&
+                        openfw_is_playable_audio_name(g_files[i].filename) &&
+                        openfw_is_playable_audio_name(last_name) &&
+                        openfw_stem_eq_ci(g_files[i].filename, last_name)) {
+                        stem_idx = i;
+                    }
                 }
             }
+            if (match_idx < 0 && stem_idx >= 0) {
+                char full_exact[MENU_DIR_CAP + 64];
+                exfat_entry_t exact_ent;
+                if (!openfw_browse_join_path(full_exact, (int)sizeof(full_exact), loc_dir, last_name) ||
+                    exfat_find_path(&g_exfat_vol, full_exact, &exact_ent) != 0 || exact_ent.is_dir) {
+                    match_idx = stem_idx;
+                    copy_cstr(act->filename, (int)sizeof(act->filename), g_files[match_idx].filename);
+                    last_name = act->filename;
+                }
+            }
+            if (match_idx >= 0) {
+                probe_file_slot_if_needed(match_idx);
+                g_files[match_idx].resume_sec = clamp_resume_if_known(last_resume, &g_files[match_idx]);
+                g_files[match_idx].unplayed   = 0u;
+                g_ui.last_file                = g_files[match_idx];
+                g_ui.has_last                 = 1;
+                found = 1;
+            }
             if (!found) {
-                char full[MENU_DIR_CAP + 64];
-                if (openfw_browse_join_path(full, (int)sizeof(full), loc_dir, last_name)) {
-                    exfat_entry_t ent;
-                    if (exfat_find_path(&g_exfat_vol, full, &ent) == 0 && !ent.is_dir) {
-                        for (size_t z = 0u; z < sizeof(g_ui.last_file); z++) ((uint8_t *)&g_ui.last_file)[z] = 0u;
-                        copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), last_name);
-                        g_ui.last_file.dt             = file_datetime(&ent);
-                        fill_wav_metadata(&ent, &g_ui.last_file);
-                        g_ui.last_file.resume_sec     = (last_resume < g_ui.last_file.duration_sec) ? last_resume : 0u;
-                        g_ui.last_file.unplayed       = 0u;
-                        g_ui.last_file.in_record_dir  = str_eq_ci(loc_dir, "/record") ? 1u : 0u;
-                        g_ui.last_file.in_record_ns   = str_eq_ci(loc_dir, "/record-ns") ? 1u : 0u;
-                        g_ui.last_file.loose_root     = str_eq_ci(loc_dir, "/music") ? 1u : 0u;
-                        g_ui.last_file.wav_probed     = 1u;
-                        g_ui.has_last = 1;
-                        found = 1;
+                char cand_name[64];
+                copy_cstr(cand_name, (int)sizeof(cand_name), last_name);
+                for (int pass = 0; pass < 2 && !found; pass++) {
+                    char full[MENU_DIR_CAP + 64];
+                    if (openfw_browse_join_path(full, (int)sizeof(full), loc_dir, cand_name)) {
+                        exfat_entry_t ent;
+                        if (exfat_find_path(&g_exfat_vol, full, &ent) == 0 && !ent.is_dir) {
+                            if (pass == 1) {
+                                copy_cstr(act->filename, (int)sizeof(act->filename), cand_name);
+                                last_name = act->filename;
+                            }
+                            for (size_t z = 0u; z < sizeof(g_ui.last_file); z++) ((uint8_t *)&g_ui.last_file)[z] = 0u;
+                            copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), cand_name);
+                            g_ui.last_file.dt             = file_datetime(&ent);
+                            fill_wav_metadata(&ent, &g_ui.last_file);
+                            g_ui.last_file.resume_sec     = clamp_resume_if_known(last_resume, &g_ui.last_file);
+                            g_ui.last_file.unplayed       = 0u;
+                            g_ui.last_file.in_record_dir  = str_eq_ci(loc_dir, "/record") ? 1u : 0u;
+                            g_ui.last_file.in_record_ns   = str_eq_ci(loc_dir, "/record-ns") ? 1u : 0u;
+                            g_ui.last_file.loose_root     = str_eq_ci(loc_dir, "/music") ? 1u : 0u;
+                            g_ui.last_file.wav_probed     = 1u;
+                            g_ui.has_last = 1;
+                            found = 1;
+                        }
+                    }
+                    if (!found && !swap_audio_companion_name(cand_name, (int)sizeof(cand_name), last_name)) {
+                        break;
                     }
                 }
             }
         } else if (!bad_path && loc_dir[0] == '\0') {
             for (int i = 0; i < g_ui.file_count && !found; i++) {
-                if (!g_files[i].is_dir && !g_files[i].is_header && str_eq_ci(g_files[i].filename, last_name)) {
+                if (!g_files[i].is_dir && !g_files[i].is_header &&
+                    (str_eq_ci(g_files[i].filename, last_name) ||
+                     (openfw_is_playable_audio_name(g_files[i].filename) &&
+                      openfw_is_playable_audio_name(last_name) &&
+                      openfw_stem_eq_ci(g_files[i].filename, last_name)))) {
                     char ed[MENU_DIR_CAP];
                     entry_dir(i, ed, (int)sizeof(ed));
-                    g_files[i].resume_sec = (last_resume < g_files[i].duration_sec) ? last_resume : 0u;
+                    probe_file_slot_if_needed(i);
+                    g_files[i].resume_sec = clamp_resume_if_known(last_resume, &g_files[i]);
                     g_files[i].unplayed   = 0u;
                     g_ui.last_file        = g_files[i];
                     update_loc_v2_cursor(ed, &g_ui.last_file, act->item_idx, act->item_total, act->shuffle);
@@ -1874,34 +2030,49 @@ static void load_persisted_state(void)
             if (!found) {
                 exfat_entry_t ab_ent;
                 char found_dir[MENU_DIR_CAP];
-                if (find_file_under_root("/audiobooks", last_name, &ab_ent, found_dir, (int)sizeof(found_dir))) {
-                    for (size_t z = 0u; z < sizeof(g_ui.last_file); z++) ((uint8_t *)&g_ui.last_file)[z] = 0u;
-                    copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), last_name);
-                    g_ui.last_file.dt             = file_datetime(&ab_ent);
-                    fill_wav_metadata(&ab_ent, &g_ui.last_file);
-                    g_ui.last_file.resume_sec     = (last_resume < g_ui.last_file.duration_sec) ? last_resume : 0u;
-                    g_ui.last_file.unplayed       = 0u;
-                    g_ui.last_file.wav_probed     = 1u;
-                    update_loc_v2_cursor(found_dir, &g_ui.last_file, act->item_idx, act->item_total, 0u);
-                    g_ui.has_last = 1;
-                    found = 1;
+                char cand_name[64];
+                copy_cstr(cand_name, (int)sizeof(cand_name), last_name);
+                for (int pass = 0; pass < 2 && !found; pass++) {
+                    if (find_file_under_root("/audiobooks", cand_name, &ab_ent, found_dir, (int)sizeof(found_dir))) {
+                        for (size_t z = 0u; z < sizeof(g_ui.last_file); z++) ((uint8_t *)&g_ui.last_file)[z] = 0u;
+                        copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), cand_name);
+                        g_ui.last_file.dt             = file_datetime(&ab_ent);
+                        fill_wav_metadata(&ab_ent, &g_ui.last_file);
+                        g_ui.last_file.resume_sec     = clamp_resume_if_known(last_resume, &g_ui.last_file);
+                        g_ui.last_file.unplayed       = 0u;
+                        g_ui.last_file.wav_probed     = 1u;
+                        update_loc_v2_cursor(found_dir, &g_ui.last_file, act->item_idx, act->item_total, 0u);
+                        g_ui.has_last = 1;
+                        found = 1;
+                    }
+                    if (!found && !swap_audio_companion_name(cand_name, (int)sizeof(cand_name), last_name)) {
+                        break;
+                    }
                 }
             }
             if (!found) {
-                char full[MENU_DIR_CAP + 64];
-                if (openfw_browse_join_path(full, (int)sizeof(full), "/record", last_name)) {
-                    exfat_entry_t ent;
-                    if (exfat_find_path(&g_exfat_vol, full, &ent) == 0 && !ent.is_dir) {
-                        for (size_t z = 0u; z < sizeof(g_ui.last_file); z++) ((uint8_t *)&g_ui.last_file)[z] = 0u;
-                        copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), last_name);
-                        g_ui.last_file.dt             = file_datetime(&ent);
-                        fill_wav_metadata(&ent, &g_ui.last_file);
-                        g_ui.last_file.resume_sec     = (last_resume < g_ui.last_file.duration_sec) ? last_resume : 0u;
-                        g_ui.last_file.unplayed       = 0u;
-                        g_ui.last_file.in_record_dir  = 1u;
-                        g_ui.last_file.wav_probed     = 1u;
-                        update_loc_v2_cursor("/record", &g_ui.last_file, 0u, 0u, 0u);
-                        g_ui.has_last = 1;
+                char cand_name[64];
+                copy_cstr(cand_name, (int)sizeof(cand_name), last_name);
+                for (int pass = 0; pass < 2 && !found; pass++) {
+                    char full[MENU_DIR_CAP + 64];
+                    if (openfw_browse_join_path(full, (int)sizeof(full), "/record", cand_name)) {
+                        exfat_entry_t ent;
+                        if (exfat_find_path(&g_exfat_vol, full, &ent) == 0 && !ent.is_dir) {
+                            for (size_t z = 0u; z < sizeof(g_ui.last_file); z++) ((uint8_t *)&g_ui.last_file)[z] = 0u;
+                            copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), cand_name);
+                            g_ui.last_file.dt             = file_datetime(&ent);
+                            fill_wav_metadata(&ent, &g_ui.last_file);
+                            g_ui.last_file.resume_sec     = clamp_resume_if_known(last_resume, &g_ui.last_file);
+                            g_ui.last_file.unplayed       = 0u;
+                            g_ui.last_file.in_record_dir  = 1u;
+                            g_ui.last_file.wav_probed     = 1u;
+                            update_loc_v2_cursor("/record", &g_ui.last_file, 0u, 0u, 0u);
+                            g_ui.has_last = 1;
+                            found = 1;
+                        }
+                    }
+                    if (!found && !swap_audio_companion_name(cand_name, (int)sizeof(cand_name), last_name)) {
+                        break;
                     }
                 }
             }
@@ -2034,6 +2205,7 @@ typedef struct {
     int              cwx_overflow;
     int              count;
     int              max_items;
+    const exfat_entry_t *dir_ent;
     const char      *dir_path;
     uint8_t          has_apmem;
     uint8_t          truncated;
@@ -2068,6 +2240,31 @@ static int folder_collect_wav_cb(const exfat_entry_t *entry, void *user)
         ctx->truncated = 1u;
         return 0;
     }
+    int is_mp3 = name_ends_with_ci(entry->name, ".mp3");
+    for (int k = 0; k < ctx->count; k++) {
+        if (!ctx->items[k].is_dir && !ctx->items[k].is_header &&
+            openfw_is_playable_audio_name(ctx->items[k].filename) &&
+            openfw_stem_eq_ci(ctx->items[k].filename, entry->name)) {
+            if (!is_mp3 && name_ends_with_ci(ctx->items[k].filename, ".mp3")) {
+                ui_file_entry_t *dst = &ctx->items[k];
+                for (size_t z = 0u; z < sizeof(*dst); z++) ((uint8_t *)dst)[z] = 0u;
+                copy_cstr(dst->filename, (int)sizeof(dst->filename), entry->name);
+                dst->dt             = file_datetime(entry);
+                dst->duration_sec   = openfw_unprobed_duration_sec(entry);
+                dst->unplayed       = 1u;
+                dst->channels       = 1u;
+                dst->in_record_dir  = str_eq_ci(ctx->dir_path, "/record") ? 1u : 0u;
+                dst->in_record_ns   = str_eq_ci(ctx->dir_path, "/record-ns") ? 1u : 0u;
+                dst->parent_hdr_idx = 0xFFu;
+                openfw_wav_loc_pack(&ctx->locs[k], entry);
+            }
+            return 0;
+        }
+    }
+    if (is_mp3 && ctx->count >= ctx->max_items && ctx->dir_ent &&
+        openfw_dir_has_wav_sibling(&g_exfat_vol, ctx->dir_ent, entry->name)) {
+        return 0;
+    }
     int idx;
     if (ctx->count >= ctx->max_items) {
         ctx->truncated = 1u;
@@ -2088,7 +2285,7 @@ static int folder_collect_wav_cb(const exfat_entry_t *entry, void *user)
     for (size_t z = 0u; z < sizeof(*dst); z++) ((uint8_t *)dst)[z] = 0u;
     copy_cstr(dst->filename, (int)sizeof(dst->filename), entry->name);
     dst->dt             = file_datetime(entry);
-    dst->duration_sec   = (entry->size > 44u) ? ((uint32_t)(entry->size - 44u) / 32000u) : 0u;
+    dst->duration_sec   = openfw_unprobed_duration_sec(entry);
     dst->unplayed       = 1u;
     dst->channels       = 1u;
     dst->in_record_dir  = str_eq_ci(ctx->dir_path, "/record") ? 1u : 0u;
@@ -2373,6 +2570,7 @@ static void reload_files_and_sd_stats(void)
             .cwx_overflow = 0,
             .count        = 0,
             .max_items    = MENU_MAX_FILES,
+            .dir_ent      = &browse_ent,
             .dir_path     = g_browse_dir,
             .has_apmem    = 0u,
             .truncated    = 0u,
@@ -2541,34 +2739,76 @@ static void reload_files_and_sd_stats(void)
     if (g_ui.has_last && g_browse_dir[0] == '\0') {
         const char *ldir = loc_active_dir();
         int last_ok = 0;
+        int match_idx = -1;
+        int stem_idx  = -1;
         for (int i = 0; i < total_count; i++) {
             char ed[MENU_DIR_CAP];
             entry_dir(i, ed, (int)sizeof(ed));
-            if (!g_files[i].is_dir && !g_files[i].is_header && str_eq_ci(ed, ldir) &&
-                str_eq_ci(g_files[i].filename, g_ui.last_file.filename)) {
-                g_ui.last_file.has_transcript = g_files[i].has_transcript;
-                if (g_loc_v2.active_lib == OPENFW_LIB_FILES) {
-                    g_ui.last_file.resume_sec = g_files[i].resume_sec;
+            if (!g_files[i].is_dir && !g_files[i].is_header && str_eq_ci(ed, ldir)) {
+                if (str_eq_ci(g_files[i].filename, g_ui.last_file.filename)) {
+                    match_idx = i;
+                    break;
                 }
-                last_ok = 1;
-                break;
+                if (stem_idx < 0 &&
+                    openfw_is_playable_audio_name(g_files[i].filename) &&
+                    openfw_is_playable_audio_name(g_ui.last_file.filename) &&
+                    openfw_stem_eq_ci(g_files[i].filename, g_ui.last_file.filename)) {
+                    stem_idx = i;
+                }
             }
         }
+        if (match_idx < 0 && stem_idx >= 0) {
+            char exact_p[MENU_DIR_CAP + 64];
+            exfat_entry_t exact_e;
+            if (!openfw_browse_join_path(exact_p, (int)sizeof(exact_p), ldir, g_ui.last_file.filename) ||
+                exfat_find_path(&g_exfat_vol, exact_p, &exact_e) != 0 || exact_e.is_dir) {
+                match_idx = stem_idx;
+                copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), g_files[match_idx].filename);
+                g_ui.last_file.duration_sec   = g_files[match_idx].duration_sec;
+                g_ui.last_file.duration_known = g_files[match_idx].duration_known;
+                g_ui.last_file.channels       = g_files[match_idx].channels;
+                copy_cstr(g_loc_v2.lib[g_loc_v2.active_lib].filename,
+                          (int)sizeof(g_loc_v2.lib[0].filename),
+                          g_files[match_idx].filename);
+            }
+        }
+        if (match_idx >= 0) {
+            g_ui.last_file.has_transcript = g_files[match_idx].has_transcript;
+            if (g_loc_v2.active_lib == OPENFW_LIB_FILES) {
+                g_ui.last_file.resume_sec = g_files[match_idx].resume_sec;
+            }
+            last_ok = 1;
+        }
         if (!last_ok && ldir[0] != '\0') {
-            char lpath[MENU_DIR_CAP + 64];
-            if (openfw_browse_join_path(lpath, (int)sizeof(lpath), ldir, g_ui.last_file.filename)) {
-                exfat_entry_t lent;
-                if (exfat_find_path(&g_exfat_vol, lpath, &lent) == 0 && !lent.is_dir) {
-                    last_ok = 1;
-                    int lp = (int)openfw_browse_strlen(lpath);
-                    if (lp >= 5 && lpath[lp - 4] == '.') {
-                        lpath[lp - 3] = 'c';
-                        lpath[lp - 2] = 'w';
-                        lpath[lp - 1] = 'x';
-                        exfat_entry_t cent;
-                        g_ui.last_file.has_transcript =
-                            (exfat_find_path(&g_exfat_vol, lpath, &cent) == 0 && !cent.is_dir) ? 1u : 0u;
+            char cand_name[64];
+            copy_cstr(cand_name, (int)sizeof(cand_name), g_ui.last_file.filename);
+            for (int pass = 0; pass < 2 && !last_ok; pass++) {
+                char lpath[MENU_DIR_CAP + 64];
+                if (openfw_browse_join_path(lpath, (int)sizeof(lpath), ldir, cand_name)) {
+                    exfat_entry_t lent;
+                    if (exfat_find_path(&g_exfat_vol, lpath, &lent) == 0 && !lent.is_dir) {
+                        if (pass == 1) {
+                            copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), cand_name);
+                            fill_wav_metadata(&lent, &g_ui.last_file);
+                            g_ui.last_file.resume_sec = clamp_resume_if_known(g_ui.last_file.resume_sec, &g_ui.last_file);
+                            copy_cstr(g_loc_v2.lib[g_loc_v2.active_lib].filename,
+                                      (int)sizeof(g_loc_v2.lib[0].filename),
+                                      cand_name);
+                        }
+                        last_ok = 1;
+                        int lp = (int)openfw_browse_strlen(lpath);
+                        if (lp >= 5 && lpath[lp - 4] == '.') {
+                            lpath[lp - 3] = 'c';
+                            lpath[lp - 2] = 'w';
+                            lpath[lp - 1] = 'x';
+                            exfat_entry_t cent;
+                            g_ui.last_file.has_transcript =
+                                (exfat_find_path(&g_exfat_vol, lpath, &cent) == 0 && !cent.is_dir) ? 1u : 0u;
+                        }
                     }
+                }
+                if (!last_ok && !swap_audio_companion_name(cand_name, (int)sizeof(cand_name), g_ui.last_file.filename)) {
+                    break;
                 }
             }
         }
@@ -5539,9 +5779,12 @@ static int sync_book_summary_for_dir(const char *dir, uint16_t cur_ch_1based, in
             if (exfat_find_path(&g_exfat_vol, dir, &dir_ent) != 0 || !dir_ent.is_dir) {
                 return -1;
             }
-            openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_feed };
-            if (exfat_list_dir_entry(&g_exfat_vol, &dir_ent, openfw_leaf_count_cb, &lc) < 0 ||
-                lc.wavs == 0u) {
+            openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_feed, 0u };
+            if (exfat_list_dir_entry(&g_exfat_vol, &dir_ent, openfw_leaf_count_cb, &lc) < 0) {
+                return -1;
+            }
+            lc.wavs = openfw_dedup_mixed_audio_count(&g_exfat_vol, &dir_ent, lc.wavs, lc.mp3s, wdt_feed);
+            if (lc.wavs == 0u) {
                 return -1;
             }
             sum.total_chapters     = (lc.wavs > 0xFFFFu) ? 0xFFFFu : (uint16_t)lc.wavs;
@@ -5609,9 +5852,10 @@ static void apm_flush(void)
     }
 }
 
-static int8_t  g_apm_prev_scrub = 0;
-static uint8_t g_apm_eof_saved  = 0u;
-static uint8_t g_loc_save_fails = 0u;
+static int8_t  g_apm_prev_scrub          = 0;
+static uint8_t g_apm_eof_saved           = 0u;
+static uint8_t g_apm_coarse_save_pending = 0u;
+static uint8_t g_loc_save_fails          = 0u;
 
 static void apm_commit_started(void)
 {
@@ -5670,6 +5914,17 @@ static void apm_player_tick(uint32_t now_ms)
     int scrub_rel = (prev_scrub != 0 && g_ui.play_scrub_speed == 0) ? 1 : 0;
     int eof_edge  = (g_ui.play_state == 2u && !g_apm_eof_saved) ? 1 : 0;
     int ended     = (g_ui.play_state == 2u) ? 1 : 0;
+
+    if (!ended && !openfw_player_pos_calibrated()) {
+        if (scrub_rel) {
+            g_apm_coarse_save_pending = 1u;
+        }
+        return;
+    }
+    if (g_apm_coarse_save_pending) {
+        scrub_rel                 = 1;
+        g_apm_coarse_save_pending = 0u;
+    }
 
     if (g_apm.active) {
         if (g_apm.failed >= APM_MAX_FAILS) {
@@ -5757,9 +6012,10 @@ static void apm_begin_track(const char *dir, ui_file_entry_t *file,
     g_apm.active      = 0u;
     g_apm.failed      = 0u;
     g_apm.done_synced = APM_FLAG_COMMIT_PENDING;
-    g_apm_prev_scrub  = 0;
-    g_apm_eof_saved   = 0u;
-    g_loc_save_fails  = 0u;
+    g_apm_prev_scrub          = 0;
+    g_apm_eof_saved           = 0u;
+    g_apm_coarse_save_pending = 0u;
+    g_loc_save_fails          = 0u;
     copy_cstr(g_apm.dir, (int)sizeof(g_apm.dir), dir ? dir : "");
     g_apm.name[0] = '\0';
     if (dir_has_autoplay_cached(dir) &&
@@ -5768,11 +6024,15 @@ static void apm_begin_track(const char *dir, ui_file_entry_t *file,
         uint32_t saved = 0u;
         int lrc = apmem_load_pos(&g_exfat_vol, dir, file->filename, g_apm.tag, &saved);
         if (lrc == 0) {
-            file->resume_sec = apmem_resume_pos(saved, file->duration_sec);
             if (saved == APMEM_POS_DONE) {
+                file->resume_sec = 0u;
                 g_apm.done_synced |= (uint8_t)(APM_FLAG_WAS_DONE | APM_FLAG_DONE_SYNCED);
+            } else if (file->duration_known) {
+                file->resume_sec = apmem_resume_pos(saved, file->duration_sec);
+            } else {
+                file->resume_sec = saved;
             }
-        } else if (file->duration_sec > 0u && file->resume_sec >= file->duration_sec) {
+        } else if (file->duration_known && file->duration_sec > 0u && file->resume_sec >= file->duration_sec) {
             file->resume_sec = 0u;
         }
         g_apm.active = 1u;
@@ -5788,6 +6048,17 @@ static void apm_begin_track(const char *dir, ui_file_entry_t *file,
     g_ui.play_tick_cb = apm_player_tick;
 }
 
+static uint32_t apm_file_store_pos(const ui_file_entry_t *f, int ended)
+{
+    if (ended) {
+        return APMEM_POS_DONE;
+    }
+    if (!f) {
+        return 0u;
+    }
+    return f->duration_known ? apmem_store_pos(f->resume_sec, f->duration_sec, 0) : f->resume_sec;
+}
+
 /* After the player returned: remember where the track was left. */
 static void apm_end_track(int rc)
 {
@@ -5799,12 +6070,16 @@ static void apm_end_track(int rc)
         apm_flush();
     }
     int ended         = (rc == PLAYER_RC_AUTO_NEXT || g_ui.play_state == 2u) ? 1 : 0;
+    if (!ended && !openfw_player_pos_calibrated()) {
+        /* Coarse-seek calibration failed on media error: retain the previous verified .autoplay.state slot */
+        g_apm.active = 0u;
+        return;
+    }
     g_apm.active      = 0u;
     copy_cstr(g_apm_pend.dir, (int)sizeof(g_apm_pend.dir), g_apm.dir);
     copy_cstr(g_apm_pend.name, (int)sizeof(g_apm_pend.name), g_apm.name);
     g_apm_pend.tag         = g_apm.tag;
-    g_apm_pend.pos         = apmem_store_pos(g_ui.play_file.resume_sec, g_ui.play_file.duration_sec,
-                                             ended);
+    g_apm_pend.pos         = apm_file_store_pos(&g_ui.play_file, ended);
     g_apm_pend.item_idx    = g_ui.play_item_idx;
     g_apm_pend.pending     = 1u; /* an unchanged slot costs reads only, no write */
     g_apm_pend.failed      = g_apm.failed;
@@ -5885,8 +6160,12 @@ static void apm_power_off(int screen)
         if (openfw_player_audio_started()) {
             if (g_apm.active) {
                 int ended = (g_ui.play_state == 2u) ? 1 : 0;
-                g_ui.play_file.resume_sec = ended ? g_ui.play_file.duration_sec : g_ui.play_pos_sec;
-                apm_end_track(ended ? PLAYER_RC_AUTO_NEXT : 0);
+                if (ended || openfw_player_pos_calibrated()) {
+                    g_ui.play_file.resume_sec = ended ? g_ui.play_file.duration_sec : g_ui.play_pos_sec;
+                    apm_end_track(ended ? PLAYER_RC_AUTO_NEXT : 0);
+                } else {
+                    g_apm.active = 0u;
+                }
             }
         } else {
             apm_abort_start();
@@ -6048,11 +6327,24 @@ static void play_file_at_index(int start_idx)
         any_started = 1;
         apm_commit_started();
         apm_end_track(rc);
-        int ended = (rc == PLAYER_RC_AUTO_NEXT || g_ui.play_state == 2u) ? 1 : 0;
-        uint32_t stored_pos = apmem_store_pos(g_ui.play_file.resume_sec, g_ui.play_file.duration_sec,
-                                              ended);
+        int ended      = (rc == PLAYER_RC_AUTO_NEXT || g_ui.play_state == 2u) ? 1 : 0;
+        int calibrated = openfw_player_pos_calibrated();
+        uint32_t stored_pos = (ended || calibrated)
+                            ? apm_file_store_pos(&g_ui.play_file, ended)
+                            : g_ui.play_file.resume_sec;
         if (in_books) {
-            if (stored_pos == APMEM_POS_DONE) {
+            if (!ended && !calibrated) {
+                if ((g_apm.done_synced & APM_FLAG_WAS_DONE) != 0u && stored_pos == 0u) {
+                    g_files[idx].mark       = UI_MARK_DONE;
+                    g_files[idx].resume_sec = 0u;
+                } else if (stored_pos > 0u) {
+                    g_files[idx].mark       = UI_MARK_PLAY;
+                    g_files[idx].resume_sec = stored_pos;
+                } else {
+                    g_files[idx].mark       = UI_MARK_NONE;
+                    g_files[idx].resume_sec = 0u;
+                }
+            } else if (stored_pos == APMEM_POS_DONE) {
                 g_files[idx].mark       = UI_MARK_DONE;
                 g_files[idx].resume_sec = 0u;
                 if (!(g_apm.done_synced & APM_FLAG_DONE_SYNCED)) {
@@ -6219,6 +6511,7 @@ static int shuffle_back_requested(void)
 }
 
 typedef struct {
+    const exfat_entry_t *dir_ent;
     ui_file_entry_t *items;
     wav_loc_t       *locs;
     int              count;
@@ -6234,6 +6527,10 @@ static int shuffle_win_collect_cb(const exfat_entry_t *entry, void *user)
     wdt_feed();
     if (entry->is_dir || entry->name[0] == '.' ||
         !openfw_is_listable_wav_entry(entry) || !openfw_wav_loc_can_pack(entry)) {
+        return 0;
+    }
+    if (name_ends_with_ci(entry->name, ".mp3") && ctx->dir_ent &&
+        openfw_dir_has_wav_sibling(&g_exfat_vol, ctx->dir_ent, entry->name)) {
         return 0;
     }
     if (ctx->after_name && ctx->after_name[0] != '\0' &&
@@ -6261,7 +6558,7 @@ static int shuffle_win_collect_cb(const exfat_entry_t *entry, void *user)
     for (size_t z = 0u; z < sizeof(*dst); z++) ((uint8_t *)dst)[z] = 0u;
     copy_cstr(dst->filename, (int)sizeof(dst->filename), entry->name);
     dst->dt             = file_datetime(entry);
-    dst->duration_sec   = (entry->size > 44u) ? ((uint32_t)(entry->size - 44u) / 32000u) : 0u;
+    dst->duration_sec   = openfw_unprobed_duration_sec(entry);
     dst->unplayed       = 1u;
     dst->channels       = 1u;
     dst->parent_hdr_idx = 0xFFu;
@@ -6278,6 +6575,7 @@ static int resolve_shuffle_album_track(const exfat_entry_t *dir_ent, const char 
     uint32_t rem = trk_idx;
     for (;;) {
         shuffle_win_ctx_t wctx = {
+            .dir_ent    = dir_ent,
             .items      = g_files,
             .locs       = g_scan_locs,
             .count      = 0,
@@ -6577,10 +6875,22 @@ static int wav_path_is_playable(const char *dir, const char *filename)
         return 0;
     }
     exfat_entry_t ent;
-    if (exfat_find_path(&g_exfat_vol, path, &ent) != 0 || ent.is_dir || ent.size < 44u) {
+    if (exfat_find_path(&g_exfat_vol, path, &ent) != 0 || ent.is_dir || ent.size < 24u) {
         return 0;
     }
     uint8_t hdr[512];
+    if (name_ends_with_ci(filename, ".mp3")) {
+        mp3_stream_info_t mi;
+        if (mp3_probe_stream(main_mp3_read_cb, &ent, ent.size,
+                             hdr, (uint32_t)sizeof(hdr), &mi) != 0 ||
+            mi.total_samples == 0u || mi.audio_bytes == 0u) {
+            return 0;
+        }
+        return 1;
+    }
+    if (ent.size < 44u) {
+        return 0;
+    }
     uint32_t want = (ent.size > 512u) ? 512u : (uint32_t)ent.size;
     uint32_t got  = 0u;
     if (exfat_read_file(&g_exfat_vol, &ent, 0u, hdr, want, &got) != 0 || got < 44u) {
@@ -6881,9 +7191,11 @@ static void play_named_file(const char *dir, ui_file_entry_t *entry)
     } else {
         apm_commit_started();
         apm_end_track(rc);
-        int ended = (rc == PLAYER_RC_AUTO_NEXT || g_ui.play_state == 2u) ? 1 : 0;
-        uint32_t stored_pos = apmem_store_pos(g_ui.play_file.resume_sec, g_ui.play_file.duration_sec,
-                                              ended);
+        int ended      = (rc == PLAYER_RC_AUTO_NEXT || g_ui.play_state == 2u) ? 1 : 0;
+        int calibrated = openfw_player_pos_calibrated();
+        uint32_t stored_pos = (ended || calibrated)
+                            ? apm_file_store_pos(&g_ui.play_file, ended)
+                            : g_ui.play_file.resume_sec;
         g_ui.play_file.resume_sec = (stored_pos == APMEM_POS_DONE || openfw_browse_starts_with_ci(dir, "/music")) ? 0u : stored_pos;
         entry->resume_sec = g_ui.play_file.resume_sec;
         g_ui.last_file = g_ui.play_file;
@@ -6929,45 +7241,100 @@ static void delete_selected_file(uint32_t now_ms)
         id_ok = openfw_delete_allowed(g_bg_fs_dirty, dir, name,
                                       recorder_is_active(), recorder_get_filename());
     }
+    exfat_entry_t disk_ent = {0};
     if (id_ok) {
         char full_path[MENU_DIR_CAP + 64];
-        exfat_entry_t disk_ent;
         id_ok = (openfw_browse_join_path(full_path, (int)sizeof(full_path), dir, name) &&
                  exfat_find_path(&g_exfat_vol, full_path, &disk_ent) == 0 &&
                  openfw_entry_matches_identity(&disk_ent, &g_files[sel], &g_scan_locs[sel]))
               ? 1 : 0;
+    }
+    int mig_prepared = 0;
+    if (id_ok) {
+        if (!recorder_is_active()) {
+            apm_flush();
+        }
+        if (openfw_browse_ends_with_ci(name, ".wav")) {
+            char pre_sib[64];
+            exfat_entry_t pre_sib_ent;
+            if (swap_audio_companion_name(pre_sib, (int)sizeof(pre_sib), name)) {
+                int pre_sib_st = dir_audio_entry_state(dir, pre_sib, &pre_sib_ent);
+                if (pre_sib_st < 0) {
+                    id_ok = 0;
+                } else if (pre_sib_st == 1) {
+                    if (apmem_migrate_prepare(&g_exfat_vol, dir,
+                                              disk_ent.name, (uint32_t)disk_ent.size,
+                                              pre_sib_ent.name, (uint32_t)pre_sib_ent.size) != 0) {
+                        id_ok = 0;
+                    } else {
+                        mig_prepared = 1;
+                    }
+                }
+            }
+        }
     }
     if (!id_ok) {
         reload_files_and_sd_stats();
         ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_TOAST_DEL_FAILED), UI_COL_AMBER, now_ms, 1500u);
     } else {
         int rc = exfat_delete_file(&g_exfat_vol, dir, name);
-        if (rc == 0) {
-            /* Also remove matching .cwx sidecar if present */
-            char cwx_name[64];
-            copy_cstr(cwx_name, (int)sizeof(cwx_name), name);
-            int len = 0;
-            while (cwx_name[len] != '\0') len++;
-            if (len >= 5 && cwx_name[len - 4] == '.') {
-                cwx_name[len - 3] = 'c';
-                cwx_name[len - 2] = 'w';
-                cwx_name[len - 1] = 'x';
-                (void)exfat_delete_file(&g_exfat_vol, dir, cwx_name);
+        if (mig_prepared) {
+            (void)apmem_migrate_finalize(&g_exfat_vol, dir);
+        }
+        int gone = (rc == 0) ? 1 : (dir_audio_entry_state(dir, name, 0) == 0);
+        if (gone) {
+            /* Also remove matching .cwx sidecar iff BOTH .wav and .mp3 are definitively absent (never on lookup error) */
+            int surviving_sibling = 0;
+            char sib_name[64];
+            exfat_entry_t sib_ent;
+            if (swap_audio_companion_name(sib_name, (int)sizeof(sib_name), name)) {
+                int sib_st = dir_audio_entry_state(dir, sib_name, &sib_ent);
+                if (sib_st == 1) {
+                    surviving_sibling = 1;
+                } else if (sib_st == 0) {
+                    int len = (int)openfw_browse_strlen(sib_name);
+                    if (len >= 5 && sib_name[len - 4] == '.') {
+                        sib_name[len - 3] = 'c';
+                        sib_name[len - 2] = 'w';
+                        sib_name[len - 1] = 'x';
+                        (void)exfat_delete_file(&g_exfat_vol, dir, sib_name);
+                    }
+                }
+            }
+            if (surviving_sibling && g_apm_pend.pending &&
+                str_eq_ci(g_apm_pend.dir, dir) && str_eq_ci(g_apm_pend.name, name)) {
+                copy_cstr(g_apm_pend.name, (int)sizeof(g_apm_pend.name), sib_ent.name);
+                g_apm_pend.tag = (uint32_t)sib_ent.size;
             }
             if (deleted_was_last) {
-                g_ui.has_last                 = 0;
-                g_ui.last_file.filename[0]    = '\0';
-                g_ui.last_file.resume_sec     = 0u;
-                g_ui.last_file.duration_sec   = 0u;
-                g_ui.last_file.has_transcript = 0u;
-                g_ui.last_file.in_record_dir  = 0u;
-                g_ui.last_file.in_record_ns   = 0u;
-                update_loc_v2_cursor("", 0, 0u, 0u, 0u);
+                if (surviving_sibling &&
+                    swap_audio_companion_name(sib_name, (int)sizeof(sib_name), name)) {
+                    uint32_t keep_resume = g_ui.last_file.resume_sec;
+                    copy_cstr(g_ui.last_file.filename, (int)sizeof(g_ui.last_file.filename), sib_name);
+                    fill_wav_metadata(&sib_ent, &g_ui.last_file);
+                    g_ui.last_file.resume_sec = clamp_resume_if_known(keep_resume, &g_ui.last_file);
+                    g_ui.last_file.wav_probed = 1u;
+                    update_loc_v2_cursor(dir, &g_ui.last_file,
+                                         g_loc_v2.lib[g_loc_v2.active_lib].item_idx,
+                                         g_loc_v2.lib[g_loc_v2.active_lib].item_total,
+                                         g_loc_v2.lib[g_loc_v2.active_lib].shuffle);
+                } else {
+                    g_ui.has_last                 = 0;
+                    g_ui.last_file.filename[0]    = '\0';
+                    g_ui.last_file.resume_sec     = 0u;
+                    g_ui.last_file.duration_sec   = 0u;
+                    g_ui.last_file.has_transcript = 0u;
+                    g_ui.last_file.in_record_dir  = 0u;
+                    g_ui.last_file.in_record_ns   = 0u;
+                    update_loc_v2_cursor("", 0, 0u, 0u, 0u);
+                }
             }
             reload_files_and_sd_stats();
             if (deleted_was_last) {
                 (void)save_persisted_state();
             }
+        }
+        if (rc == 0) {
             ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_TOAST_DELETED), UI_COL_GREEN, now_ms, 1500u);
         } else {
             ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_TOAST_DEL_FAILED), UI_COL_AMBER, now_ms, 1500u);
@@ -8126,6 +8493,16 @@ int openfw_main(void)
                 }
                 dirty = 1;
             }
+#if defined(OPENFW_WASM) && OPENFW_WASM
+            if (g_wasm_sd_ext_dirty && !recorder_is_active()) {
+                g_wasm_sd_ext_dirty = 0u;
+                g_boot_scan_deferred = 0u;
+                probe_microsd_internal(1);
+                prev_sd_init = g_sd_card.initialized;
+                backlight_wake(now_ms);
+                dirty = 1;
+            }
+#endif
 
             if (!g_sd_card.initialized &&
                 !keys_event_pending() &&
@@ -8968,7 +9345,13 @@ int openfw_main(void)
             uint32_t wait_ms = (scr == UI_SCR_FILES && g_wav_probe_pending)
                                    ? 4u
                                    : (cpu1_ui_is_active() ? 16u : (ui_dispatch_is_animating() ? 2u : 8u));
+#if defined(OPENFW_WASM) && OPENFW_WASM
+            g_wasm_sd_safe_idle = (uint8_t)(!rec_active && !recorder_is_active());
+#endif
             wfi_sleep_ms(wait_ms);
+#if defined(OPENFW_WASM) && OPENFW_WASM
+            g_wasm_sd_safe_idle = 0u;
+#endif
         }
     }
 

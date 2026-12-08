@@ -143,10 +143,93 @@ static inline int openfw_is_ignored_dir_name(const char *name)
     return 0;
 }
 
+static inline int openfw_is_playable_audio_name(const char *name)
+{
+    return (openfw_browse_ends_with_ci(name, ".wav") ||
+            openfw_browse_ends_with_ci(name, ".mp3")) ? 1 : 0;
+}
+
 static inline int openfw_is_listable_wav_entry(const exfat_entry_t *e)
 {
-    return (e && !e->is_dir && !e->name_lossy && e->name[0] != '.' &&
-            openfw_browse_ends_with_ci(e->name, ".wav")) ? 1 : 0;
+    if (!e || e->is_dir || e->name_lossy || e->name[0] == '.') {
+        return 0;
+    }
+    if (openfw_browse_ends_with_ci(e->name, ".wav")) {
+        return 1;
+    }
+    if (openfw_browse_ends_with_ci(e->name, ".mp3") && e->size >= 24ull && e->size < 0xFFFFFFFFull) {
+        return 1;
+    }
+    return 0;
+}
+
+static inline uint32_t openfw_unprobed_duration_sec(const exfat_entry_t *e)
+{
+    if (!e || openfw_browse_ends_with_ci(e->name, ".mp3")) {
+        return 0u;
+    }
+    return (e->size > 44ull) ? ((uint32_t)(e->size - 44ull) / 32000u) : 0u;
+}
+
+static inline int openfw_dir_has_wav_sibling(const exfat_vol_t *vol,
+                                             const exfat_entry_t *dir_ent,
+                                             const char *mp3_name)
+{
+    if (!vol || !dir_ent || !mp3_name || !openfw_browse_ends_with_ci(mp3_name, ".mp3")) {
+        return 0;
+    }
+    size_t n = openfw_browse_strlen(mp3_name);
+    if (n < 5u || n >= EXFAT_MAX_NAME) {
+        return 0;
+    }
+    char wav_name[EXFAT_MAX_NAME];
+    for (size_t i = 0u; i < n - 4u; i++) {
+        wav_name[i] = mp3_name[i];
+    }
+    wav_name[n - 4u] = '.';
+    wav_name[n - 3u] = 'w';
+    wav_name[n - 2u] = 'a';
+    wav_name[n - 1u] = 'v';
+    wav_name[n]      = '\0';
+    exfat_dir_pos_t pos = {0};
+    exfat_entry_t sib;
+    return (exfat_find_in_dir_resume(vol, dir_ent, wav_name, &pos, 0, 0, &sib) == 0 &&
+            !sib.is_dir && !sib.name_lossy) ? 1 : 0;
+}
+
+typedef struct {
+    const exfat_vol_t     *vol;
+    const exfat_entry_t   *dir_ent;
+    uint32_t               dups;
+    openfw_browse_wdt_fn_t wdt_fn;
+} openfw_mixed_dup_ctx_t;
+
+static inline int openfw_mixed_dup_cb(const exfat_entry_t *entry, void *user)
+{
+    openfw_mixed_dup_ctx_t *ctx = (openfw_mixed_dup_ctx_t *)user;
+    if (ctx->wdt_fn) ctx->wdt_fn();
+    if (openfw_is_listable_wav_entry(entry) &&
+        openfw_browse_ends_with_ci(entry->name, ".mp3") &&
+        openfw_dir_has_wav_sibling(ctx->vol, ctx->dir_ent, entry->name)) {
+        ctx->dups++;
+    }
+    return 0;
+}
+
+static inline uint32_t openfw_dedup_mixed_audio_count(const exfat_vol_t *vol,
+                                                      const exfat_entry_t *dir_ent,
+                                                      uint32_t total_audio,
+                                                      uint32_t mp3_seen,
+                                                      openfw_browse_wdt_fn_t wdt_fn)
+{
+    if (mp3_seen == 0u || mp3_seen >= total_audio || !vol || !dir_ent) {
+        return total_audio;
+    }
+    openfw_mixed_dup_ctx_t dctx = { vol, dir_ent, 0u, wdt_fn };
+    if (exfat_list_dir_entry(vol, dir_ent, openfw_mixed_dup_cb, &dctx) < 0) {
+        return total_audio;
+    }
+    return (dctx.dups < total_audio) ? (total_audio - dctx.dups) : 0u;
 }
 
 typedef struct {
@@ -553,7 +636,7 @@ static inline void openfw_format_browse_title(char *dst, int cap, const char *pa
 static inline int openfw_stem_len(const char *name)
 {
     int len = (int)openfw_browse_strlen(name);
-    if (len >= 4 && openfw_browse_eq_ci(&name[len - 4], ".wav")) {
+    if (len >= 4 && openfw_is_playable_audio_name(name)) {
         len -= 4;
     }
     return len;
@@ -1127,6 +1210,8 @@ static inline rtc_datetime_t openfw_entry_datetime(const exfat_entry_t *entry)
  * Merged /record + /record-ns Flat Files Scanner (dt descending, <= max_items)
  * ========================================================================= */
 typedef struct {
+    const exfat_vol_t   *vol;
+    const exfat_entry_t *cur_dir_ent;
     ui_file_entry_t *items;
     openfw_wav_loc_t *locs;
     uint64_t        *cwx_hashes;
@@ -1183,12 +1268,36 @@ static inline int openfw_merged_files_cb(const exfat_entry_t *entry, void *user)
         cand.filename[i] = '\0';
     }
     cand.dt            = openfw_entry_datetime(entry);
-    cand.duration_sec  = (entry->size > 44u) ? ((uint32_t)(entry->size - 44u) / 32000u) : 0u;
+    cand.duration_sec  = openfw_unprobed_duration_sec(entry);
     cand.unplayed      = 1u;
     cand.channels      = 1u;
     cand.in_record_dir  = ctx->in_record_dir;
     cand.in_record_ns   = ctx->in_record_ns;
     cand.parent_hdr_idx = 0xFFu;
+
+    int cand_is_mp3 = openfw_browse_ends_with_ci(entry->name, ".mp3");
+    if (cand_is_mp3 && ctx->vol && ctx->cur_dir_ent &&
+        openfw_dir_has_wav_sibling(ctx->vol, ctx->cur_dir_ent, entry->name)) {
+        /* Canonical .wav sibling exists in this directory: skip .mp3 before bounded top-N admission
+         * so a newer .mp3 timestamp never evicts unrelated recordings before its .wav arrives. */
+        return 0;
+    }
+    for (int k = 0; k < ctx->count; k++) {
+        if (!ctx->items[k].is_dir && !ctx->items[k].is_header &&
+            ctx->items[k].in_record_dir == ctx->in_record_dir &&
+            ctx->items[k].in_record_ns == ctx->in_record_ns &&
+            openfw_is_playable_audio_name(ctx->items[k].filename) &&
+            openfw_stem_eq_ci(ctx->items[k].filename, entry->name)) {
+            if (!cand_is_mp3 && openfw_browse_ends_with_ci(ctx->items[k].filename, ".mp3")) {
+                ctx->items[k] = cand;
+                openfw_wav_loc_pack(&ctx->locs[k], entry);
+                if (ctx->count == ctx->max_items) {
+                    ctx->worst_idx = openfw_merged_find_worst(ctx->items, ctx->count);
+                }
+            }
+            return 0;
+        }
+    }
 
     if (ctx->count < ctx->max_items) {
         int idx = ctx->count++;
@@ -1222,6 +1331,8 @@ static inline int openfw_scan_merged_files(const exfat_vol_t *vol,
     if (!vol || !items || !locs || max_items <= 0) return 0;
 
     openfw_merged_files_ctx_t ctx = {
+        .vol           = vol,
+        .cur_dir_ent   = 0,
         .items         = items,
         .locs          = locs,
         .cwx_hashes    = cwx_hashes,
@@ -1243,6 +1354,7 @@ static inline int openfw_scan_merged_files(const exfat_vol_t *vol,
     int have_rec_ns = 0;
     if (exfat_find_path(vol, "/record", &rec_ent) == 0 && rec_ent.is_dir) {
         have_rec          = 1;
+        ctx.cur_dir_ent   = &rec_ent;
         ctx.dir_path      = "/record";
         ctx.in_record_dir = 1u;
         ctx.in_record_ns  = 0u;
@@ -1250,6 +1362,7 @@ static inline int openfw_scan_merged_files(const exfat_vol_t *vol,
     }
     if (exfat_find_path(vol, "/record-ns", &rec_ns_ent) == 0 && rec_ns_ent.is_dir) {
         have_rec_ns       = 1;
+        ctx.cur_dir_ent   = &rec_ns_ent;
         ctx.dir_path      = "/record-ns";
         ctx.in_record_dir = 0u;
         ctx.in_record_ns  = 1u;
@@ -1342,6 +1455,7 @@ typedef struct {
     int                      cap;
     exfat_dir_pos_t          next_pos;
     uint32_t                 direct_wavs;
+    uint32_t                 direct_mp3s;
     uint8_t                  has_apmem;
     int                      prefix_len;
     int                      max_path_cap;
@@ -1357,6 +1471,9 @@ static inline int openfw_dir_batch_cb(const exfat_entry_t *entry, const exfat_di
             ctx->has_apmem = 1u;
         } else if (openfw_is_listable_wav_entry(entry) && openfw_wav_loc_can_pack(entry)) {
             ctx->direct_wavs++;
+            if (openfw_browse_ends_with_ci(entry->name, ".mp3")) {
+                ctx->direct_mp3s++;
+            }
         }
         return 0;
     }
@@ -1392,6 +1509,7 @@ typedef struct {
     uint32_t               wavs;
     uint8_t                has_apmem;
     openfw_browse_wdt_fn_t wdt_fn;
+    uint32_t               mp3s;
 } openfw_leaf_count_ctx_t;
 
 static inline int openfw_leaf_count_cb(const exfat_entry_t *entry, void *user)
@@ -1403,6 +1521,9 @@ static inline int openfw_leaf_count_cb(const exfat_entry_t *entry, void *user)
             ctx->has_apmem = 1u;
         } else if (openfw_is_listable_wav_entry(entry) && openfw_wav_loc_can_pack(entry)) {
             ctx->wavs++;
+            if (openfw_browse_ends_with_ci(entry->name, ".mp3")) {
+                ctx->mp3s++;
+            }
         }
     }
     return 0;
@@ -1457,6 +1578,7 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
     uint16_t tracks  = 0u;
     uint16_t alb_cnt = 0u;
     uint32_t loose_wavs = 0u;
+    uint32_t loose_mp3s = 0u;
 
     exfat_dir_pos_t pos1;
     for (size_t z = 0u; z < sizeof(pos1); z++) ((uint8_t *)&pos1)[z] = 0u;
@@ -1476,6 +1598,7 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
         int rc1 = exfat_list_dir_resume(vol, &root_ent, &pos1, openfw_dir_batch_cb, 0, &ctx1);
         if (rc1 < 0) return -1;
         loose_wavs += ctx1.direct_wavs;
+        loose_mp3s += ctx1.direct_mp3s;
         for (int i = 0; i < ctx1.cnt; i++) {
             exfat_entry_t d1_ent = {
                 .size          = b1[i].size,
@@ -1485,6 +1608,7 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
             };
             int d1_prefix = root_len + 1 + (int)b1[i].name_len;
             uint32_t d1_direct = 0u;
+            uint32_t d1_mp3s   = 0u;
             uint16_t d1_children = 0u;
 
             exfat_dir_pos_t pos2;
@@ -1505,6 +1629,7 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
                 int rc2 = exfat_list_dir_resume(vol, &d1_ent, &pos2, openfw_dir_batch_cb, 0, &ctx2);
                 if (rc2 < 0) return -1;
                 d1_direct += ctx2.direct_wavs;
+                d1_mp3s   += ctx2.direct_mp3s;
                 for (int j = 0; j < ctx2.cnt; j++) {
                     exfat_entry_t d2_ent = {
                         .size          = b2[j].size,
@@ -1512,10 +1637,11 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
                         .no_fat_chain  = b2[j].no_fat_chain,
                         .is_dir        = 1u,
                     };
-                    openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_fn };
+                    openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_fn, 0u };
                     if (exfat_list_dir_entry(vol, &d2_ent, openfw_leaf_count_cb, &lc) < 0) {
                         return -1;
                     }
+                    lc.wavs = openfw_dedup_mixed_audio_count(vol, &d2_ent, lc.wavs, lc.mp3s, wdt_fn);
                     if (lc.wavs > 0u) {
                         if (d1_children < 0xFFFFu) d1_children++;
                         if (works < 0xFFFFu) works++;
@@ -1538,6 +1664,7 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
             if (d1_children > 0u) {
                 if (authors < 0xFFFFu) authors++;
             }
+            d1_direct = openfw_dedup_mixed_audio_count(vol, &d1_ent, d1_direct, d1_mp3s, wdt_fn);
             if (d1_direct > 0u) {
                 if (works < 0xFFFFu) works++;
                 uint32_t sum_t = (uint32_t)tracks + d1_direct;
@@ -1557,6 +1684,7 @@ static inline int openfw_scan_library_stats(const exfat_vol_t *vol,
         pos1 = ctx1.next_pos;
     }
 
+    loose_wavs = openfw_dedup_mixed_audio_count(vol, &root_ent, loose_wavs, loose_mp3s, wdt_fn);
     if (loose_wavs > 0u) {
         if (is_music) {
             if (works < 0xFFFFu) works++;
@@ -1613,6 +1741,8 @@ static inline void openfw_rotate_items_locs(ui_file_entry_t *items, openfw_wav_l
 }
 
 typedef struct {
+    const exfat_vol_t     *vol;
+    const exfat_entry_t   *dir_ent;
     ui_file_entry_t       *items;
     openfw_wav_loc_t      *locs;
     int                    count;
@@ -1626,6 +1756,38 @@ static inline int openfw_collect_root_loose_cb(const exfat_entry_t *entry, void 
     openfw_root_loose_ctx_t *ctx = (openfw_root_loose_ctx_t *)user;
     if (ctx->wdt_fn) ctx->wdt_fn();
     if (!entry->is_dir && openfw_is_listable_wav_entry(entry)) {
+        int is_mp3 = openfw_browse_ends_with_ci(entry->name, ".mp3");
+        if (is_mp3 && ctx->vol && ctx->dir_ent &&
+            openfw_dir_has_wav_sibling(ctx->vol, ctx->dir_ent, entry->name)) {
+            return 0;
+        }
+        if (ctx->items) {
+            for (int k = 0; k < ctx->count; k++) {
+                if (!ctx->items[k].is_dir && !ctx->items[k].is_header && ctx->items[k].loose_root &&
+                    openfw_is_playable_audio_name(ctx->items[k].filename) &&
+                    openfw_stem_eq_ci(ctx->items[k].filename, entry->name)) {
+                    if (!is_mp3 && openfw_browse_ends_with_ci(ctx->items[k].filename, ".mp3") &&
+                        openfw_wav_loc_can_pack(entry)) {
+                        ui_file_entry_t *dst = &ctx->items[k];
+                        for (size_t z = 0u; z < sizeof(*dst); z++) ((uint8_t *)dst)[z] = 0u;
+                        int i = 0;
+                        while (entry->name[i] != '\0' && i + 1 < (int)sizeof(dst->filename)) {
+                            dst->filename[i] = entry->name[i];
+                            i++;
+                        }
+                        dst->filename[i]    = '\0';
+                        dst->dt             = openfw_entry_datetime(entry);
+                        dst->duration_sec   = openfw_unprobed_duration_sec(entry);
+                        dst->unplayed       = 1u;
+                        dst->channels       = 1u;
+                        dst->loose_root     = 1u;
+                        dst->parent_hdr_idx = 0xFEu;
+                        if (ctx->locs) openfw_wav_loc_pack(&ctx->locs[k], entry);
+                    }
+                    return 0;
+                }
+            }
+        }
         ctx->loose_wavs++;
         if (ctx->items && ctx->count < ctx->max_items && openfw_wav_loc_can_pack(entry)) {
             int idx = ctx->count++;
@@ -1638,7 +1800,7 @@ static inline int openfw_collect_root_loose_cb(const exfat_entry_t *entry, void 
             }
             dst->filename[i]    = '\0';
             dst->dt             = openfw_entry_datetime(entry);
-            dst->duration_sec   = (entry->size > 44u) ? ((uint32_t)(entry->size - 44u) / 32000u) : 0u;
+            dst->duration_sec   = openfw_unprobed_duration_sec(entry);
             dst->unplayed       = 1u;
             dst->channels       = 1u;
             dst->loose_root     = 1u;
@@ -1669,6 +1831,7 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
     int count     = start_idx;
     int root_len  = (int)openfw_browse_strlen(root_dir);
     uint32_t loose_wavs = 0u;
+    uint32_t loose_mp3s = 0u;
 
     exfat_dir_pos_t pos1;
     for (size_t z = 0u; z < sizeof(pos1); z++) ((uint8_t *)&pos1)[z] = 0u;
@@ -1687,6 +1850,7 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
         };
         int rc1 = exfat_list_dir_resume(vol, &root_ent, &pos1, openfw_dir_batch_cb, 0, &ctx1);
         loose_wavs += ctx1.direct_wavs;
+        loose_mp3s += ctx1.direct_mp3s;
         for (int i = 0; i < ctx1.cnt; i++) {
             exfat_entry_t d1_ent = {
                 .size          = b1[i].size,
@@ -1696,6 +1860,7 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
             };
             int d1_prefix = root_len + 1 + (int)b1[i].name_len;
             uint32_t d1_direct = 0u;
+            uint32_t d1_mp3s   = 0u;
             uint8_t  d1_apmem  = 0u;
             int      hdr_idx   = -1;
 
@@ -1716,6 +1881,7 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
                 };
                 int rc2 = exfat_list_dir_resume(vol, &d1_ent, &pos2, openfw_dir_batch_cb, 0, &ctx2);
                 d1_direct += ctx2.direct_wavs;
+                d1_mp3s   += ctx2.direct_mp3s;
                 d1_apmem  |= ctx2.has_apmem;
                 for (int j = 0; j < ctx2.cnt; j++) {
                     exfat_entry_t d2_ent = {
@@ -1724,8 +1890,9 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
                         .no_fat_chain  = b2[j].no_fat_chain,
                         .is_dir        = 1u,
                     };
-                    openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_fn };
+                    openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_fn, 0u };
                     (void)exfat_list_dir_entry(vol, &d2_ent, openfw_leaf_count_cb, &lc);
+                    lc.wavs = openfw_dedup_mixed_audio_count(vol, &d2_ent, lc.wavs, lc.mp3s, wdt_fn);
                     if (lc.wavs == 0u) continue;
 
                     if (hdr_idx < 0) {
@@ -1814,6 +1981,7 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
                 }
             }
 
+            d1_direct = openfw_dedup_mixed_audio_count(vol, &d1_ent, d1_direct, d1_mp3s, wdt_fn);
             if (d1_direct > 0u && count < max_items) {
                 int idx = count++;
                 ui_file_entry_t *dst = &items[idx];
@@ -1859,6 +2027,7 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
         pos1 = ctx1.next_pos;
     }
 
+    loose_wavs = openfw_dedup_mixed_audio_count(vol, &root_ent, loose_wavs, loose_mp3s, wdt_fn);
     if (loose_wavs > 0u && count < max_items) {
         if (is_music) {
             int idx = count++;
@@ -1879,6 +2048,8 @@ static inline int openfw_scan_library_root(const exfat_vol_t *vol,
             }
         } else {
             openfw_root_loose_ctx_t lctx = {
+                .vol        = (loose_mp3s > 0u && loose_mp3s < loose_wavs + loose_mp3s) ? vol : 0,
+                .dir_ent    = &root_ent,
                 .items      = items,
                 .locs       = locs,
                 .count      = count,
@@ -2301,6 +2472,7 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
 
     uint16_t alb_seq = 0u;
     uint32_t loose_wavs = 0u;
+    uint32_t loose_mp3s = 0u;
     exfat_dir_pos_t pos1;
     for (size_t z = 0u; z < sizeof(pos1); z++) ((uint8_t *)&pos1)[z] = 0u;
     for (;;) {
@@ -2319,6 +2491,7 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
         int rc1 = exfat_list_dir_resume(vol, &root_ent, &pos1, openfw_dir_batch_cb, 0, &ctx1);
         if (rc1 < 0) return 0;
         loose_wavs += ctx1.direct_wavs;
+        loose_mp3s += ctx1.direct_mp3s;
         for (int i = 0; i < ctx1.cnt; i++) {
             exfat_entry_t d1_ent = {
                 .size          = b1[i].size,
@@ -2328,6 +2501,7 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
             };
             int d1_prefix = 7 + (int)b1[i].name_len;
             uint32_t d1_direct = 0u;
+            uint32_t d1_mp3s   = 0u;
             exfat_dir_pos_t pos2;
             for (size_t z = 0u; z < sizeof(pos2); z++) ((uint8_t *)&pos2)[z] = 0u;
             for (;;) {
@@ -2346,6 +2520,7 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
                 int rc2 = exfat_list_dir_resume(vol, &d1_ent, &pos2, openfw_dir_batch_cb, 0, &ctx2);
                 if (rc2 < 0) return 0;
                 d1_direct += ctx2.direct_wavs;
+                d1_mp3s   += ctx2.direct_mp3s;
                 for (int j = 0; j < ctx2.cnt; j++) {
                     exfat_entry_t d2_ent = {
                         .size          = b2[j].size,
@@ -2353,10 +2528,11 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
                         .no_fat_chain  = b2[j].no_fat_chain,
                         .is_dir        = 1u,
                     };
-                    openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_fn };
+                    openfw_leaf_count_ctx_t lc = { 0u, 0u, wdt_fn, 0u };
                     if (exfat_list_dir_entry(vol, &d2_ent, openfw_leaf_count_cb, &lc) < 0) {
                         return 0;
                     }
+                    lc.wavs = openfw_dedup_mixed_audio_count(vol, &d2_ent, lc.wavs, lc.mp3s, wdt_fn);
                     if (lc.wavs > 0u && (b2[j].first_cluster & 0xC0000000u) == 0u) {
                         if (alb_seq >= skip_albums) {
                             if (rem < lc.wavs) {
@@ -2381,6 +2557,7 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
                 if (rc2 != 1) break;
                 pos2 = ctx2.next_pos;
             }
+            d1_direct = openfw_dedup_mixed_audio_count(vol, &d1_ent, d1_direct, d1_mp3s, wdt_fn);
             if (d1_direct > 0u && (b1[i].first_cluster & 0xC0000000u) == 0u) {
                 if (alb_seq >= skip_albums) {
                     if (rem < d1_direct) {
@@ -2404,6 +2581,7 @@ static inline int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
         pos1 = ctx1.next_pos;
     }
 
+    loose_wavs = openfw_dedup_mixed_audio_count(vol, &root_ent, loose_wavs, loose_mp3s, wdt_fn);
     if (loose_wavs > 0u && (root_ent.first_cluster & 0xC0000000u) == 0u &&
         alb_seq >= skip_albums && rem < loose_wavs) {
         openfw_shuffle_copy_str(out_dir, dir_cap, "/music");
@@ -2437,12 +2615,14 @@ static inline int openfw_resolve_book_entry_focus(const ui_file_entry_t *items,
     if (!items || count <= 0) {
         return 0;
     }
-    int first_chap     = -1;
-    int focus_idx      = -1;
-    int sum_idx        = -1;
-    int loc_idx        = -1;
-    int first_play_idx = -1;
-    uint16_t chap_num  = 0u;
+    int first_chap      = -1;
+    int focus_idx       = -1;
+    int focus_stem_idx  = -1;
+    int sum_idx         = -1;
+    int loc_idx         = -1;
+    int loc_stem_idx    = -1;
+    int first_play_idx  = -1;
+    uint16_t chap_num   = 0u;
 
     for (int i = 0; i < count; i++) {
         if (items[i].is_dir || items[i].is_header || items[i].mark == UI_MARK_SHUFFLE) {
@@ -2452,21 +2632,35 @@ static inline int openfw_resolve_book_entry_focus(const ui_file_entry_t *items,
         if (first_chap < 0) {
             first_chap = i;
         }
-        if (focus_idx < 0 && focus_name && focus_name[0] != '\0' &&
-            openfw_browse_eq_ci(items[i].filename, focus_name)) {
-            focus_idx = i;
+        if (focus_name && focus_name[0] != '\0') {
+            if (focus_idx < 0 && openfw_browse_eq_ci(items[i].filename, focus_name)) {
+                focus_idx = i;
+            } else if (focus_stem_idx < 0 &&
+                       openfw_is_playable_audio_name(items[i].filename) &&
+                       openfw_is_playable_audio_name(focus_name) &&
+                       openfw_stem_eq_ci(items[i].filename, focus_name)) {
+                focus_stem_idx = i;
+            }
         }
         if (sum_idx < 0 && cur_chapter_1based >= 1u && chap_num == cur_chapter_1based) {
             sum_idx = i;
         }
-        if (loc_idx < 0 && loc_filename && loc_filename[0] != '\0' &&
-            openfw_browse_eq_ci(items[i].filename, loc_filename)) {
-            loc_idx = i;
+        if (loc_filename && loc_filename[0] != '\0') {
+            if (loc_idx < 0 && openfw_browse_eq_ci(items[i].filename, loc_filename)) {
+                loc_idx = i;
+            } else if (loc_stem_idx < 0 &&
+                       openfw_is_playable_audio_name(items[i].filename) &&
+                       openfw_is_playable_audio_name(loc_filename) &&
+                       openfw_stem_eq_ci(items[i].filename, loc_filename)) {
+                loc_stem_idx = i;
+            }
         }
         if (first_play_idx < 0 && items[i].mark == UI_MARK_PLAY) {
             first_play_idx = i;
         }
     }
+    if (focus_idx < 0) focus_idx = focus_stem_idx;
+    if (loc_idx < 0)   loc_idx   = loc_stem_idx;
 
     if (first_chap < 0) {
         return 0;
@@ -2534,6 +2728,7 @@ static inline int openfw_unsynced_p1_cb(const exfat_entry_t *entry, void *user)
 typedef struct {
     const uint64_t        *cwx_hashes;
     int                    cwx_count;
+    uint64_t              *unsynced_stems;
     uint8_t                unsynced;
     openfw_browse_wdt_fn_t wdt_fn;
 } openfw_unsynced_fast_ctx_t;
@@ -2551,8 +2746,13 @@ static inline int openfw_unsynced_fast_cb(const exfat_entry_t *entry, void *user
             return 0;
         }
     }
+    for (uint8_t u = 0u; u < ctx->unsynced; u++) {
+        if (ctx->unsynced_stems[u] == h) {
+            return 0;
+        }
+    }
     if (ctx->unsynced < 99u) {
-        ctx->unsynced++;
+        ctx->unsynced_stems[ctx->unsynced++] = h;
         if (ctx->unsynced >= 99u) {
             return 1;
         }
@@ -2612,7 +2812,6 @@ static inline int openfw_unsynced_cwx_mark_cb(const exfat_entry_t *entry, void *
             if (ctx->matched_cnt >= ctx->wav_cnt) {
                 return 1;
             }
-            break;
         }
     }
     return 0;
@@ -2670,15 +2869,14 @@ static inline int openfw_count_record_unsynced(const exfat_vol_t *vol,
     if (p1.wav_seen == 0u) {
         return 0;
     }
-    if (!p1.overflow && p1.count == 0) {
-        return (p1.wav_seen > 99u) ? 99 : (int)p1.wav_seen;
-    }
+    uint64_t unsynced_stems[99];
     if (!p1.overflow) {
         openfw_unsynced_fast_ctx_t fctx = {
-            .cwx_hashes = scratch_hashes,
-            .cwx_count  = p1.count,
-            .unsynced   = 0u,
-            .wdt_fn     = wdt_fn,
+            .cwx_hashes     = scratch_hashes,
+            .cwx_count      = p1.count,
+            .unsynced_stems = unsynced_stems,
+            .unsynced       = 0u,
+            .wdt_fn         = wdt_fn,
         };
         if (exfat_list_dir_entry(vol, &rec_dir, openfw_unsynced_fast_cb, &fctx) < 0) {
             return -1;
@@ -2720,11 +2918,25 @@ static inline int openfw_count_record_unsynced(const exfat_vol_t *vol,
         if (exfat_list_dir_entry(vol, &rec_dir, openfw_unsynced_cwx_mark_cb, &mctx) < 0) {
             return -1;
         }
-        int unmatched = bctx.cnt - mctx.matched_cnt;
-        if (unmatched > 0) {
-            unsynced += (uint32_t)unmatched;
-            if (unsynced >= 99u) {
-                return 99;
+        for (int i = 0; i < bctx.cnt; i++) {
+            uint32_t word = (uint32_t)i >> 5;
+            uint32_t bit  = 1u << ((uint32_t)i & 31u);
+            if ((matched_bits[word] & bit) != 0u) {
+                continue;
+            }
+            uint64_t h = scratch_hashes[i];
+            int dup = 0;
+            for (uint32_t u = 0u; u < unsynced; u++) {
+                if (unsynced_stems[u] == h) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup) {
+                unsynced_stems[unsynced++] = h;
+                if (unsynced >= 99u) {
+                    return 99;
+                }
             }
         }
         if (rc != 1) {

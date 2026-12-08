@@ -49,7 +49,7 @@ HOST_SRCS := $(HT)/host_heap.c $(HT)/host_glue.c $(HT)/host_ctrl.c $(HT)/test_bt
 KERN_SRCS := $(addprefix $(FR)/,tasks.c queue.c list.c timers.c event_groups.c stream_buffer.c) $(HT)/host_main.c
 PPORT_SRCS:= $(POSIX)/port.c $(POSIX)/utils/wait_for_event.c
 # Firmware sources the phone scenario runs unmodified: XREC protocol and the exFAT layer (RAM SD card).
-FW_SRCS   := $(ROOT)/src/crypto.c $(ROOT)/src/xrec_proto.c $(ROOT)/src/xrec_z.c $(ROOT)/src/exfat.c
+FW_SRCS   := $(ROOT)/src/crypto.c $(ROOT)/src/xrec_proto.c $(ROOT)/src/xrec_z.c $(ROOT)/src/mp3.c $(ROOT)/src/exfat.c
 
 obj = $(patsubst $(ROOT)/%.c,$(OUT)/%.o,$(1))
 BD_OBJS   := $(call obj,$(BD_SRCS))

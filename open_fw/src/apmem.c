@@ -15,7 +15,18 @@
 #define OFF_CRC      10u
 
 _Static_assert(HDR_BYTES + APMEM_SLOTS_PER_SEC * SLOT_BYTES == 512u, "slot sector layout");
-_Static_assert(HDR_BYTES + APMEM_FOCUS_CAP + 6u <= 512u, "header sector layout");
+_Static_assert(HDR_BYTES + APMEM_FOCUS_CAP + 8u + 156u <= 512u, "header sector layout");
+
+/* Logical 0 payload bytes 72..227 (physical sector bytes 88..243): 156-byte WAL migration journal
+ * {phase u16, flags u16, old_hash u32, old_tag u32, new_hash u32, new_tag u32, orig_pos u32,
+ *  orig_new_pos u32, old_name[64], new_name[64]}; all-zero (MIG_PHASE_IDLE) when idle. */
+#define OFF_MIG_JOURNAL    (HDR_BYTES + APMEM_FOCUS_CAP + 8u)
+#define MIG_JOURNAL_BYTES  156u
+#define MIG_PHASE_IDLE     0u
+#define MIG_PHASE_COPY     1u
+#define MIG_PHASE_CLEAN    2u
+#define MIG_FLAG_FOCUS     (1u << 0)
+#define MIG_FLAG_CHECK_FS  (1u << 1)
 
 /* One A/B pair; static so the player-loop save path does not need 1 KiB of stack. */
 static uint8_t g_pair[1024] __attribute__((aligned(4)));
@@ -164,14 +175,28 @@ int apmem_slot_get(const uint8_t sec[512], uint32_t hash, uint32_t size_tag, uin
     return 0;
 }
 
-int apmem_slot_set(uint8_t sec[512], uint32_t hash, uint32_t size_tag, uint32_t pos, uint32_t stamp)
+static int slot_has_hash(const uint8_t sec[512], uint32_t hash)
+{
+    for (uint32_t i = 0u; i < APMEM_SLOTS_PER_SEC; i++) {
+        const uint8_t *s = sec + HDR_BYTES + i * SLOT_BYTES;
+        if (rd32(s) == hash) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int slot_set_ex(uint8_t sec[512], uint32_t hash, uint32_t size_tag,
+                       uint32_t pos, uint32_t stamp,
+                       uint32_t prot_hash, uint32_t prot_tag)
 {
     int empty = -1, oldest = -1;
     uint32_t oldest_stamp = 0u;
     for (uint32_t i = 0u; i < APMEM_SLOTS_PER_SEC; i++) {
         uint8_t *s = slot_at(sec, i);
         uint32_t h = rd32(s);
-        if (h == hash && rd32(s + 4u) == size_tag) {
+        uint32_t t = rd32(s + 4u);
+        if (h == hash && t == size_tag) {
             if (pos == 0u) {
                 bzero_n(s, SLOT_BYTES);
                 return 1;
@@ -187,12 +212,14 @@ int apmem_slot_set(uint8_t sec[512], uint32_t hash, uint32_t size_tag, uint32_t 
             if (empty < 0) {
                 empty = (int)i;
             }
-        } else if (oldest < 0 || (int32_t)(rd32(s + 12u) - oldest_stamp) < 0) {
-            oldest       = (int)i;
-            oldest_stamp = rd32(s + 12u);
+        } else if (!(prot_hash != 0u && h == prot_hash && t == prot_tag)) {
+            if (oldest < 0 || (int32_t)(rd32(s + 12u) - oldest_stamp) < 0) {
+                oldest       = (int)i;
+                oldest_stamp = rd32(s + 12u);
+            }
         }
     }
-    if (pos == 0u) {
+    if (pos == 0u || (empty < 0 && oldest < 0)) {
         return 0; /* nothing stored, nothing to clear */
     }
     uint8_t *s = slot_at(sec, (uint32_t)((empty >= 0) ? empty : oldest));
@@ -201,6 +228,11 @@ int apmem_slot_set(uint8_t sec[512], uint32_t hash, uint32_t size_tag, uint32_t 
     wr32(s + 8u, pos);
     wr32(s + 12u, stamp);
     return 1;
+}
+
+int apmem_slot_set(uint8_t sec[512], uint32_t hash, uint32_t size_tag, uint32_t pos, uint32_t stamp)
+{
+    return slot_set_ex(sec, hash, size_tag, pos, stamp, 0u, 0u);
 }
 
 void apmem_hdr_get_focus(const uint8_t sec[512], char *out, uint32_t cap)
@@ -390,11 +422,13 @@ static struct {
     char               dir[160];
     exfat_entry_t      ent;
     uint8_t            valid;
+    uint8_t            mig_checked;
 } g_state_cache;
 
 void apmem_invalidate_cache(void)
 {
-    g_state_cache.valid = 0u;
+    g_state_cache.valid       = 0u;
+    g_state_cache.mig_checked = 0u;
 }
 
 static int state_usable(const exfat_entry_t *ent)
@@ -448,6 +482,121 @@ static void cache_store(const exfat_vol_t *vol, const char *dir, const exfat_ent
     g_state_cache.cluster_count = vol->cluster_count;
     g_state_cache.ent           = *ent;
     g_state_cache.valid         = 1u;
+    g_state_cache.mig_checked   = 0u;
+}
+
+/* Tri-state directory traversal to resolve dir into its directory entry (*out_dir):
+ *   0 = found directory
+ *   1 = confirmed absent (or a component is a regular file)
+ *  -1 = storage I/O error or invalid arguments */
+static int open_dir_tri(exfat_vol_t *vol, const char *dir, exfat_entry_t *out_dir)
+{
+    if (!vol || !dir || dir[0] == '\0' || !out_dir) {
+        return -1;
+    }
+    exfat_entry_t cur = {
+        .first_cluster = vol->root_dir_cluster,
+        .no_fat_chain  = 0u,
+        .is_dir        = 1u,
+    };
+    uint32_t p = 0u;
+    while (dir[p] != '\0') {
+        while (dir[p] == '/') {
+            p++;
+        }
+        if (dir[p] == '\0') {
+            break;
+        }
+        char comp[EXFAT_MAX_NAME];
+        uint32_t clen = 0u;
+        while (dir[p] != '\0' && dir[p] != '/') {
+            if (clen + 1u >= (uint32_t)sizeof(comp)) {
+                return -1;
+            }
+            comp[clen++] = dir[p++];
+        }
+        comp[clen] = '\0';
+        exfat_dir_pos_t dpos = {0};
+        exfat_entry_t next;
+        int rc = exfat_find_in_dir_resume(vol, &cur, comp, &dpos, 0, 0, &next);
+        if (rc == 1) {
+            return 1;
+        }
+        if (rc != 0) {
+            return -1;
+        }
+        if (!next.is_dir) {
+            return 1;
+        }
+        cur = next;
+    }
+    *out_dir = cur;
+    return 0;
+}
+
+/* Tri-state exact-identity file check in dir:
+ *   1 = regular file exists with (uint32_t)ent.size == size_tag
+ *   0 = confirmed absent (or is_dir, or different size_tag)
+ *  -1 = storage I/O error */
+static int file_exists_exact_tri(exfat_vol_t *vol, const char *dir, const char *name, uint32_t size_tag)
+{
+    if (!name || name[0] == '\0') {
+        return 0;
+    }
+    exfat_entry_t dir_ent;
+    int drc = open_dir_tri(vol, dir, &dir_ent);
+    if (drc < 0) {
+        return -1;
+    }
+    if (drc != 0) {
+        return 0;
+    }
+    exfat_dir_pos_t fpos = {0};
+    exfat_entry_t fent;
+    int frc = exfat_find_in_dir_resume(vol, &dir_ent, name, &fpos, 0, 0, &fent);
+    if (frc == 1) {
+        return 0;
+    }
+    if (frc != 0) {
+        return -1;
+    }
+    if (fent.is_dir || (uint32_t)fent.size != size_tag) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Tri-state read-only .autoplay.state lookup:
+ *   0 = found and usable (*ent populated)
+ *   1 = confirmed absent (missing parent dir, missing .autoplay.state, or incomplete truncated file)
+ *  -1 = storage I/O error or invalid arguments */
+static int state_open_tri(exfat_vol_t *vol, const char *dir, exfat_entry_t *ent)
+{
+    if (!vol || !dir || dir[0] == '\0' || !ent) {
+        return -1;
+    }
+    if (cache_matches(vol, dir) && state_usable(&g_state_cache.ent)) {
+        *ent = g_state_cache.ent;
+        return 0;
+    }
+    exfat_entry_t cur;
+    int drc = open_dir_tri(vol, dir, &cur);
+    if (drc != 0) {
+        return drc;
+    }
+    exfat_dir_pos_t spos = {0};
+    int src = exfat_find_in_dir_resume(vol, &cur, APMEM_STATE_NAME, &spos, 0, 0, ent);
+    if (src == 1) {
+        return 1;
+    }
+    if (src != 0) {
+        return -1;
+    }
+    if (!state_usable(ent)) {
+        return 1;
+    }
+    cache_store(vol, dir, ent);
+    return 0;
 }
 
 /* Find (and with create != 0, create once) the folder's state file. */
@@ -497,6 +646,7 @@ static int state_open(exfat_vol_t *vol, const char *dir, int create, exfat_entry
         return -1;
     }
     cache_store(vol, dir, ent);
+    g_state_cache.mig_checked = 1u; /* freshly zeroed file has no pending journal */
     return 0;
 }
 
@@ -514,18 +664,11 @@ static int load_pair(exfat_vol_t *vol, const exfat_entry_t *ent, uint32_t lsec, 
 
 typedef int (*apmem_edit_fn)(uint8_t *sec, uint32_t stamp, const void *arg);
 
-/* Read-modify-write of one logical sector: exactly one data-sector write. */
-static int edit_lsec(exfat_vol_t *vol, const char *dir, uint32_t lsec, int may_create,
-                     apmem_edit_fn edit, const void *arg)
+static int edit_lsec_ent(exfat_vol_t *vol, const exfat_entry_t *ent, uint32_t lsec,
+                         apmem_edit_fn edit, const void *arg)
 {
-    exfat_entry_t ent;
-    if (state_open(vol, dir, 0, &ent) != 0) {
-        if (!may_create || state_open(vol, dir, 1, &ent) != 0) {
-            return may_create ? -1 : 0;
-        }
-    }
     uint32_t seq = 0u;
-    int cur = load_pair(vol, &ent, lsec, &seq);
+    int cur = load_pair(vol, ent, lsec, &seq);
     if (cur == -2) {
         return -1;
     }
@@ -539,11 +682,24 @@ static int edit_lsec(exfat_vol_t *vol, const char *dir, uint32_t lsec, int may_c
     }
     apmem_sec_seal(work, lsec, new_seq);
     uint32_t target = (cur == 0) ? 1u : 0u; /* overwrite the older / invalid copy */
-    if (exfat_overwrite_sector(vol, &ent, (uint64_t)(lsec * 2u + target) * 512u, work) != 0) {
+    if (exfat_overwrite_sector(vol, ent, (uint64_t)(lsec * 2u + target) * 512u, work) != 0) {
         apmem_invalidate_cache();
         return -1;
     }
     return 0;
+}
+
+/* Read-modify-write of one logical sector: exactly one data-sector write. */
+static int edit_lsec(exfat_vol_t *vol, const char *dir, uint32_t lsec, int may_create,
+                     apmem_edit_fn edit, const void *arg)
+{
+    exfat_entry_t ent;
+    if (state_open(vol, dir, 0, &ent) != 0) {
+        if (!may_create || state_open(vol, dir, 1, &ent) != 0) {
+            return may_create ? -1 : 0;
+        }
+    }
+    return edit_lsec_ent(vol, &ent, lsec, edit, arg);
 }
 
 int apmem_load_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t size_tag,
@@ -565,6 +721,30 @@ int apmem_load_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t
     return apmem_slot_get(g_pair + (cur ? 512 : 0), hash, size_tag, pos) ? 0 : -1;
 }
 
+static void copy_fixed_name(char dst[APMEM_FOCUS_CAP], const char *src)
+{
+    bzero_n((uint8_t *)dst, APMEM_FOCUS_CAP);
+    if (!src) {
+        return;
+    }
+    for (uint32_t i = 0u; i + 1u < APMEM_FOCUS_CAP && src[i] != '\0'; i++) {
+        dst[i] = src[i];
+    }
+}
+
+static void read_fixed_name(const uint8_t *src, char *out, uint32_t cap)
+{
+    if (!out || cap == 0u) {
+        return;
+    }
+    uint32_t lim = (cap - 1u < APMEM_FOCUS_CAP - 1u) ? (cap - 1u) : (APMEM_FOCUS_CAP - 1u);
+    uint32_t i = 0u;
+    for (; i < lim && src[i] != 0u; i++) {
+        out[i] = (char)src[i];
+    }
+    out[i] = '\0';
+}
+
 int apmem_load_focus(exfat_vol_t *vol, const char *dir, char *out, uint32_t cap)
 {
     exfat_entry_t ent;
@@ -579,7 +759,33 @@ int apmem_load_focus(exfat_vol_t *vol, const char *dir, char *out, uint32_t cap)
     if (cur < 0) {
         return -1;
     }
-    apmem_hdr_get_focus(g_pair + (cur ? 512 : 0), out, cap);
+    const uint8_t *sec = g_pair + (cur ? 512 : 0);
+    apmem_hdr_get_focus(sec, out, cap);
+    const uint8_t *jp = sec + OFF_MIG_JOURNAL;
+    uint16_t phase = rd16(jp + 0u);
+    uint16_t flags = rd16(jp + 2u);
+    if ((phase == MIG_PHASE_COPY || phase == MIG_PHASE_CLEAN) && (flags & MIG_FLAG_FOCUS) != 0u) {
+        uint32_t j_old_t = rd32(jp + 8u);
+        uint32_t j_new_t = rd32(jp + 16u);
+        char j_old_name[APMEM_FOCUS_CAP];
+        char j_new_name[APMEM_FOCUS_CAP];
+        read_fixed_name(jp + 28u, j_old_name, (uint32_t)sizeof(j_old_name));
+        read_fixed_name(jp + 92u, j_new_name, (uint32_t)sizeof(j_new_name));
+        if (j_old_name[0] != '\0' && j_new_name[0] != '\0' && dir_eq_ci(out, j_old_name)) {
+            int forward_focus = 1;
+            if ((flags & MIG_FLAG_CHECK_FS) != 0u) {
+                forward_focus = (file_exists_exact_tri(vol, dir, j_old_name, j_old_t) == 0 &&
+                                 file_exists_exact_tri(vol, dir, j_new_name, j_new_t) == 1) ? 1 : 0;
+            }
+            if (forward_focus) {
+                uint32_t i = 0u;
+                for (; i + 1u < cap && j_new_name[i] != '\0'; i++) {
+                    out[i] = j_new_name[i];
+                }
+                out[i] = '\0';
+            }
+        }
+    }
     return (out[0] != '\0') ? 0 : -1;
 }
 
@@ -587,12 +793,14 @@ typedef struct {
     uint32_t hash;
     uint32_t tag;
     uint32_t pos;
+    uint32_t prot_hash;
+    uint32_t prot_tag;
 } pos_arg_t;
 
 static int edit_pos(uint8_t *sec, uint32_t stamp, const void *arg)
 {
     const pos_arg_t *a = (const pos_arg_t *)arg;
-    return apmem_slot_set(sec, a->hash, a->tag, a->pos, stamp);
+    return slot_set_ex(sec, a->hash, a->tag, a->pos, stamp, a->prot_hash, a->prot_tag);
 }
 
 static int edit_focus(uint8_t *sec, uint32_t stamp, const void *arg)
@@ -601,15 +809,101 @@ static int edit_focus(uint8_t *sec, uint32_t stamp, const void *arg)
     return apmem_hdr_set_focus(sec, (const char *)arg);
 }
 
+typedef struct {
+    uint16_t    phase;
+    uint16_t    flags;
+    uint32_t    old_hash;
+    uint32_t    old_tag;
+    uint32_t    new_hash;
+    uint32_t    new_tag;
+    uint32_t    orig_pos;
+    uint32_t    orig_new_pos;
+    const char *old_name;
+    const char *new_name;
+    int         apply_focus;
+} mig_hdr_arg_t;
+
+static int edit_mig_hdr(uint8_t *sec, uint32_t stamp, const void *arg)
+{
+    (void)stamp;
+    const mig_hdr_arg_t *a = (const mig_hdr_arg_t *)arg;
+    uint8_t *jp = sec + OFF_MIG_JOURNAL;
+    uint8_t  want[MIG_JOURNAL_BYTES];
+    bzero_n(want, (uint32_t)sizeof(want));
+    if (a->phase != MIG_PHASE_IDLE) {
+        wr16(want + 0u,  a->phase);
+        wr16(want + 2u,  a->flags);
+        wr32(want + 4u,  a->old_hash);
+        wr32(want + 8u,  a->old_tag);
+        wr32(want + 12u, a->new_hash);
+        wr32(want + 16u, a->new_tag);
+        wr32(want + 20u, a->orig_pos);
+        wr32(want + 24u, a->orig_new_pos);
+        copy_fixed_name((char *)(void *)(want + 28u), a->old_name);
+        copy_fixed_name((char *)(void *)(want + 92u), a->new_name);
+    }
+    int changed = 0;
+    for (uint32_t i = 0u; i < MIG_JOURNAL_BYTES; i++) {
+        if (jp[i] != want[i]) {
+            jp[i]   = want[i];
+            changed = 1;
+        }
+    }
+    if (a->apply_focus && a->old_name && a->new_name &&
+        a->old_name[0] != '\0' && a->new_name[0] != '\0') {
+        char cur_focus[APMEM_FOCUS_CAP];
+        apmem_hdr_get_focus(sec, cur_focus, (uint32_t)sizeof(cur_focus));
+        if (dir_eq_ci(cur_focus, a->old_name)) {
+            if (apmem_hdr_set_focus(sec, a->new_name)) {
+                changed = 1;
+            }
+        }
+    }
+    return changed;
+}
+
+static int recover_mig_journal(exfat_vol_t *vol, const char *dir, const exfat_entry_t *ent);
+
 int apmem_save_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t size_tag,
                    uint32_t pos)
 {
     if (!vol || !name || name[0] == '\0') {
         return -1;
     }
-    pos_arg_t a = { apmem_name_hash(name), size_tag, pos };
-    /* Clearing a position never creates the state file */
-    return edit_lsec(vol, dir, apmem_slot_lsec(a.hash), pos != 0u, edit_pos, &a);
+    pos_arg_t a = { apmem_name_hash(name), size_tag, pos, 0u, 0u };
+    if (pos == 0u) {
+        /* Clearing a position never creates the state file; recover any outstanding WAL journal first
+         * so an explicit user reset to 0 linearizes after the pending migration and never resurrects. */
+        exfat_entry_t ent;
+        int st = state_open_tri(vol, dir, &ent);
+        if (st == 1) {
+            return 0;
+        }
+        if (st < 0) {
+            return -1;
+        }
+        if (recover_mig_journal(vol, dir, &ent) != 0) {
+            return -1;
+        }
+        return edit_lsec_ent(vol, &ent, apmem_slot_lsec(a.hash), edit_pos, &a);
+    }
+    exfat_entry_t ent;
+    int st = state_open_tri(vol, dir, &ent);
+    if (st < 0) {
+        return -1;
+    }
+    if (st == 0) {
+        if (!cache_matches(vol, dir) || !g_state_cache.mig_checked) {
+            if (recover_mig_journal(vol, dir, &ent) != 0) {
+                return -1;
+            }
+        }
+        return edit_lsec_ent(vol, &ent, apmem_slot_lsec(a.hash), edit_pos, &a);
+    }
+    if (state_open(vol, dir, 1, &ent) != 0) {
+        return -1;
+    }
+    return edit_lsec_ent(vol, &ent, apmem_slot_lsec(a.hash), edit_pos, &a);
 }
 
 int apmem_save_focus(exfat_vol_t *vol, const char *dir, const char *name)
@@ -617,7 +911,23 @@ int apmem_save_focus(exfat_vol_t *vol, const char *dir, const char *name)
     if (!vol || !name || name[0] == '\0') {
         return -1;
     }
-    return edit_lsec(vol, dir, 0u, 1, edit_focus, name);
+    exfat_entry_t ent;
+    int st = state_open_tri(vol, dir, &ent);
+    if (st < 0) {
+        return -1;
+    }
+    if (st == 0) {
+        if (!cache_matches(vol, dir) || !g_state_cache.mig_checked) {
+            if (recover_mig_journal(vol, dir, &ent) != 0) {
+                return -1;
+            }
+        }
+        return edit_lsec_ent(vol, &ent, 0u, edit_focus, name);
+    }
+    if (state_open(vol, dir, 1, &ent) != 0) {
+        return -1;
+    }
+    return edit_lsec_ent(vol, &ent, 0u, edit_focus, name);
 }
 
 int apmem_load_book_summary(exfat_vol_t *vol, const char *dir, apmem_book_summary_t *out)
@@ -690,6 +1000,306 @@ int apmem_load_book_batch(exfat_vol_t *vol, const char *dir,
         }
     }
     return 0;
+}
+
+static int recover_mig_journal(exfat_vol_t *vol, const char *dir, const exfat_entry_t *ent)
+{
+    int fcur = load_pair(vol, ent, 0u, 0);
+    if (fcur == -2) {
+        return -1;
+    }
+    if (fcur < 0) {
+        if (cache_matches(vol, dir)) {
+            g_state_cache.mig_checked = 1u;
+        }
+        return 0;
+    }
+    const uint8_t *jp = (g_pair + (fcur ? 512 : 0)) + OFF_MIG_JOURNAL;
+    uint16_t phase    = rd16(jp + 0u);
+    uint16_t flags    = rd16(jp + 2u);
+    if (phase != MIG_PHASE_COPY && phase != MIG_PHASE_CLEAN) {
+        if (cache_matches(vol, dir)) {
+            g_state_cache.mig_checked = 1u;
+        }
+        return 0;
+    }
+    uint32_t j_old_h        = rd32(jp + 4u);
+    uint32_t j_old_t        = rd32(jp + 8u);
+    uint32_t j_new_h        = rd32(jp + 12u);
+    uint32_t j_new_t        = rd32(jp + 16u);
+    uint32_t j_pos          = rd32(jp + 20u);
+    uint32_t j_orig_new_pos = rd32(jp + 24u);
+    char j_old_name[APMEM_FOCUS_CAP];
+    char j_new_name[APMEM_FOCUS_CAP];
+    read_fixed_name(jp + 28u, j_old_name, (uint32_t)sizeof(j_old_name));
+    read_fixed_name(jp + 92u, j_new_name, (uint32_t)sizeof(j_new_name));
+
+    int do_rollback = 0;
+    int new_present = 1;
+    if ((flags & MIG_FLAG_CHECK_FS) != 0u) {
+        int old_st = file_exists_exact_tri(vol, dir, j_old_name, j_old_t);
+        if (old_st < 0) {
+            return -1;
+        }
+        if (old_st == 1) {
+            do_rollback = 1;
+        } else {
+            int new_st = file_exists_exact_tri(vol, dir, j_new_name, j_new_t);
+            if (new_st < 0) {
+                return -1;
+            }
+            new_present = (new_st == 1) ? 1 : 0;
+        }
+    }
+
+    if (do_rollback) {
+        /* Source file was not unlinked: restore destination slot to its pre-prepare value (protecting source)
+         * and restore source slot from j_pos if it was ever missing, then clear journal to IDLE. */
+        if (j_new_h != 0u) {
+            pos_arg_t ra = { j_new_h, j_new_t, j_orig_new_pos, j_old_h, j_old_t };
+            if (edit_lsec_ent(vol, ent, apmem_slot_lsec(j_new_h), edit_pos, &ra) != 0) {
+                return -1;
+            }
+        }
+        if (j_old_h != 0u && j_pos != 0u) {
+            uint32_t old_lsec = apmem_slot_lsec(j_old_h);
+            int ocur = load_pair(vol, ent, old_lsec, 0);
+            if (ocur == -2) {
+                return -1;
+            }
+            uint32_t cur_old_pos = 0u;
+            int have_old = (ocur >= 0) ? apmem_slot_get(g_pair + (ocur ? 512 : 0), j_old_h, j_old_t, &cur_old_pos) : 0;
+            if (!have_old) {
+                pos_arg_t sa = { j_old_h, j_old_t, j_pos, 0u, 0u };
+                if (edit_lsec_ent(vol, ent, old_lsec, edit_pos, &sa) != 0) {
+                    return -1;
+                }
+            }
+        }
+        mig_hdr_arg_t to_idle = { MIG_PHASE_IDLE, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0, 0, 0 };
+        if (edit_lsec_ent(vol, ent, 0u, edit_mig_hdr, &to_idle) != 0) {
+            return -1;
+        }
+        if (cache_matches(vol, dir)) {
+            g_state_cache.mig_checked = 1u;
+        }
+        return 0;
+    }
+
+    if (!new_present) {
+        /* Both source and replacement files are absent on disk: clean slots without pointing focus at missing file */
+        if (j_old_h != 0u) {
+            pos_arg_t ca = { j_old_h, j_old_t, 0u, 0u, 0u };
+            if (edit_lsec_ent(vol, ent, apmem_slot_lsec(j_old_h), edit_pos, &ca) != 0) {
+                return -1;
+            }
+        }
+        if (j_new_h != 0u) {
+            pos_arg_t ra = { j_new_h, j_new_t, j_orig_new_pos, 0u, 0u };
+            if (edit_lsec_ent(vol, ent, apmem_slot_lsec(j_new_h), edit_pos, &ra) != 0) {
+                return -1;
+            }
+        }
+        mig_hdr_arg_t to_idle = { MIG_PHASE_IDLE, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0, 0, 0 };
+        if (edit_lsec_ent(vol, ent, 0u, edit_mig_hdr, &to_idle) != 0) {
+            return -1;
+        }
+        if (cache_matches(vol, dir)) {
+            g_state_cache.mig_checked = 1u;
+        }
+        return 0;
+    }
+
+    if (phase == MIG_PHASE_COPY) {
+        uint32_t target_pos = (j_orig_new_pos != 0u) ? j_orig_new_pos : j_pos;
+        if (j_new_h != 0u && target_pos != 0u) {
+            uint32_t new_lsec = apmem_slot_lsec(j_new_h);
+            int ncur = load_pair(vol, ent, new_lsec, 0);
+            if (ncur == -2) {
+                return -1;
+            }
+            uint32_t cur_new_pos = 0u;
+            int have_new = (ncur >= 0) ? apmem_slot_get(g_pair + (ncur ? 512 : 0), j_new_h, j_new_t, &cur_new_pos) : 0;
+            if (!have_new) {
+                pos_arg_t pa = { j_new_h, j_new_t, target_pos, j_old_h, j_old_t };
+                if (edit_lsec_ent(vol, ent, new_lsec, edit_pos, &pa) != 0) {
+                    return -1;
+                }
+            }
+        }
+        mig_hdr_arg_t to_clean = {
+            MIG_PHASE_CLEAN, flags, j_old_h, j_old_t, j_new_h, j_new_t,
+            j_pos, j_orig_new_pos, j_old_name, j_new_name, 0
+        };
+        if (edit_lsec_ent(vol, ent, 0u, edit_mig_hdr, &to_clean) != 0) {
+            return -1;
+        }
+    }
+
+    if (j_old_h != 0u) {
+        pos_arg_t ca = { j_old_h, j_old_t, 0u, 0u, 0u };
+        if (edit_lsec_ent(vol, ent, apmem_slot_lsec(j_old_h), edit_pos, &ca) != 0) {
+            return -1;
+        }
+    }
+
+    mig_hdr_arg_t to_idle = {
+        MIG_PHASE_IDLE, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+        ((flags & MIG_FLAG_FOCUS) != 0u) ? j_old_name : 0,
+        ((flags & MIG_FLAG_FOCUS) != 0u) ? j_new_name : 0,
+        ((flags & MIG_FLAG_FOCUS) != 0u) ? 1 : 0
+    };
+    if (edit_lsec_ent(vol, ent, 0u, edit_mig_hdr, &to_idle) != 0) {
+        return -1;
+    }
+    if (cache_matches(vol, dir)) {
+        g_state_cache.mig_checked = 1u;
+    }
+    return 0;
+}
+
+static int migrate_begin_internal(exfat_vol_t *vol, const char *dir,
+                                  const char *old_name, uint32_t old_size_tag,
+                                  const char *new_name, uint32_t new_size_tag,
+                                  int two_stage_check_fs)
+{
+    if (!vol || !dir || !old_name || old_name[0] == '\0' || !new_name || new_name[0] == '\0') {
+        return -1;
+    }
+    exfat_entry_t ent;
+    int st = state_open_tri(vol, dir, &ent);
+    if (st == 1) {
+        return 0;
+    }
+    if (st < 0) {
+        return -1;
+    }
+
+    /* Always complete or roll back any outstanding interrupted journal first */
+    if (recover_mig_journal(vol, dir, &ent) != 0) {
+        return -1;
+    }
+    if (dir_eq_ci(old_name, new_name) && old_size_tag == new_size_tag) {
+        return 0;
+    }
+
+    uint32_t old_hash = apmem_name_hash(old_name);
+    uint32_t old_lsec = apmem_slot_lsec(old_hash);
+    uint32_t new_hash = apmem_name_hash(new_name);
+    uint32_t new_lsec = apmem_slot_lsec(new_hash);
+
+    int fcur = load_pair(vol, &ent, 0u, 0);
+    if (fcur == -2) {
+        return -1;
+    }
+    int focus_matches = 0;
+    if (fcur >= 0) {
+        char raw_focus[APMEM_FOCUS_CAP];
+        apmem_hdr_get_focus(g_pair + (fcur ? 512 : 0), raw_focus, (uint32_t)sizeof(raw_focus));
+        if (dir_eq_ci(raw_focus, old_name)) {
+            focus_matches = 1;
+        }
+    }
+
+    int ocur = load_pair(vol, &ent, old_lsec, 0);
+    if (ocur == -2) {
+        return -1;
+    }
+    uint32_t old_pos = 0u;
+    int have_old = 0;
+    int have_other_old_tag = 0;
+    if (ocur >= 0) {
+        const uint8_t *osec = g_pair + (ocur ? 512 : 0);
+        have_old = apmem_slot_get(osec, old_hash, old_size_tag, &old_pos);
+        if (!have_old) {
+            have_other_old_tag = slot_has_hash(osec, old_hash);
+        }
+    }
+
+    int ncur = (new_lsec == old_lsec) ? ocur : load_pair(vol, &ent, new_lsec, 0);
+    if (ncur == -2) {
+        return -1;
+    }
+    uint32_t new_pos = 0u;
+    int have_new = (ncur >= 0) ? apmem_slot_get(g_pair + (ncur ? 512 : 0), new_hash, new_size_tag, &new_pos) : 0;
+    uint32_t orig_new_pos = have_new ? new_pos : 0u;
+
+    int migrate_focus = focus_matches && (have_old || !have_other_old_tag);
+    if (!have_old && !migrate_focus) {
+        return 0;
+    }
+    if (!two_stage_check_fs && !have_old) {
+        if (migrate_focus) {
+            if (edit_lsec_ent(vol, &ent, 0u, edit_focus, new_name) != 0) {
+                return -1;
+            }
+        }
+        return 0;
+    }
+
+    uint16_t flags = (uint16_t)((two_stage_check_fs ? MIG_FLAG_CHECK_FS : 0u) |
+                                (migrate_focus ? MIG_FLAG_FOCUS : 0u));
+    uint16_t init_phase = (have_old && !have_new && old_pos != 0u) ? MIG_PHASE_COPY : MIG_PHASE_CLEAN;
+    mig_hdr_arg_t j_begin = {
+        init_phase, flags, old_hash, old_size_tag, new_hash, new_size_tag,
+        have_old ? old_pos : 0u, orig_new_pos, old_name, new_name,
+        (!two_stage_check_fs && migrate_focus) ? 1 : 0
+    };
+    g_state_cache.mig_checked = 0u;
+    if (edit_lsec_ent(vol, &ent, 0u, edit_mig_hdr, &j_begin) != 0) {
+        return -1;
+    }
+
+    if (two_stage_check_fs) {
+        /* Copy destination slot BEFORE source unlink and advance journal to MIG_PHASE_CLEAN,
+         * while retaining {old_hash, old_size_tag} and focus intact until unlink is confirmed. */
+        if (init_phase == MIG_PHASE_COPY) {
+            pos_arg_t pa = { new_hash, new_size_tag, old_pos, old_hash, old_size_tag };
+            if (edit_lsec_ent(vol, &ent, new_lsec, edit_pos, &pa) != 0) {
+                return -1;
+            }
+            mig_hdr_arg_t to_clean = {
+                MIG_PHASE_CLEAN, flags, old_hash, old_size_tag, new_hash, new_size_tag,
+                old_pos, orig_new_pos, old_name, new_name, 0
+            };
+            if (edit_lsec_ent(vol, &ent, 0u, edit_mig_hdr, &to_clean) != 0) {
+                return -1;
+            }
+        }
+        return 0;
+    }
+
+    return recover_mig_journal(vol, dir, &ent);
+}
+
+int apmem_migrate_prepare(exfat_vol_t *vol, const char *dir,
+                          const char *old_name, uint32_t old_size_tag,
+                          const char *new_name, uint32_t new_size_tag)
+{
+    return migrate_begin_internal(vol, dir, old_name, old_size_tag, new_name, new_size_tag, 1);
+}
+
+int apmem_migrate_finalize(exfat_vol_t *vol, const char *dir)
+{
+    if (!vol || !dir) {
+        return -1;
+    }
+    exfat_entry_t ent;
+    int st = state_open_tri(vol, dir, &ent);
+    if (st == 1) {
+        return 0;
+    }
+    if (st < 0) {
+        return -1;
+    }
+    return recover_mig_journal(vol, dir, &ent);
+}
+
+int apmem_migrate_file(exfat_vol_t *vol, const char *dir,
+                       const char *old_name, uint32_t old_size_tag,
+                       const char *new_name, uint32_t new_size_tag)
+{
+    return migrate_begin_internal(vol, dir, old_name, old_size_tag, new_name, new_size_tag, 0);
 }
 
 static int edit_book_summary(uint8_t *sec, uint32_t stamp, const void *arg)

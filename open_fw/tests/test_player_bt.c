@@ -23,6 +23,7 @@
 #include "openfw.h"
 #include "openfw_player.h"
 #include "openfw_wav.h"
+#include "mp3_test_vec.h"
 #include "openfw_i18n_bt.h"
 #include "audio_out.h"
 #include "hp_sink.h"
@@ -116,6 +117,9 @@ static unsigned pa_on_calls, pa_on_jack, pa_on_bt;
 static unsigned dac_start_cost_ms, dac_start_ms, dac_start_wr, dac_start_src, dac_start_lvl;
 /* the jack added mid-file: it must never run ahead of what the headset already took from the ring */
 static unsigned jack_skew_from = ~0u, jack_ahead_max;
+static uint32_t s_cur_rate = RATE;
+static unsigned s_cur_frames = FRAMES;
+static int      s_skip_sample_check = 0;
 
 static int16_t sample(unsigned frame, unsigned ch) { return (int16_t)((int)(frame % 30000) * (ch ? -1 : 1)); }
 
@@ -132,8 +136,8 @@ static void advance(unsigned ms)
             jack_on_queued = 0;
         }
         btc_run_ms();
-        unsigned frames = RATE / 1000;
-        if (dac_running && dac_next && dac_next < FRAMES && !dac_count) {
+        unsigned frames = s_cur_rate / 1000u;
+        if (dac_running && dac_next && dac_next < s_cur_frames && !dac_count) {
             dac_starved_ms++;                   /* the DAC ran dry mid-file (an audible gap on the speaker) */
         }
         while (frames && dac_count) {
@@ -146,7 +150,7 @@ static void advance(unsigned ms)
                 dac_count--;
             }
         }
-        if (dac_consumed && src_consumed && dac_next < FRAMES) {
+        if (dac_consumed && src_consumed && dac_next < s_cur_frames) {
             /* BOTH: the speaker must not run ahead of what the headset already took from the ring */
             unsigned skew = dac_consumed > src_consumed ? dac_consumed - src_consumed : 0u;
             if (skew > max_skew) max_skew = skew;
@@ -161,7 +165,7 @@ static void advance(unsigned ms)
 
 int audio_dac_start(uint32_t rate, uint8_t level)
 {
-    assert(rate == RATE);
+    assert(rate == s_cur_rate);
     dac_level = level;
     dac_start_lvl = level;
     dac_running = 1;
@@ -182,23 +186,31 @@ int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
     /* BOTH may drop a backlog after the DAC ran dry (audio_out.c pump_dac): a forward jump, counted. After a restart
      * the first write may also go back (less than the sample period of 30000 frames) */
     unsigned at = dac_next;
-    if (dac_restart || dac_flushed) {   /* a pause rewinds to the heard position and flushes (same DAC) */
-        at = dac_next > 29999u ? dac_next - 29999u : 0u;
-    }
-    while (pcm[0] != sample(at, 0)) {
-        assert(at < FRAMES);
-        at++;
-    }
-    if (dac_restart) {
-        dac_restart = 0;
-        dac_restart_at = at;
-    } else if (!dac_flushed) {
-        dac_skipped += at - dac_next;
-    }
-    dac_flushed = 0;
-    for (unsigned i = 0; i < frames; i++) {
-        assert(pcm[2 * i] == sample(at + i, 0));
-        assert(pcm[2 * i + 1] == sample(at + i, channels - 1));
+    if (!s_skip_sample_check) {
+        if (dac_restart || dac_flushed) {   /* a pause rewinds to the heard position and flushes (same DAC) */
+            at = dac_next > 29999u ? dac_next - 29999u : 0u;
+        }
+        while (pcm[0] != sample(at, 0)) {
+            assert(at < s_cur_frames);
+            at++;
+        }
+        if (dac_restart) {
+            dac_restart = 0;
+            dac_restart_at = at;
+        } else if (!dac_flushed) {
+            dac_skipped += at - dac_next;
+        }
+        dac_flushed = 0;
+        for (unsigned i = 0; i < frames; i++) {
+            assert(pcm[2 * i] == sample(at + i, 0));
+            assert(pcm[2 * i + 1] == sample(at + i, channels - 1));
+        }
+    } else {
+        if (dac_restart) {
+            dac_restart = 0;
+            dac_restart_at = at;
+        }
+        dac_flushed = 0;
     }
     dac_next = at + frames;
     if (dac_count > 0u && frames < 512u && hp_sink_queued(&sink) > 0u) {
@@ -298,10 +310,11 @@ static int toast_jack_paused;   /* a render showed "Headphones out · paused" (t
 static int toast_disconnected;  /* a render showed "Headset disconnected" */
 
 /* ---- file, UI, keys, board ---- */
+static const char *s_bt_test_path = "/record/test.wav";
 int exfat_find_path(const exfat_vol_t *vol, const char *path, exfat_entry_t *ent)
 {
     (void)vol;
-    if (strcmp(path, "/record/test.wav")) return -1;
+    if (strcmp(path, s_bt_test_path)) return -1;
     *ent = (exfat_entry_t){ .size = file_size };
     return 0;
 }
@@ -2189,6 +2202,126 @@ int main(void)
          "headset's echo is not a change, a volume the user sets on the headset is still followed");
 
     test_headphones_jack();
+    /* MP3 over Bluetooth A2DP headphones under 400 ms RTOS app-task stalls: mono ring, 0 starved packets */
+    {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        unsigned mp3_blocks = 8u; /* 8 * 6912 = 55,296 frames (~3.45 s at 16 kHz) */
+        for (unsigned b = 0; b < mp3_blocks; b++) {
+            memcpy(recording + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        file_size = (unsigned)(mp3_blocks * sizeof(g_test_mp3_16k_mono));
+        channels = 1u;
+        s_bt_test_path = "/record/test.mp3";
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10u;
+        bt_ready = 1;
+        jack_raw = 0;
+        jack_on_at = jack_off_at = ~0u;
+        jack_glitch_until = jack_on_queued = 0u;
+        exit_on_eof = 1;
+        bt_tick_hook = NULL;
+        bt_reset_dev_keys();
+        now_ms = 0;
+        time_limit_ms = 60000u;
+        ended = 0;
+        stall_on = 1;
+        last_stall_ms = 0;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        assert(openfw_play_file_ui(&vol, "/record", "test.mp3", &m) == 2);
+        assert(ended);
+        assert(seen_route == AOUT_ROUTE_BT);
+        assert(sink.p_ch == 1u && sink.c_ch == 1u);
+        assert(src_consumed == mp3_blocks * 12u * 576u);
+        assert(mid_pads() == 0u);
+        /* Also verify 16 kHz mono MP3 on SPEAKER puts full 576-frame MPEG-2 blocks in 1 DMA slot (not 512+64) */
+        s_skip_sample_check = 1;
+        s_cur_frames = mp3_blocks * 12u * 576u;
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10u;
+        now_ms = 0;
+        ended = 0;
+        stall_on = 0;
+        dac_head = dac_count = dac_submitted = dac_consumed = 0;
+        dac_level = dac_starved_ms = dac_writes = max_skew = dac_next = dac_skipped = dac_small_mid = 0;
+        aout_set_mode(AOUT_MODE_SPEAKER);
+        assert(openfw_play_file_ui(&vol, "/record", "test.mp3", &m) == 2);
+        advance(50);
+        assert(dac_submitted == mp3_blocks * 12u * 576u && dac_consumed == mp3_blocks * 12u * 576u);
+        assert(dac_starved_ms == 0u && dac_writes == mp3_blocks * 12u);
+        s_skip_sample_check = 0;
+        s_cur_frames = FRAMES;
+        s_bt_test_path = "/record/test.wav";
+        puts("[OK] MP3 over Bluetooth A2DP headphones & speaker: 16 kHz mono ring, 400 ms/s RTOS stall, 576-frame DAC slots");
+    }
+    /* 48 kHz stereo MP3 across HEADPHONES, BOTH, and SPEAKER (verifies stereo ring + 512/576-frame DAC batching) */
+    {
+        unsigned st_blocks = 16u; /* 16 * 8 * 1152 = 147,456 stereo frames (~3.07 s at 48 kHz) */
+        assert(st_blocks * sizeof(g_test_mp3_48k_stereo) <= sizeof(recording));
+        for (unsigned b = 0; b < st_blocks; b++) {
+            memcpy(recording + b * sizeof(g_test_mp3_48k_stereo),
+                   g_test_mp3_48k_stereo, sizeof(g_test_mp3_48k_stereo));
+        }
+        file_size = (unsigned)(st_blocks * sizeof(g_test_mp3_48k_stereo));
+        channels = 2u;
+        s_cur_rate = 48000u;
+        s_cur_frames = st_blocks * 8u * 1152u;
+        s_skip_sample_check = 1;
+        s_bt_test_path = "/music/track48.mp3";
+
+        aout_mode_t modes[3] = { AOUT_MODE_HEADPHONES, AOUT_MODE_BOTH, AOUT_MODE_SPEAKER };
+        for (int mi = 0; mi < 3; mi++) {
+            static ui_model_t m;
+            exfat_vol_t vol = {0};
+            memset(&m, 0, sizeof(m));
+            m.cfg.spk_vol = 10u;
+            bt_ready = 1;
+            jack_raw = 0;
+            jack_on_at = jack_off_at = ~0u;
+            jack_glitch_until = jack_on_queued = 0u;
+            exit_on_eof = 1;
+            bt_tick_hook = NULL;
+            bt_reset_dev_keys();
+            now_ms = 0;
+            time_limit_ms = 60000u;
+            ended = 0;
+            stall_on = 0;
+            last_stall_ms = 0;
+            pkts = src_consumed = pkt_credit = 0;
+            dac_head = dac_count = dac_submitted = dac_consumed = 0;
+            dac_level = dac_starved_ms = dac_writes = max_skew = dac_next = dac_skipped = dac_small_mid = 0;
+            hp_sink_init(&sink, ring, sizeof(ring));
+            hp_sink_set_out_rate(&sink, CONN_RATE);
+            aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+            aout_set_mode(modes[mi]);
+            assert(openfw_play_file_ui(&vol, "/music", "track48.mp3", &m) == 2);
+            assert(ended);
+            advance(50);
+            if (modes[mi] != AOUT_MODE_SPEAKER) {
+                assert(hp_sink_channels(&sink) == 2u && sink.ch_mismatch == 0u);
+                assert(src_consumed == s_cur_frames && mid_pads() == 0u);
+            }
+            if (modes[mi] != AOUT_MODE_HEADPHONES) {
+                assert(dac_submitted == s_cur_frames && dac_consumed == s_cur_frames && dac_skipped == 0u);
+            }
+            if (modes[mi] == AOUT_MODE_BOTH) {
+                assert(dac_small_mid == 0u && max_skew == 0u);
+            }
+            if (modes[mi] == AOUT_MODE_SPEAKER) {
+                assert(dac_starved_ms == 0u && dac_writes == st_blocks * 8u * 2u);
+            }
+        }
+        s_cur_rate = RATE;
+        s_cur_frames = FRAMES;
+        s_skip_sample_check = 0;
+        s_bt_test_path = "/record/test.wav";
+        aout_set_src_channels(2u);
+        puts("[OK] 48 kHz stereo MP3 across Bluetooth HEADPHONES, BOTH, and SPEAKER (0 starved packets, balanced 512/576-frame DAC slots)");
+    }
     /* every play / pause the player made reached the HH log hook (main.c bt_hp_health) */
     assert(s_health_pause > 0u && s_health_play > 0u && s_health_play_hs <= s_health_play);
     printf("[OK] HH hook: %u pauses, %u resumes (%u from the headset)\n", (unsigned)s_health_pause,

@@ -58,6 +58,46 @@ def sha256_file(path: Path) -> str:
 
 def _fsync_dir(path: Path) -> None:
     if os.name == "nt":  # pragma: no cover
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        GENERIC_WRITE = 0x40000000
+        FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+        OPEN_EXISTING = 3
+        FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        kernel32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.FlushFileBuffers.argtypes = [ctypes.c_void_p]
+        kernel32.FlushFileBuffers.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.CreateFileW(
+            str(path),
+            GENERIC_WRITE,
+            FILE_SHARE_ALL,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        if handle is None or handle == INVALID_HANDLE_VALUE:
+            err = ctypes.get_last_error()
+            raise OSError(err, f"CreateFileW directory sync open failed for {path}")
+        try:
+            if not kernel32.FlushFileBuffers(handle):
+                err = ctypes.get_last_error()
+                raise OSError(err, f"FlushFileBuffers directory sync failed for {path}")
+        finally:
+            kernel32.CloseHandle(handle)
         return
     dir_fd = os.open(path, os.O_RDONLY)
     try:
@@ -349,7 +389,15 @@ def sync_recordings(
         def _unlink_src_and_cwx() -> None:
             src.unlink()
             if src_cwx is not None and src_cwx.is_file():
-                src_cwx.unlink()
+                has_sibling_audio = any(
+                    p != src
+                    and p.is_file()
+                    and p.suffix.lower() in (".wav", ".mp3", ".flac")
+                    and p.stem.lower() == src.stem.lower()
+                    for p in record_dir.iterdir()
+                )
+                if not has_sibling_audio:
+                    src_cwx.unlink()
 
         with _archive_lock(dest_dir):
             # Reserve (audio, .cwx) stem as an atomic pair:

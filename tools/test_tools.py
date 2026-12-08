@@ -550,7 +550,9 @@ def test_rf_audio_check() -> None:
     print("[PASS] rf_audio_check.py synthetic self-test")
 
 
-def _build_valid_test_2m_image(firm_pad_bytes: bytes = b"\x11\x22\x33\x44" * 1024) -> bytes:
+def _build_valid_test_2m_image(
+    firm_pad_bytes: bytes = b"=== Cassini OpenFW\x00" + (b"\x11\x22\x33\x44" * 1024),
+) -> bytes:
     firm_hdr = bytearray(dev_cycle.FIRM_HEADER_SIZE)
     ram_body = (b"\x00" * dev_cycle.FIRM_PAD_SIZE) + firm_pad_bytes
     load_len = min(0x1000, len(ram_body))
@@ -711,6 +713,8 @@ def test_dev_cycle_preflight_unmount_retry_and_pid_guard() -> None:
             b_erased_pt = bytearray(valid_img)
             b_erased_pt[dev_cycle.PARTITION_TABLE_OFF : dev_cycle.PARTITION_TABLE_OFF + 0x10] = b"\xff" * 16
             bad_cases.append(("erased_pt_hdr", bytes(b_erased_pt)))
+            # LOGS=0 image lacking "=== Cassini OpenFW" banner -> MUST refuse to flash developer device (AGENTS.md)
+            bad_cases.append(("logs0_no_banner", _build_valid_test_2m_image(b"\x11\x22\x33\x44" * 1024)))
 
             flash_args = argparse.Namespace(build=False, no_verify=False, no_reboot=True, provision_sd=False)
             for label, payload in bad_cases:
@@ -719,8 +723,10 @@ def test_dev_cycle_preflight_unmount_retry_and_pid_guard() -> None:
                 try:
                     dev_cycle.cmd_flash(flash_args)
                 except ValueError:
-                    saw_val_err = True
-                assert saw_val_err, f"Expected ValueError for {label}"
+                    saw_val_err = label != "logs0_no_banner"
+                except SystemExit as exc:
+                    saw_val_err = label == "logs0_no_banner" and "Refusing to flash LOGS=0" in str(exc)
+                assert saw_val_err, f"Expected rejection for {label}"
                 assert all(v == 0 for v in counts.values()), f"Device ops occurred for {label}: {counts}"
         finally:
             dev_cycle.IMAGE_2M = orig_img_2m
@@ -2768,6 +2774,30 @@ def test_media_to_device() -> None:
             assert rc_ov != 0
         finally:
             media_to_device.OPENFW_MAX_DIR_BYTES = orig_dir_cap
+
+        # 13. MP3 path planning, MPEG-1/MPEG-2 bitrate validation, and Xing/LAME gapless duration parser
+        _, _, mp3_fns = media_to_device.build_safe_output_paths("music", "Artist", "Album", [(1, "Intro"), (1, "Intro")], ext=".mp3")
+        assert mp3_fns == ["01 Intro.mp3", "01 Intro_2.mp3"]
+        assert media_to_device._normalize_mp3_bitrate(None, resolved_mode="books", sample_rate=16000, channels=1) == "48k"
+        assert media_to_device._normalize_mp3_bitrate(None, resolved_mode="music", sample_rate=44100, channels=2) == "128k"
+        assert media_to_device._normalize_mp3_bitrate("64000", resolved_mode="books", sample_rate=16000, channels=1) == "64k"
+        saw_bad_br = False
+        try:
+            media_to_device._normalize_mp3_bitrate("192k", resolved_mode="books", sample_rate=16000, channels=1)
+        except ValueError:
+            saw_bad_br = True
+        assert saw_bad_br
+        # Synthetic Frame 0 Xing + LAME gapless header (10 frames * 576 = 5760, enc_delay=576, enc_pad=1024 -> 5760 - 1600 = 4160 -> 260 ms @ 16 kHz)
+        xing_lame = bytearray(288)
+        xing_lame[0:4] = b"\xff\xf3\x58\xc4"
+        xing_lame[13:17] = b"Xing"
+        struct.pack_into(">II", xing_lame, 17, 0x01, 10)  # FRAMES flag + 10 frames
+        xing_lame[25:29] = b"LAME"
+        d_val = (576 << 12) | 1024
+        xing_lame[25 + 21 : 25 + 24] = bytes([(d_val >> 16) & 0xFF, (d_val >> 8) & 0xFF, d_val & 0xFF])
+        xl_path = tmp / "gapless_hdr.mp3"
+        xl_path.write_bytes(bytes(xing_lame))
+        assert media_to_device._mp3_duration_ms(xl_path, 16000) == 260
 
     print("[PASS] media_to_device.py tag fallback, padding, 63B/159B UTF-8, 0xFFFE, zero-ch guard, fallback, CWX1, & Books/Music output")
 

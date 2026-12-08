@@ -64,7 +64,7 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
 
 | Command | Reply |
 | :--- | :--- |
-| `+XREC:PING` | `+XREC:PONG,openfw_v5,v5,bound=<0\|1>,auth=<0\|1>,pair=<0\|1>,rec=1,sync=1,live=1,lst=1` (`pair` = XREC PIN window open; capability flags: `rec=1` = `PUT ... REC,<stem>.cwx`; `sync=1` = `+XREC:SYNC,<pending>[,<eta_s>]`; `live=1` = live streaming `GETS` of active recording up to flushed disk bytes; `lst=1` = `+XREC:LS,T` timestamps. Parse `key=value` fields and ignore unknown keys; firmware without a flag lacks that feature) |
+| `+XREC:PING` | `+XREC:PONG,openfw_v5,v5,bound=<0\|1>,auth=<0\|1>,pair=<0\|1>,rec=1,sync=1,live=1,lst=1,getz=1,mp3=1` (`pair` = XREC PIN window open; capability flags: `rec=1` = `PUT ... REC,<stem>.cwx`; `sync=1` = `+XREC:SYNC,<pending>[,<eta_s>]`; `live=1` = live streaming `GETS` of active recording up to flushed disk bytes; `lst=1` = `+XREC:LS,T` timestamps; `getz=1` = lossless `+XREC:GETZ`; `mp3=1` = validated `PUT ... REC,<stem>.mp3` compressed replacement upload. Parse `key=value` fields and ignore unknown keys; firmware without a flag lacks that feature) |
 | `+XREC:PAIR,<6 digits>,<64 hex>` | `+XREC:OK,PAIR`, or `ERR,PAIRCLOSED`, `ERR,PIN` (5 failures close the window), `ERR,BADKEY`, `ERR,SAVE` (key not written to the card; old binding kept) |
 | `+XREC:CHAL` | `+XREC:CHAL,<32 lowercase hex nonce>` (16 bytes). If the entropy pool is not ready: no reply and the link is closed |
 | `+XREC:AUTH,<64 hex>` | HMAC-SHA256(key, nonce bytes): `+XREC:OK,AUTH`, or `ERR,UNBOUND`, `ERR,NOCHAL` (one AUTH per CHAL), `ERR,AUTH` |
@@ -140,8 +140,11 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
   `ERR,BUSY` (the file being recorded, or the staging temp `.xrec_rec.tmp` of an active REC upload) | `ERR,LATER,<ms>`
   (another file while recording, 5.5) | `ERR,DEL` (missing). Cancels any active `GETS` stream cleanly before unlinking,
   only operates in `/record`, and triggers a UI file-list reload (`on_fs_change`). Deleting a recording
-  `<stem>.wav` also deletes its transcript sidecar `<stem>.cwx` (as the on-device delete does): the recorder reuses
-  the number of a deleted newest recording, and the new recording must not inherit the old transcript.
+  `<stem>.wav` or `<stem>.mp3` also deletes its transcript sidecar `<stem>.cwx` **iff** no sibling audio file
+  (`<stem>.mp3` or `<stem>.wav`) remains on `/record` (and only when directory lookup definitively confirms absence,
+  never on I/O error): when a client uploads `<stem>.mp3` first and then sends `+XREC:DEL,<stem>.wav`, `<stem>.cwx` and
+  `<stem>.mp3` stay intact; when the sole audio file for `<stem>` is deleted, `<stem>.cwx` is removed too so a reused
+  recording number never inherits an old transcript.
 * `+XREC:RECSTART` -> `+XREC:OK,RECSTART,<name>`; `+XREC:RECSTOP` -> `+XREC:OK,RECSTOP` | `ERR,NOTREC`.
 * `+XREC:SYNC,<pending 0..65535>[,<eta_sec 0..65535>]` -> `+XREC:OK,SYNC,<pending>` | `ERR,ARGS`. Cooperative background
   sync status (`sync=1` in `PONG`): sent by the phone at the end of a sync pass. `pending` counts recordings still
@@ -193,17 +196,20 @@ client sees slower replies, and some commands wait for the end of the recording.
 +XREC:PUT,<offset>,<len 1..640>,<crc16 decimal>,<target>:<exactly len raw bytes, no CR>
 ```
 Reply per chunk: `+XREC:OK,PUT,<offset>,<len>`. Errors: `ERR,LOCKED`, `ERR,CRC`, `ERR,OFF`, `ERR,NAME`, `ERR,ARG`,
-`ERR,SDIO`, `ERR,NOSD`, `ERR,UNSUP`, `ERR,NOENT` (REC: no `/record/<stem>.wav`), `ERR,LATER,<ms>` (recording: resend
-the same chunk after `<ms>`, 5.5).
+`ERR,SDIO`, `ERR,NOSD`, `ERR,UNSUP`, `ERR,NOENT` (REC: no `/record/<stem>.wav` or `/record/<stem>.mp3`), `ERR,BUSY`
+(REC `.mp3` targeting the active in-progress recording), `ERR,LATER,<ms>` (recording: resend the same chunk after
+`<ms>`, 5.5). At `+XREC:PUTEND`: also `ERR,FMT` when a staged `REC,<stem>.mp3` fails `mp3_probe_stream()` validation
+(staged temp discarded, existing files untouched).
 
-Client retry policy: resend the same chunk only after a timeout or `ERR,CRC`. `SDIO`, `NOSD`, `LOCKED`, `NOENT` and
-`OFF` are final (after `SDIO` the device has already dropped the staged upload). A late `OK,PUT` for an earlier
-offset (the first reply to a chunk that was resent after a timeout) must be dropped, not taken as the reply to the
-next chunk or to `PUTEND`.
+Client retry policy: resend the same chunk only after a timeout or `ERR,CRC`. `SDIO`, `NOSD`, `LOCKED`, `NOENT`, `FMT`
+and `OFF` are final (after `SDIO` or `FMT` the device has already dropped the staged upload). A late `OK,PUT` for an
+earlier offset (the first reply to a chunk that was resent after a timeout) must be dropped, not taken as the reply to
+the next chunk or to `PUTEND`.
 
 | Target | Destination | Commit |
 | :--- | :--- | :--- |
-| `REC,<stem>.cwx` | `/record/<stem>.cwx`: the transcript sidecar of the existing recording `/record/<stem>.wav` (else `ERR,NOENT` at offset 0, and at `PUTEND` if the recording was deleted meanwhile: a `DEL` of `<stem>.wav` drops the staged sidecar at once, and `PUTEND` answers `ERR,NOENT` even if a new recording reused the name first). Staged as `/record/.xrec_rec.tmp` | `+XREC:PUTEND` |
+| `REC,<stem>.cwx` | `/record/<stem>.cwx`: the transcript sidecar of an existing recording `/record/<stem>.wav` or `/record/<stem>.mp3` (else `ERR,NOENT` at offset 0, and at `PUTEND` if the source recording was deleted or replaced meanwhile). Staged as `/record/.xrec_rec.tmp` | `+XREC:PUTEND` |
+| `REC,<stem>.mp3` | `/record/<stem>.mp3` (`mp3=1`): compressed MP3 replacement for an existing finished recording `/record/<stem>.wav` (or update of `/record/<stem>.mp3`; refuses the active recording with `ERR,BUSY`). Validated via `mp3_probe_stream()` before atomic commit (`ERR,FMT` on invalid/unsupported stream) and inherits the original `.wav` recording's DOS modification timestamp so chronological sort order and date labels are preserved. Staged as `/record/.xrec_rec.tmp` | `+XREC:PUTEND` |
 | `CAS,<name>` | `/cassini/<name>` (`/cassini` is created if missing). Staged as `/cassini/.xrec_cas.tmp` | `+XREC:PUTEND` |
 | `OTA` | `/update.up`. Staged as `/.xrec_ota.tmp` | `+XREC:OTA` (needs >= 64 B; reboots into the SD updater) |
 
@@ -249,9 +255,11 @@ Example (transcript for `REC_0007.wav`, 1500 bytes, chunks of 600):
 * All names (`GET`/`GETS`/`DEL`/`PUT`): not empty, not `.` / `..`, shorter than 63 bytes, no control characters and
   none of `/ \ : * ? " < > |`, must not end in `.` or space. Names are case-insensitive on the card (exFAT).
 * `CAS` names: additionally at most 30 characters, ASCII.
-* `REC` names: additionally at most 30 characters, printable ASCII, must not start with `.`, and **must end in `.cwx`**
-  (any case). Anything else (`REC_0001.wav`, `../x.cwx`, hidden or longer names) is `ERR,NAME`, so a recording can
-  never be overwritten. A recording is a `.wav`, so a REC upload never touches the file being recorded.
+* `REC` names: additionally at most 30 characters, printable ASCII, must not start with `.`, and **must end in `.cwx`
+  or `.mp3`** (`mp3=1`, any case). Anything else (`REC_0001.wav`, `../x.cwx`, hidden or longer names) is `ERR,NAME`,
+  so a lossless `.wav` recording can never be overwritten in place. To save SD space after transcription, upload
+  `REC,<stem>.mp3`, commit with `+XREC:PUTEND`, verify `<stem>.mp3` in `+XREC:LS` with matching byte size, and only
+  then send `+XREC:DEL,<stem>.wav` (`tools/bt_sync.py --upload-mp3 REC_0007.mp3 --for-recording REC_0007.wav --delete-wav`).
 
 ### 6.2 After the session
 The recorder re-scans the file list when the user leaves BT mode, so a new or replaced `<stem>.cwx` shows the

@@ -8,7 +8,9 @@
 #include "openfw_player.h"
 #include "openfw_browse_filter.h"
 #include "openfw_wav.h"
+#include "openfw_mp3.h"
 #include "openfw_cwx.h"
+#include "mp3_test_vec.h"
 
 enum { FRAMES = 16017, SLOT_FRAMES = 1024 };
 static uint8_t recording[4096 + FRAMES * 4];
@@ -31,6 +33,7 @@ static unsigned fail_payload_reads_after;
 static unsigned payload_reads_ok;
 static int fail_dac_writes;
 static uint64_t last_failed_read_offset;
+static uint64_t last_good_read_offset;
 static unsigned win_from, win_to, win_writes, win_reads; /* activity inside [win_from, win_to) */
 static int16_t before_win_l;     /* last left sample submitted before win_from */
 static int max_scrub_speed;
@@ -59,6 +62,8 @@ static unsigned lookup_delay;
 static unsigned time_limit_ms = 6000;
 static uint32_t synth_frames;    /* >0: stereo file synthesized on read (L = frame % 30000, R = frame / 30000) */
 static int synth_tri;            /* synthesized file is a 200 Hz triangle on both channels instead */
+static int synth_mp3;            /* 1: periodic g_test_mp3_16k_mono; 2: 64 x 360B (80k) + 100,000 x 72B (16k) VBR */
+static int synth_mp3_corrupt_tail; /* >0: corrupt final 200 B of synth_mp3 stream */
 
 /* play_tick_cb probe */
 static const ui_model_t *g_tick_model;
@@ -272,9 +277,31 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent,
         }
         pcm_read_idx++;
         read_last_ms = now_ms;
+        last_good_read_offset = offset;
         if (now_ms >= win_from && now_ms < win_to) win_reads++;
     }
-    if (synth_frames) {
+    if (synth_mp3) {
+        uint8_t *d = dst;
+        uint32_t period = (uint32_t)sizeof(g_test_mp3_16k_mono);
+        for (uint32_t i = 0u; i < len; i++) {
+            uint64_t o = offset + i;
+            if (synth_mp3_corrupt_tail && ent->size > 200u && o >= ent->size - 200u) {
+                d[i] = 0x55u;
+            } else if (synth_mp3 == 2) {
+                /* 64 x 360 B (80 kbps 16 kHz mono: FF F3 98 C4) + N x 72 B (16 kbps 16 kHz mono: FF F3 28 C4) */
+                uint64_t split = 64ull * 360ull;
+                if (o < split) {
+                    uint32_t fb = (uint32_t)(o % 360ull);
+                    d[i] = (fb == 0u) ? 0xFFu : (fb == 1u) ? 0xF3u : (fb == 2u) ? 0x98u : (fb == 3u) ? 0xC4u : 0x00u;
+                } else {
+                    uint32_t fb = (uint32_t)((o - split) % 72ull);
+                    d[i] = (fb == 0u) ? 0xFFu : (fb == 1u) ? 0xF3u : (fb == 2u) ? 0x28u : (fb == 3u) ? 0xC4u : 0x00u;
+                }
+            } else {
+                d[i] = g_test_mp3_16k_mono[(uint32_t)(o % (uint64_t)period)];
+            }
+        }
+    } else if (synth_frames) {
         uint8_t *d = dst;
         for (uint32_t i = 0; i < len; i++) {
             uint64_t o = offset + i;
@@ -3199,6 +3226,694 @@ static void test_calm_text(void)
          "a key (speed step, VOL) still redraws at once, below 16x every redraw refreshes the text");
 }
 
+static key_id_t mp3_back_on_end(unsigned ms)
+{
+    (void)ms;
+    return ended ? KEY_BACK : KEY_NONE;
+}
+
+static key_id_t mp3_back_at_350ms(unsigned ms)
+{
+    return (ms >= 350u && ms < 420u) ? KEY_BACK : KEY_NONE;
+}
+
+static key_id_t mp3_jump_fwd_once(unsigned ms)
+{
+    return (ms >= 400u && ms < 460u) ? KEY_RIGHT : KEY_NONE;
+}
+
+static key_id_t mp3_scrub_2x_to_end(unsigned ms)
+{
+    /* Hold RIGHT 100..520 ms (-> 2x audible WSOLA scrub all the way to EOF) */
+    return (ms >= 100u && ms < 520u) ? KEY_RIGHT : KEY_NONE;
+}
+
+static key_id_t mp3_scrub_8x_to_end(unsigned ms)
+{
+    /* Hold RIGHT 100..520 ms (-> 2x), tap RIGHT 600..660 ms (-> 4x), tap RIGHT 750..810 ms (-> 8x to EOF) */
+    if (ms >= 100u && ms < 520u) return KEY_RIGHT;
+    if (ms >= 600u && ms < 660u) return KEY_RIGHT;
+    if (ms >= 750u && ms < 810u) return KEY_RIGHT;
+    return KEY_NONE;
+}
+
+static key_id_t mp3_scrub_64x_to_end(unsigned ms)
+{
+    /* Hold RIGHT 40..3600 ms to step 1x -> 2x -> 4x -> 8x -> 16x -> 32x -> 64x silent scrub */
+    return (ms >= 40u && ms < 3600u) ? KEY_RIGHT : KEY_NONE;
+}
+
+static key_id_t mp3_coarse_scrub_600s_immediate_back(unsigned ms)
+{
+    /* Step to 64x (40..3600 ms), silent-scrub at 64x until ~12,200 ms (~600 s nominal / ~6.00 MB physical),
+     * press OK to return to 1x audible coarse epoch, then exit via BACK at 12,420 ms before background catch-up */
+    if (ms >= 40u    && ms < 3600u)  return KEY_RIGHT;
+    if (ms >= 12200u && ms < 12260u) return KEY_ENTER;
+    if (ms >= 12420u && ms < 12490u) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static key_id_t mp3_coarse_scrub_600s_catchup_1x(unsigned ms)
+{
+    /* Step to 64x (40..3600 ms), silent-scrub to ~600 s nominal, press OK at 12,200 ms, then continue 1x audible
+     * playback across incremental background catch-up until BACK at 18,500 ms */
+    if (ms >= 40u    && ms < 3600u)  return KEY_RIGHT;
+    if (ms >= 12200u && ms < 12260u) return KEY_ENTER;
+    if (ms >= 18500u && ms < 18580u) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static key_id_t mp3_coarse_backjump_behind_highwater(unsigned ms)
+{
+    /* 1) Step to 64x (40..3600 ms), silent-scrub to ~600 s nominal (~6.00 MB), OK at 12,200 ms -> coarse epoch 1.
+     * 2) Tap RIGHT (+10 s jump) at 12,400 ms so cur_frame_off advances ~20 KiB ahead of ~6.00 MB.
+     * 3) Play 1x until 15,750 ms so incremental catch-up advances max_indexed_off PAST ~6.005 MB while still behind
+     *    cur_frame_off (~6.026 MB).
+     * 4) Tap LEFT twice (-10 s at 15,750 ms and -10 s at 15,920 ms = -20 s net!) placing cur_frame_off (~5.986 MB)
+     *    BEHIND max_indexed_off!
+     * 5) Tap OK (Pause) at 16,100 ms to force synchronous catch-up resolution, then BACK at 16,300 ms. */
+    if (ms >= 40u    && ms < 3600u)  return KEY_RIGHT;
+    if (ms >= 12200u && ms < 12260u) return KEY_ENTER;
+    if (ms >= 12400u && ms < 12460u) return KEY_RIGHT;
+    if (ms >= 15750u && ms < 15810u) return KEY_LEFT;
+    if (ms >= 15920u && ms < 15980u) return KEY_LEFT;
+    if (ms >= 16100u && ms < 16160u) return KEY_ENTER;
+    if (ms >= 16300u && ms < 16380u) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static unsigned g_coarse_saw_uncal;
+static unsigned g_coarse_saw_cal_after_ok;
+static uint32_t g_coarse_min_cal_pos_after_ok;
+
+static void mp3_coarse_tick_probe(uint32_t tick_ms)
+{
+    if (tick_ms < 12300u || g_tick_model->play_scrub_speed != 0) {
+        return;
+    }
+    if (!openfw_player_pos_calibrated()) {
+        g_coarse_saw_uncal++;
+    } else {
+        g_coarse_saw_cal_after_ok++;
+        if (g_tick_model->play_pos_sec < g_coarse_min_cal_pos_after_ok) {
+            g_coarse_min_cal_pos_after_ok = g_tick_model->play_pos_sec;
+        }
+    }
+}
+
+static void mp3_coarse_fail_catchup_tick(uint32_t tick_ms)
+{
+    if (tick_ms >= 12300u && g_tick_model && g_tick_model->play_scrub_speed == 0 &&
+        !openfw_player_pos_calibrated()) {
+        fail_payload_reads = 1;
+    }
+}
+
+static key_id_t mp3_nav_keys(unsigned ms)
+{
+    /* 1) Pause at 300..420 ms, 2) Unpause at 500..540 ms, 3) +10s tap at 700..760 ms,
+     * 4) Hold RIGHT at 1000..1500 ms (2x WSOLA), 5) OK back to 1x at 1700..1740 ms,
+     * 6) Hold LEFT at 1900..2400 ms (-1x WSOLA), 7) BACK exit at 2650..2750 ms */
+    if (ms >= 300u  && ms < 360u)  return KEY_ENTER;
+    if (ms >= 500u  && ms < 560u)  return KEY_ENTER;
+    if (ms >= 700u  && ms < 760u)  return KEY_RIGHT;
+    if (ms >= 1000u && ms < 1450u) return KEY_RIGHT;
+    if (ms >= 1700u && ms < 1760u) return KEY_ENTER;
+    if (ms >= 1900u && ms < 2350u) return KEY_LEFT;
+    if (ms >= 2650u && ms < 2750u) return KEY_BACK;
+    return KEY_NONE;
+}
+
+static void test_mp3_playback_and_features(void)
+{
+    exfat_vol_t vol = {0};
+
+    /* 1. Raw 16 kHz mono MP3: complete DMA drain, 512B-aligned reads, non-silent sine output */
+    strict = 0;
+    track_pcm = 1;
+    heard_n = 0;
+    test_wav_path = "/record/clip.mp3";
+    test_cwx_path = "/record/clip.cwx";
+    memcpy(recording, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+    file_size = (unsigned)sizeof(g_test_mp3_16k_mono);
+    now_ms = submitted = consumed = gaps = head = count = flush_calls = 0;
+    unaligned_reads_after_first = pcm_read_idx = 0;
+    ended = 0;
+    key_script = mp3_back_on_end;
+    stub_keys_reset();
+    time_limit_ms = 6000u;
+
+    assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", NULL) == 0);
+    key_script = NULL;
+    stub_keys_reset();
+    assert(openfw_player_audio_started() == 1);
+    assert(consumed == 12u * 576u);
+    assert(heard_n == 12u * 576u);
+    assert(unaligned_reads_after_first == 0u);
+    int32_t peak = 0;
+    {
+        static mp3_dec_t     ref_dec;
+        static mp3_scratch_t ref_scr;
+        static int16_t       ref_pcm[12u * 576u];
+        mp3_dec_init(&ref_dec);
+        unsigned ref_n = 0u, off = 0u;
+        while (off < sizeof(g_test_mp3_16k_mono)) {
+            mp3_frame_info_t fi;
+            int n = mp3_decode_frame(&ref_dec, &ref_scr, g_test_mp3_16k_mono + off,
+                                     (int)(sizeof(g_test_mp3_16k_mono) - off),
+                                     ref_pcm + ref_n, &fi);
+            assert(n == 576 && fi.frame_bytes == 144);
+            ref_n += (unsigned)n;
+            off   += (unsigned)fi.frame_bytes;
+        }
+        assert(ref_n == heard_n);
+        for (unsigned i = 0; i < heard_n; i++) {
+            assert(heard_l[i] == ref_pcm[i] && heard_r[i] == ref_pcm[i]);
+            int32_t a = (heard_l[i] < 0) ? -(int32_t)heard_l[i] : (int32_t)heard_l[i];
+            if (a > peak) peak = a;
+        }
+    }
+    assert(peak > 3500 && peak < 4500);
+
+    /* 2. ID3v2 header (with 1024 B embedded tag) + .cwx transcript + .autoplay advance */
+    uint32_t tag_payload = 1024u;
+    memset(recording, 0, 10u + tag_payload);
+    recording[0] = 'I'; recording[1] = 'D'; recording[2] = '3';
+    recording[3] = 3u;  recording[4] = 0u;  recording[5] = 0u;
+    recording[6] = 0u;  recording[7] = 0u;
+    recording[8] = (uint8_t)((tag_payload >> 7) & 0x7Fu);
+    recording[9] = (uint8_t)(tag_payload & 0x7Fu);
+    memcpy(recording + 10u + tag_payload, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+    file_size = (unsigned)(10u + tag_payload + sizeof(g_test_mp3_16k_mono));
+
+    /* Minimal valid 0-word CWX1 summary header (64 B) paired with clip.mp3 */
+    uint8_t mini_cwx[64];
+    memset(mini_cwx, 0, sizeof(mini_cwx));
+    memcpy(mini_cwx, "CWX1", 4u);
+    mini_cwx[4]  = 1u;
+    mini_cwx[16] = 64u;
+    mini_cwx[20] = 64u;
+    mini_cwx[28] = 64u;
+    test_cwx_data = mini_cwx;
+    test_cwx_size = (uint32_t)sizeof(mini_cwx);
+
+    ui_model_t m;
+    memset(&m, 0, sizeof(m));
+    ui_settings_defaults(&m.cfg);
+    m.play_has_next = 1u;
+    m.play_autoplay = 1u;
+    now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+    ended = 0;
+    assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+    assert(m.play_has_transcript == 2);
+    assert(consumed == 12u * 576u);
+    assert(m.play_file.resume_sec == 0u);
+    test_cwx_data = NULL;
+    test_cwx_size = 0u;
+
+    /* 3. Multi-second MP3 (13 s): pause/resume, +10s jump, 2x/-1x WSOLA speed dial, resume save */
+    unsigned blocks = 30u; /* 30 * 0.432 s = 12.96 s, 51,840 B <= sizeof(recording) */
+    assert(blocks * sizeof(g_test_mp3_16k_mono) <= sizeof(recording));
+    for (unsigned b = 0; b < blocks; b++) {
+        memcpy(recording + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+    }
+    file_size = (unsigned)(blocks * sizeof(g_test_mp3_16k_mono));
+    memset(&m, 0, sizeof(m));
+    ui_settings_defaults(&m.cfg);
+    now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = rlog_n = 0;
+    max_scrub_speed = 0;
+    ended = 0;
+    time_limit_ms = 10000u;
+    key_script = mp3_nav_keys;
+    stub_keys_reset();
+    assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+    assert(openfw_player_audio_started() == 1);
+    assert(max_scrub_speed >= 2);
+    assert(m.play_file.resume_sec >= 9u); /* started at 0, jumped +10s, scrubbed, saved resume_sec */
+
+    /* 4. Corrupt / non-MP3 file cleanly rejected without crash */
+    memset(recording, 0x5Au, 256u);
+    file_size = 256u;
+    key_script = NULL;
+    stub_keys_reset();
+    now_ms = submitted = consumed = head = count = 0;
+    ended = 0;
+    assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+    assert(openfw_player_audio_started() == 0);
+
+    /* 5. LAME/Xing gapless VBR playback: exact 2,500 sample count & <= 1 LSB vs ffmpeg mp3float */
+    memcpy(recording, g_test_mp3_16k_vbr_lame, sizeof(g_test_mp3_16k_vbr_lame));
+    file_size = (unsigned)sizeof(g_test_mp3_16k_vbr_lame);
+    memset(&m, 0, sizeof(m));
+    ui_settings_defaults(&m.cfg);
+    now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+    ended = 0;
+    key_script = mp3_back_on_end;
+    stub_keys_reset();
+    assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+    assert(consumed == 2500u && heard_n == 2500u);
+    for (size_t g = 0u; g < sizeof(g_test_mp3_16k_vbr_golden) / sizeof(g_test_mp3_16k_vbr_golden[0]); g++) {
+        int diff = (int)heard_l[g_test_mp3_16k_vbr_golden[g].idx] - (int)g_test_mp3_16k_vbr_golden[g].val;
+        if (diff < 0) diff = -diff;
+        assert(diff <= 1);
+    }
+
+    /* 6. Pause/unpause sample continuity on MP3: zero lost or duplicated samples vs sequential decode */
+    {
+        unsigned p_blocks = 6u; /* 6 * 6,912 = 41,472 samples = 2.592 s */
+        for (unsigned b = 0; b < p_blocks; b++) {
+            memcpy(recording + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        file_size = (unsigned)(p_blocks * sizeof(g_test_mp3_16k_mono));
+
+        static int16_t seq_l[6u * 12u * 576u];
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_back_on_end;
+        stub_keys_reset();
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(heard_n == p_blocks * 12u * 576u);
+        memcpy(seq_l, heard_l, heard_n * sizeof(int16_t));
+
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        reset_run(pause_resume_then_finish);
+        track_pcm = 1;
+        strict = 0;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(flush_calls >= 1u);
+        assert(heard_n == p_blocks * 12u * 576u);
+        for (unsigned i = 0; i < heard_n; i++) {
+            int diff = (int)heard_l[i] - (int)seq_l[i];
+            if (diff < 0) diff = -diff;
+            assert(diff <= 2);
+        }
+    }
+
+    /* 7. Mid-stream sample-rate/channel change (16 kHz mono -> 48 kHz stereo) must NOT trigger autoplay
+     *    or wipe resume bookmark as if clean EOF occurred */
+    {
+        unsigned pre_blocks = 6u; /* ~2.59 s at 16 kHz mono */
+        for (unsigned b = 0; b < pre_blocks; b++) {
+            memcpy(recording + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        uint32_t mix_off = (uint32_t)(pre_blocks * sizeof(g_test_mp3_16k_mono));
+        memcpy(recording + mix_off, g_test_mp3_48k_stereo, sizeof(g_test_mp3_48k_stereo));
+        /* Patch CBR byte span so prober's audio_bytes covers both sections without early byte clamp */
+        file_size = mix_off + (unsigned)sizeof(g_test_mp3_48k_stereo);
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 8000u;
+        int rc_mix = openfw_play_file_ui(&vol, "/record", "clip.mp3", &m);
+        assert(rc_mix == 0); /* aborted on format mismatch, NOT PLAYER_RC_AUTO_NEXT! */
+        assert(m.play_state != 2u);
+        assert(m.play_file.resume_sec >= 2u);
+    }
+
+    /* 7. Four zero bytes mid-tail followed by valid audio frames MUST be treated as corruption (not clean EOF) */
+    {
+        unsigned pre_blocks = 5u;
+        for (unsigned b = 0u; b < pre_blocks; b++) {
+            memcpy(recording + b * sizeof(g_test_mp3_16k_mono), g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        uint32_t z_off = (uint32_t)(pre_blocks * sizeof(g_test_mp3_16k_mono));
+        memcpy(recording + z_off, g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        memset(recording + z_off, 0u, 4u); /* overwrite 1 frame header with 4 zeros inside final 4096 B */
+        file_size = z_off + (unsigned)sizeof(g_test_mp3_16k_mono);
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 8000u;
+        int rc_z = openfw_play_file_ui(&vol, "/record", "clip.mp3", &m);
+        assert(rc_z == 0); /* aborted on corrupt zeroed header, NOT PLAYER_RC_AUTO_NEXT! */
+        assert(m.play_state != 2u);
+        assert(m.play_file.resume_sec >= 2u);
+    }
+
+    /* 8. >64-frame CBR prefix (64 frames @ 64 kbps = 288 B) followed by 72 frames @ 32 kbps (144 B) plays ALL 136 frames */
+    {
+        /* Build a valid silent 16 kHz mono 64 kbps MPEG-2 frame (header FF F3 88 C4 -> 288 B) */
+        uint8_t f64[288];
+        memset(f64, 0u, sizeof(f64));
+        f64[0] = 0xFFu; f64[1] = 0xF3u; f64[2] = 0x88u; f64[3] = 0xC4u;
+        for (unsigned i = 0u; i < 64u; i++) {
+            memcpy(recording + i * sizeof(f64), f64, sizeof(f64));
+        }
+        uint32_t tail_off = 64u * (uint32_t)sizeof(f64);
+        for (unsigned b = 0u; b < 6u; b++) {
+            memcpy(recording + tail_off + b * sizeof(g_test_mp3_16k_mono),
+                   g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        file_size = tail_off + 6u * (unsigned)sizeof(g_test_mp3_16k_mono);
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 12000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(submitted == (64u + 72u) * 576u);
+
+        /* 9. Resume recovery on underestimated untagged VBR (initial est 57,600 samples = 3.6 s < resume_sec = 4 s
+         *    < real 78,336 samples = 4.896 s) walks headers cleanly and resumes at 4.000 s (64,000 samples) */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_file.resume_sec = 4u;
+        m.play_has_next        = 1u;
+        m.play_autoplay        = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 8000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(submitted == (64u + 72u) * 576u - 4u * 16000u);
+    }
+
+    /* 10. +10s jump-forward on underestimated untagged VBR (64 frames @ 80 kbps = 360 B + 276 frames @ 16 kbps = 72 B;
+     *     initial est ~4.28 s, real 12.24 s) lands at ~10.45 s and plays remaining ~1.79 s instead of premature End */
+    {
+        uint8_t f80[360];
+        uint8_t f16[72];
+        memset(f80, 0u, sizeof(f80));
+        memset(f16, 0u, sizeof(f16));
+        f80[0] = 0xFFu; f80[1] = 0xF3u; f80[2] = 0x98u; f80[3] = 0xC4u; /* 80 kbps 16 kHz mono -> 360 B */
+        f16[0] = 0xFFu; f16[1] = 0xF3u; f16[2] = 0x28u; f16[3] = 0xC4u; /* 16 kbps 16 kHz mono -> 72 B */
+        for (unsigned i = 0u; i < 64u; i++) {
+            memcpy(recording + i * sizeof(f80), f80, sizeof(f80));
+        }
+        uint32_t off16 = 64u * (uint32_t)sizeof(f80);
+        for (unsigned i = 0u; i < 276u; i++) {
+            memcpy(recording + off16 + i * sizeof(f16), f16, sizeof(f16));
+        }
+        file_size = off16 + 276u * (unsigned)sizeof(f16);
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_jump_fwd_once;
+        stub_keys_reset();
+        time_limit_ms = 8000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        /* ~0.46s before jump (~7,360 samples) + ~1.78s after +10s jump (~28,480 samples) -> > 30,000 samples played */
+        assert(submitted >= 30000u && now_ms >= 2000u);
+
+        /* 10b. Forward 2x audible WSOLA scrub on the same underestimated VBR stream rebuilds sequential scrub
+         *      compressed buffer across duration-extension header walks without read_error or skipped EOF */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_scrub_2x_to_end;
+        stub_keys_reset();
+        time_limit_ms = 10000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(m.play_file.duration_known == 1u && m.play_file.duration_sec == 12u);
+
+        /* 10c. Forward 8x scrub on the same underestimated untagged VBR stream extends past 4.28 s estimate
+         *      all the way to verified 12.24 s physical EOF */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_scrub_8x_to_end;
+        stub_keys_reset();
+        time_limit_ms = 6000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(m.play_file.duration_known == 1u && m.play_file.duration_sec == 12u);
+
+        /* 10d. Mid-stream corruption encountered during +10s jump walk aborts cleanly (NOT End/PLAYER_RC_AUTO_NEXT) */
+        memset(recording + off16 + 100u * sizeof(f16), 0x55u, sizeof(f16));
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_jump_fwd_once;
+        stub_keys_reset();
+        time_limit_ms = 6000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(m.play_state != 2u);
+
+        /* 10e. Large (>4 MiB) untagged MP3 (35,000 frames x 144 B = 5,040,000 B = 1,260 s) silent-scrubbed at 64x
+         *      reaches End cleanly without extending estimated duration indefinitely, and rejects corrupt physical tails */
+        synth_mp3              = 1;
+        synth_mp3_corrupt_tail = 0;
+        file_size              = 35000u * 144u; /* 5,040,000 B > 4 MiB -> 1,260 s */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_scrub_64x_to_end;
+        stub_keys_reset();
+        time_limit_ms = 30000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(m.play_file.duration_sec == 1260u);
+
+        synth_mp3_corrupt_tail = 1;
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_scrub_64x_to_end;
+        stub_keys_reset();
+        time_limit_ms = 30000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(m.play_state != 2u);
+
+        /* 10f. Large (>4 MiB) underestimated VBR bookmark recovery (64 x 360 B + 100,000 x 72 B = 7,223,040 B,
+         *      prefix est ~722 s, real ~3,602 s): recovering a valid mid-file 1,800 s bookmark lands at 1,800 s
+         *      by exact frame progression rather than near EOF */
+        synth_mp3              = 2;
+        synth_mp3_corrupt_tail = 0;
+        file_size              = 64u * 360u + 100000u * 72u; /* 7,223,040 B */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_file.resume_sec = 1800u;
+        m.play_has_next        = 1u;
+        m.play_autoplay        = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_back_at_350ms;
+        stub_keys_reset();
+        time_limit_ms = 10000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(m.play_state != 2u);
+        assert(m.play_pos_sec >= 1800u && m.play_pos_sec <= 1802u);
+        assert(m.play_file.duration_sec >= 3580u && m.play_file.duration_sec <= 3610u);
+
+        /* 10g. Bookmark BELOW an inaccurate prefix duration estimate on the same 7,223,040 B VBR file
+         *      (600 s bookmark < ~722 s prefix estimate): resolves via verified frame progression to ~1.22 MB
+         *      (frame ~16,666) instead of proportional coarse seek at ~6.00 MB (~2,991 s)! */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_file.resume_sec = 600u;
+        m.play_has_next        = 1u;
+        m.play_autoplay        = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        last_good_read_offset = 0ull;
+        ended = 0;
+        key_script = mp3_back_at_350ms;
+        stub_keys_reset();
+        time_limit_ms = 10000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(m.play_state != 2u);
+        assert(m.play_pos_sec >= 600u && m.play_pos_sec <= 602u);
+        /* Exact 600 s physical byte offset is 64*360 + (16666-64)*72 = 1,218,384 B (<< 6,000,000 B!) */
+        assert(last_good_read_offset >= 1200000ull && last_good_read_offset <= 1250000ull);
+        assert(m.play_file.duration_sec >= 3540u && m.play_file.duration_sec <= 3610u);
+
+        /* 10h. Bookmarks saved after coarse seeking preserve the HEARD physical location (~2,991 s at ~6.00 MB,
+         *      NOT the uncalibrated nominal ~600 s dial estimate!):
+         *      (A) Immediate BACK right after returning to 1x from 64x silent scrub resolves resume_sec to ~2,991 s,
+         *          and reopening that bookmark seeks right back to ~6.00 MB!
+         *      (B) Continuing 1x playback resolves cur_epoch -> 0 incrementally with 0 DAC gaps while suppressing
+         *          uncalibrated tick saves via openfw_player_pos_calibrated(). */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        last_good_read_offset = 0ull;
+        ended = 0;
+        key_script = mp3_coarse_scrub_600s_immediate_back;
+        stub_keys_reset();
+        time_limit_ms = 25000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(openfw_player_pos_calibrated() == 1);
+        uint32_t saved_coarse_sec = m.play_file.resume_sec;
+        assert(saved_coarse_sec >= 2850u && saved_coarse_sec <= 3150u);
+
+        /* Reopen from saved_coarse_sec: startup progression walk lands right back at ~6.00 MB physical offset! */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_file.resume_sec = saved_coarse_sec;
+        m.play_has_next        = 1u;
+        m.play_autoplay        = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        last_good_read_offset = 0ull;
+        ended = 0;
+        key_script = mp3_back_at_350ms;
+        stub_keys_reset();
+        time_limit_ms = 12000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(m.play_pos_sec >= saved_coarse_sec && m.play_pos_sec <= saved_coarse_sec + 2u);
+        assert(last_good_read_offset >= 5700000ull && last_good_read_offset <= 6300000ull);
+
+        /* (B) Incremental 1x background catch-up: zero DAC gaps, zero premature nominal ~600 s calibrated ticks */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        m.play_tick_cb  = mp3_coarse_tick_probe;
+        g_tick_model    = &m;
+        g_coarse_saw_uncal            = 0u;
+        g_coarse_saw_cal_after_ok     = 0u;
+        g_coarse_min_cal_pos_after_ok = UINT32_MAX;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_coarse_scrub_600s_catchup_1x;
+        stub_keys_reset();
+        time_limit_ms = 30000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(gaps == 0u);
+        assert(g_coarse_saw_uncal > 0u);
+        assert(g_coarse_saw_cal_after_ok > 0u);
+        assert(g_coarse_min_cal_pos_after_ok >= 2850u);
+        assert(m.play_file.resume_sec >= 2850u && m.play_file.resume_sec <= 3160u);
+
+        /* (C) Backward jumps (-20 s net after +10 s + partial catch-up) placing playback BEHIND max_indexed_off,
+         *     followed by Pause + Back: MUST resolve to the exact earlier physical position (~saved_coarse_sec - 7 s),
+         *     NEVER max_indexed_off! */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = mp3_coarse_backjump_behind_highwater;
+        stub_keys_reset();
+        time_limit_ms = 25000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        assert(openfw_player_pos_calibrated() == 1);
+        assert(m.play_state == 1u); /* paused */
+        assert(m.play_file.resume_sec + 4u <= saved_coarse_sec &&
+               m.play_file.resume_sec + 11u >= saved_coarse_sec);
+
+        /* (D) Transient SD read error during coarse catch-up MUST retain the last calibrated heard position (~150..165 s),
+         *     NEVER overwriting resume_sec with the uncalibrated nominal coarse time (~600+ s)! */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_file.resume_sec = 150u;
+        m.play_has_next        = 1u;
+        m.play_autoplay        = 1u;
+        m.play_tick_cb         = mp3_coarse_fail_catchup_tick;
+        g_tick_model           = &m;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        fail_payload_reads     = 0;
+        ended = 0;
+        key_script = mp3_coarse_scrub_600s_catchup_1x;
+        stub_keys_reset();
+        time_limit_ms = 25000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+        fail_payload_reads = 0;
+        assert(openfw_player_pos_calibrated() == 0);
+        assert(m.play_file.resume_sec >= 150u && m.play_file.resume_sec <= 170u);
+
+        synth_mp3              = 0;
+        synth_mp3_corrupt_tail = 0;
+    }
+
+    /* 11. Stale/under-reported Xing total_frames (30 frames advertised on an 84-frame physical stream)
+     *     continues decoding all 84 physical frames instead of cutting off halfway */
+    {
+        uint8_t xhdr[144];
+        memset(xhdr, 0u, sizeof(xhdr));
+        xhdr[0] = 0xFFu; xhdr[1] = 0xF3u; xhdr[2] = 0x48u; xhdr[3] = 0xC4u;
+        memcpy(&xhdr[13], "Xing", 4u);
+        xhdr[20] = 0x01u; /* frames flag only */
+        xhdr[24] = 30u;   /* falsely advertises 30 frames (>64 physical frames follow so probe doesn't hit EOF) */
+        memcpy(recording, xhdr, sizeof(xhdr));
+        for (unsigned b = 0u; b < 7u; b++) {
+            memcpy(recording + sizeof(xhdr) + b * sizeof(g_test_mp3_16k_mono),
+                   g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+        }
+        file_size = (unsigned)sizeof(xhdr) + 7u * (unsigned)sizeof(g_test_mp3_16k_mono); /* 84 playable frames */
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_has_next = 1u;
+        m.play_autoplay = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 8000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(submitted == 84u * 576u);
+
+        /* 12. >64-frame LAME gapless stream (84 frames, enc_delay=576 -> lead_skip=1105, enc_pad=1728 -> tail_trim=1199,
+         *     exact net = 84*576 - 1105 - 1199 = 46,080 samples = 2.880 s): triggering EOF header walk via +10s jump or
+         *     resume recovery preserves gapless tail_trim instead of expanding exact total_samples to 47,279 */
+        memset(xhdr, 0u, sizeof(xhdr));
+        xhdr[0] = 0xFFu; xhdr[1] = 0xF3u; xhdr[2] = 0x48u; xhdr[3] = 0xC4u;
+        memcpy(&xhdr[13], "Xing", 4u);
+        xhdr[20] = 0x01u;
+        xhdr[24] = 84u; /* accurate 84 audio frames (>64 so initial probe keeps duration_exact=0) */
+        memcpy(&xhdr[25], "LAME3.100", 9u);
+        /* 24-bit [enc_delay=576 (0x240) | enc_pad=1728 (0x6C0)] at p+21..23 -> bytes 46..48 */
+        xhdr[46] = 0x24u;
+        xhdr[47] = 0x06u;
+        xhdr[48] = 0xC0u;
+        memcpy(recording, xhdr, sizeof(xhdr));
+        memset(&m, 0, sizeof(m));
+        ui_settings_defaults(&m.cfg);
+        m.play_file.resume_sec = 4u; /* > 2.88 s -> triggers startup EOF header walk, resets to 0, plays exact 46,080 samples */
+        m.play_has_next        = 1u;
+        m.play_autoplay        = 1u;
+        now_ms = submitted = consumed = gaps = head = count = flush_calls = heard_n = 0;
+        ended = 0;
+        key_script = NULL;
+        stub_keys_reset();
+        time_limit_ms = 8000u;
+        assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+        assert(submitted == 84u * 576u - 1105u - 1199u);
+    }
+
+    test_wav_path = NULL;
+    test_cwx_path = NULL;
+    track_pcm = 0;
+    strict = 1;
+    time_limit_ms = 6000u;
+    puts("[OK] MP3 playback: 16 kHz mono decode, LAME gapless VBR, 0-loss pause/resume, mid-stream format guard, .cwx, .autoplay, WSOLA scrub");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3245,5 +3960,6 @@ int main(void)
     test_jump();
     test_volume_overlay();
     test_calm_text();
+    test_mp3_playback_and_features();
     return 0;
 }

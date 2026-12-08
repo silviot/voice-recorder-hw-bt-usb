@@ -251,7 +251,7 @@ function appendLog(text) {
 
 function renderFiles(files) {
   if (!files || files.length === 0) {
-    filesEl.innerHTML = `<div class="muted">No files in /record yet.</div>`;
+    filesEl.innerHTML = `<div class="muted">No audio files on virtual microSD yet.</div>`;
     return;
   }
   filesEl.innerHTML = "";
@@ -261,6 +261,7 @@ function renderFiles(files) {
     const nameEl = document.createElement("span");
     nameEl.className = "file-name";
     nameEl.textContent = f.name;
+    nameEl.title = f.name;
     const metaEl = document.createElement("span");
     metaEl.className = "file-meta";
     metaEl.textContent = `${(f.size / 1024).toFixed(1)} KB`;
@@ -273,6 +274,61 @@ function renderFiles(files) {
     });
     row.append(nameEl, metaEl, btn);
     filesEl.appendChild(row);
+  }
+}
+
+function sanitizeSdFilename(rawName, usedSet) {
+  let base = String(rawName || "").split(/[\\/]/).pop() || "";
+  if (typeof base.normalize === "function") {
+    base = base.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  }
+  base = base.replace(/[^\x20-\x7e]/g, "_").replace(/[\x00-\x1f\x7f/\\:*?"<>|]+/g, "_").replace(/^[.\s]+/, "").trim();
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const ext = base.slice(dot).toLowerCase();
+  if (ext !== ".mp3" && ext !== ".wav" && ext !== ".cwx") return null;
+  // exfat_create_file / exfat_replace_file take <= 30 ASCII chars total (26-char stem + 4-char ext)
+  const maxStem = 30 - ext.length;
+  let stem = base.slice(0, dot).replace(/[.\s]+$/, "") || "track";
+  if (stem.length > maxStem) {
+    stem = stem.slice(0, maxStem).replace(/[.\s]+$/, "") || "track";
+  }
+  let candidate = stem + ext;
+  if (usedSet) {
+    let seq = 2;
+    while (usedSet.has(candidate.toLowerCase())) {
+      const suffix = `_${seq++}`;
+      const cut = Math.max(1, maxStem - suffix.length);
+      const baseStem = stem.slice(0, cut).replace(/[.\s]+$/, "") || "t";
+      candidate = baseStem + suffix + ext;
+    }
+    usedSet.add(candidate.toLowerCase());
+  }
+  return candidate;
+}
+
+async function importFilesToSd(fileList) {
+  if (!worker || !fileList || fileList.length === 0) return;
+  const targetDir = ($("sd-import-dir") && $("sd-import-dir").value) || "/music/Imported/Tracks";
+  const payloads = [];
+  const transfers = [];
+  const usedNames = new Set();
+  for (const file of Array.from(fileList)) {
+    const safeName = sanitizeSdFilename(file.name, usedNames);
+    if (!safeName) {
+      appendLog(`[EMU] Skipped ${file.name}: only .mp3, .wav, and .cwx files are supported.\n`);
+      continue;
+    }
+    if (file.size === 0 || file.size > 28 * 1024 * 1024) {
+      appendLog(`[EMU] Skipped ${file.name}: size (${(file.size / (1024 * 1024)).toFixed(1)} MiB) must be > 0 and <= 28 MiB.\n`);
+      continue;
+    }
+    const buffer = await file.arrayBuffer();
+    payloads.push({ dir: targetDir, name: safeName, buffer });
+    transfers.push(buffer);
+  }
+  if (payloads.length > 0) {
+    worker.postMessage({ type: "upload", files: payloads }, transfers);
   }
 }
 
@@ -447,6 +503,37 @@ function bindControls() {
   });
 
   $("btn-refresh-sd").addEventListener("click", (e) => { e.target.blur(); requestFileList(); });
+  const fileInput = $("sd-file-input");
+  const importBtn = $("btn-import-sd");
+  const dropzone  = $("sd-dropzone");
+  if (importBtn && fileInput) {
+    importBtn.addEventListener("click", (e) => {
+      e.target.blur();
+      fileInput.value = "";
+      fileInput.click();
+    });
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files && fileInput.files.length > 0) {
+        importFilesToSd(fileInput.files);
+      }
+    });
+  }
+  if (dropzone) {
+    const prevent = (e) => { e.preventDefault(); e.stopPropagation(); };
+    ["dragenter", "dragover"].forEach((evName) => {
+      dropzone.addEventListener(evName, (e) => { prevent(e); dropzone.classList.add("dragover"); });
+    });
+    ["dragleave", "dragend"].forEach((evName) => {
+      dropzone.addEventListener(evName, (e) => { prevent(e); dropzone.classList.remove("dragover"); });
+    });
+    dropzone.addEventListener("drop", (e) => {
+      prevent(e);
+      dropzone.classList.remove("dragover");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        importFilesToSd(e.dataTransfer.files);
+      }
+    });
+  }
   $("btn-reboot").addEventListener("click", (e) => {
     e.target.blur();
     if (!ctrl) return;
@@ -585,7 +672,7 @@ async function start() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = msg.name;
+      a.download = String(msg.name || "recording.bin").split("/").pop();
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } else if (msg.type === "error") {

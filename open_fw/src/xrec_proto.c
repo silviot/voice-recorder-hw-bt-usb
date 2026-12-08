@@ -5,6 +5,8 @@
  */
 #include "openfw_xrec.h"
 #include "openfw_crypto.h"
+#include "openfw_mp3.h"
+#include "openfw_mode_scratch.h"
 #include "openfw_bench_meas.h"   /* +XREC:DBG and the GETS byte count: bench images only (OPENFW_BENCH_MEAS) */
 
 typedef uint32_t __attribute__((may_alias)) xrec_u32_t;
@@ -446,8 +448,9 @@ static int parse_wav_pcm_bounds(const uint8_t *hdr, uint32_t n, uint32_t file_si
     return 0;
 }
 
-/* PUT REC,<name>: only a transcript sidecar can be written into /record, never a recording or a hidden file.
- * is_safe_filename, printable ASCII, <= 30 chars (exfat_replace_file limit), not a dot-file, ends in ".cwx". */
+/* PUT REC,<name>: only a transcript sidecar (.cwx) or compressed companion (.mp3) for an existing recording can be
+ * written into /record, never a raw .wav recording or a hidden file.
+ * is_safe_filename, printable ASCII, <= 30 chars (exfat_replace_file limit), not a dot-file, ends in ".cwx" or ".mp3". */
 static int is_rec_sidecar_name(const char *s)
 {
     if (!is_safe_filename(s) || s[0] == '.') {
@@ -461,7 +464,19 @@ static int is_rec_sidecar_name(const char *s)
         }
         n++;
     }
-    return n > 4u && str_eq_ci(&s[n - 4u], ".cwx");
+    return n > 4u && (str_eq_ci(&s[n - 4u], ".cwx") || str_eq_ci(&s[n - 4u], ".mp3"));
+}
+
+static int is_mp3_filename(const char *s)
+{
+    if (!s) {
+        return 0;
+    }
+    uint32_t n = 0u;
+    while (s[n] != '\0') {
+        n++;
+    }
+    return n > 4u && str_eq_ci(&s[n - 4u], ".mp3");
 }
 
 /* Staging location of a streamed PUT target: the temp is a dot-file (hidden from LS and the file list) in the
@@ -502,15 +517,101 @@ static int swap_ext3(char *out, uint32_t cap, const char *name, const char *old_
     return 1;
 }
 
-/* PUT REC only for an existing recording: a sidecar for a missing <stem>.wav would be shown on the next recording
- * that reuses the number. */
-static int rec_wav_exists(const xrec_ctx_t *ctx, const char *cwx_name)
+static int stem_eq_ci_4(const char *a, const char *b)
 {
-    char path[48];
-    copy_cstr(path, (uint32_t)sizeof(path), "/record/");
-    exfat_entry_t e;
-    return swap_ext3(&path[8], (uint32_t)sizeof(path) - 8u, cwx_name, ".cwx", ".wav") &&
-           exfat_find_path(ctx->vol, path, &e) == 0 && !e.is_dir;
+    if (!a || !b) {
+        return 0;
+    }
+    uint32_t la = 0u, lb = 0u;
+    while (a[la] != '\0') la++;
+    while (b[lb] != '\0') lb++;
+    if (la < 5u || lb < 5u || (la - 4u) != (lb - 4u) || a[la - 4u] != '.' || b[lb - 4u] != '.') {
+        return 0;
+    }
+    for (uint32_t i = 0u; i < la - 4u; i++) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Tri-state single-extension lookup in /record: 1 = found, 0 = absent, -1 = storage I/O error */
+static int rec_find_ext_state(const xrec_ctx_t *ctx, const char *any_ext_name,
+                              const char *src_ext, const char *want_ext,
+                              exfat_entry_t *out_ent)
+{
+    if (!ctx || !ctx->vol) {
+        return -1;
+    }
+    char target[EXFAT_MAX_NAME];
+    if (!swap_ext3(target, (uint32_t)sizeof(target), any_ext_name, src_ext, want_ext)) {
+        return -1;
+    }
+    exfat_entry_t vol_root = {
+        .first_cluster = ctx->vol->root_dir_cluster,
+        .no_fat_chain  = 0u,
+        .is_dir        = 1u,
+    };
+    exfat_dir_pos_t rpos = {0};
+    exfat_entry_t rec_dir;
+    int drc = exfat_find_in_dir_resume(ctx->vol, &vol_root, "record", &rpos, 0, 0, &rec_dir);
+    if (drc == 1) {
+        return 0;
+    }
+    if (drc != 0 || !rec_dir.is_dir) {
+        return -1;
+    }
+    exfat_dir_pos_t fpos = {0};
+    exfat_entry_t tmp;
+    exfat_entry_t *dst = out_ent ? out_ent : &tmp;
+    int frc = exfat_find_in_dir_resume(ctx->vol, &rec_dir, target, &fpos, 0, 0, dst);
+    if (frc == 0) {
+        return (!dst->is_dir && !dst->name_lossy) ? 1 : 0;
+    }
+    return (frc == 1) ? 0 : -1;
+}
+
+/* Tri-state audio check for <stem> in /record (.wav preferred over .mp3): 1 = present, 0 = absent, -1 = I/O error */
+static int rec_stem_audio_state(const xrec_ctx_t *ctx, const char *any_ext_name, const char *src_ext,
+                                exfat_entry_t *out_ent, uint8_t *out_is_mp3)
+{
+    int wst = rec_find_ext_state(ctx, any_ext_name, src_ext, ".wav", out_ent);
+    if (wst < 0) {
+        return -1;
+    }
+    if (wst == 1) {
+        if (out_is_mp3) *out_is_mp3 = 0u;
+        return 1;
+    }
+    int mst = rec_find_ext_state(ctx, any_ext_name, src_ext, ".mp3", out_ent);
+    if (mst < 0) {
+        return -1;
+    }
+    if (mst == 1) {
+        if (out_is_mp3) *out_is_mp3 = 1u;
+        return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    const xrec_ctx_t    *ctx;
+    const exfat_vol_t   *vol;
+    const exfat_entry_t *ent;
+} xrec_mp3_rd_t;
+
+static int xrec_mp3_read_cb(void *user, uint64_t offset, uint8_t *dst, uint32_t len, uint32_t *out_got)
+{
+    const xrec_mp3_rd_t *r = (const xrec_mp3_rd_t *)user;
+    if (r->ctx && r->ctx->ops.wdt_kick) {
+        r->ctx->ops.wdt_kick(r->ctx->user);
+    }
+    return exfat_read_file(r->vol, r->ent, offset, dst, len, out_got);
 }
 
 typedef struct {
@@ -774,8 +875,9 @@ static void handle_ping(xrec_ctx_t *ctx)
     /* capability flags (clients parse key=value and ignore unknown keys):
      * rec=1 = PUT target REC,<stem>.cwx; sync=1 = +XREC:SYNC,<pending>[,<eta_s>];
      * live=1 = best-effort live GETS of active recording up to flushed disk bytes;
-     * lst=1 = +XREC:LS,T emitting +XREC:FT,<size>,<ISO-or--> ,<name> */
-    append_str(buf, &pos, (int)sizeof(buf), ",rec=1,sync=1,live=1,lst=1,getz=1\r\n");
+     * lst=1 = +XREC:LS,T emitting +XREC:FT,<size>,<ISO-or--> ,<name>;
+     * mp3=1 = MP3 playback + verified PUT target REC,<stem>.mp3 replacement */
+    append_str(buf, &pos, (int)sizeof(buf), ",rec=1,sync=1,live=1,lst=1,getz=1,mp3=1\r\n");
     send_text(ctx, buf, pos);
 }
 
@@ -1421,15 +1523,57 @@ static void handle_del(xrec_ctx_t *ctx, const char *filename)
         rec_path[rp] = '\0';
     }
     exfat_entry_t pre_ent;
-    int existed_before = (exfat_find_path(ctx->vol, rec_path, &pre_ent) == 0 && !pre_ent.is_dir) ? 1 : 0;
-    char cwx_name[80];
-    int has_cwx_swap = swap_ext3(cwx_name, (uint32_t)sizeof(cwx_name), filename, ".wav", ".cwx");
-    if (exfat_delete_file(ctx->vol, "/record", filename) != 0) {
+    int existed_before   = 0;
+    int replace_prepared = 0;
+    if (is_wav_filename(filename)) {
+        int wav_st = rec_find_ext_state(ctx, filename, ".wav", ".wav", &pre_ent);
+        if (wav_st < 0) {
+            send_err(ctx, "SDIO");
+            return;
+        }
+        existed_before = (wav_st == 1) ? 1 : 0;
+        if (existed_before && ctx->ops.on_file_replace_prepare) {
+            exfat_entry_t mp3_ent;
+            int mp3_st = rec_find_ext_state(ctx, filename, ".wav", ".mp3", &mp3_ent);
+            if (mp3_st < 0) {
+                send_err(ctx, "SDIO");
+                return;
+            }
+            if (mp3_st == 1) {
+                if (ctx->ops.on_file_replace_prepare(ctx->user, ctx->vol, "/record",
+                                                     pre_ent.name, (uint32_t)pre_ent.size,
+                                                     mp3_ent.name, (uint32_t)mp3_ent.size) != 0) {
+                    send_err(ctx, "SDIO");
+                    return;
+                }
+                replace_prepared = 1;
+            }
+        }
+    } else {
+        existed_before = (exfat_find_path(ctx->vol, rec_path, &pre_ent) == 0 && !pre_ent.is_dir) ? 1 : 0;
+    }
+    char cwx_name[EXFAT_MAX_NAME];
+    int has_cwx_swap = swap_ext3(cwx_name, (uint32_t)sizeof(cwx_name), filename, ".wav", ".cwx") ||
+                       swap_ext3(cwx_name, (uint32_t)sizeof(cwx_name), filename, ".mp3", ".cwx");
+    int del_rc = exfat_delete_file(ctx->vol, "/record", filename);
+    if (replace_prepared && ctx->ops.on_file_replace_finalize) {
+        (void)ctx->ops.on_file_replace_finalize(ctx->user, ctx->vol, "/record");
+    }
+    if (del_rc != 0) {
         exfat_entry_t post_ent;
         if (existed_before && exfat_find_path(ctx->vol, rec_path, &post_ent) != 0) {
             if (has_cwx_swap) {
-                (void)exfat_delete_file(ctx->vol, "/record", cwx_name);
-                if (ctx->put_stream_mode == XREC_PUT_REC && str_eq_ci(ctx->put_stream_name, cwx_name)) {
+                int rem_st = rec_stem_audio_state(ctx, cwx_name, ".cwx", 0, 0);
+                if (rem_st == 0) {
+                    (void)exfat_delete_file(ctx->vol, "/record", cwx_name);
+                    if (ctx->put_stream_mode == XREC_PUT_REC && stem_eq_ci_4(ctx->put_stream_name, filename)) {
+                        abort_staged_put(ctx);
+                        ctx->put_rec_deleted = 1u;
+                    }
+                } else if (ctx->put_stream_mode == XREC_PUT_REC &&
+                           is_mp3_filename(ctx->put_stream_name) &&
+                           stem_eq_ci_4(ctx->put_stream_name, filename) &&
+                           (is_mp3_filename(filename) == (int)ctx->put_src_ext_mp3)) {
                     abort_staged_put(ctx);
                     ctx->put_rec_deleted = 1u;
                 }
@@ -1442,11 +1586,20 @@ static void handle_del(xrec_ctx_t *ctx, const char *filename)
         send_err(ctx, "DEL");
         return;
     }
-    /* a deleted recording takes its transcript sidecar with it (as the on-device delete does): its number is reused
-     * by the next recording, which must not inherit the old transcript */
+    /* A deleted recording takes its transcript sidecar and any staged companion upload with it iff BOTH .wav and .mp3
+     * are definitively absent (never on a storage lookup failure): its number is reused only when nothing remains. */
     if (has_cwx_swap) {
-        (void)exfat_delete_file(ctx->vol, "/record", cwx_name);
-        if (ctx->put_stream_mode == XREC_PUT_REC && str_eq_ci(ctx->put_stream_name, cwx_name)) {
+        int rem_st = rec_stem_audio_state(ctx, cwx_name, ".cwx", 0, 0);
+        if (rem_st == 0) {
+            (void)exfat_delete_file(ctx->vol, "/record", cwx_name);
+            if (ctx->put_stream_mode == XREC_PUT_REC && stem_eq_ci_4(ctx->put_stream_name, filename)) {
+                abort_staged_put(ctx);
+                ctx->put_rec_deleted = 1u;
+            }
+        } else if (ctx->put_stream_mode == XREC_PUT_REC &&
+                   is_mp3_filename(ctx->put_stream_name) &&
+                   stem_eq_ci_4(ctx->put_stream_name, filename) &&
+                   (is_mp3_filename(filename) == (int)ctx->put_src_ext_mp3)) {
             abort_staged_put(ctx);
             ctx->put_rec_deleted = 1u;
         }
@@ -1554,16 +1707,101 @@ static void abort_staged_put(xrec_ctx_t *ctx)
     ctx->put_tainted        = 0u;
     ctx->put_hdr_len        = 0u;
     ctx->put_written        = 0u;
+    ctx->put_src_ext_mp3    = 0u;
+    ctx->put_src_cluster    = 0u;
+    ctx->put_src_ts         = 0u;
+    ctx->put_src_size       = 0ull;
     ctx->put_stream_name[0] = '\0';
     if (ctx->xfer_upload) {
         ctx->xfer_valid = 0u;
     }
 }
 
-static int put_validate_commit(const xrec_ctx_t *ctx, uint8_t mode, uint32_t total)
+/* Verify source recording identity at PUTEND: 1 = valid, 0 = deleted/reused (NOENT), -1 = storage I/O error */
+static int rec_verify_put_source(const xrec_ctx_t *ctx, const char *final_name)
+{
+    int is_mp3_up = is_mp3_filename(final_name);
+    const char *up_ext   = is_mp3_up ? ".mp3" : ".cwx";
+    const char *orig_ext = ctx->put_src_ext_mp3 ? ".mp3" : ".wav";
+    exfat_entry_t cur;
+    int st = rec_find_ext_state(ctx, final_name, up_ext, orig_ext, &cur);
+    if (st < 0) {
+        return -1;
+    }
+    if (is_mp3_up) {
+        /* Compressed .mp3 replacement requires the finished source recording to be completely unchanged
+         * (same first_cluster and exact byte size) and not actively recording. */
+        if (st == 1 &&
+            cur.first_cluster == ctx->put_src_cluster &&
+            cur.size == ctx->put_src_size &&
+            !(ctx->ops.file_busy && ctx->ops.file_busy(ctx->user, cur.name) != 0)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    /* For .cwx transcript sidecars, permit growth of the same recording (live checkpointing during upload)
+     * as well as atomic .wav -> .mp3 replacement while still rejecting deleted/recreated recordings. */
+    if (st == 1 &&
+        cur.size >= ctx->put_src_size &&
+        (ctx->put_src_cluster == 0u || cur.first_cluster == ctx->put_src_cluster)) {
+        return 1;
+    }
+    const char *alt_ext = ctx->put_src_ext_mp3 ? ".wav" : ".mp3";
+    int ast = rec_find_ext_state(ctx, final_name, up_ext, alt_ext, &cur);
+    if (ast < 0) {
+        return -1;
+    }
+    if (ast == 1 && st == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+static int put_validate_commit(xrec_ctx_t *ctx, uint8_t mode, const char *dir, const char *tmp,
+                               const char *final_name, uint32_t total)
 {
     if (ctx->put_tainted) {
         return -1;
+    }
+    if (mode == XREC_PUT_REC && is_mp3_filename(final_name)) {
+        if (total < 24u || !ctx->vol || !dir || !tmp) {
+            return -1;
+        }
+        char tmp_path[64];
+        int tp = 0;
+        append_str(tmp_path, &tp, (int)sizeof(tmp_path), dir);
+        append_str(tmp_path, &tp, (int)sizeof(tmp_path), "/");
+        append_str(tmp_path, &tp, (int)sizeof(tmp_path), tmp);
+        tmp_path[tp] = '\0';
+        exfat_entry_t staged_ent;
+        if (exfat_find_path(ctx->vol, tmp_path, &staged_ent) != 0 ||
+            staged_ent.is_dir || staged_ent.size != (uint64_t)total) {
+            return -1;
+        }
+        xrec_mp3_rd_t rctx = { ctx, ctx->vol, &staged_ent };
+        mp3_stream_info_t mi;
+#if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+        /* PUTEND is mutually exclusive with Recorder (checked in handle_putend), Player, and USB MSC on CPU0. */
+        _Static_assert(sizeof(g_openfw_mode_scratch) >= 4096u && 4096u >= MP3_VALIDATE_WORK_MIN,
+                       "g_openfw_mode_scratch >= 4096 B");
+        uint8_t *vwork    = (uint8_t *)(void *)&g_openfw_mode_scratch;
+        uint32_t vwork_sz = 4096u;
+#else
+        static uint8_t s_xrec_mp3_val_buf[4096];
+        _Static_assert(sizeof(s_xrec_mp3_val_buf) >= MP3_VALIDATE_WORK_MIN, "s_xrec_mp3_val_buf");
+        uint8_t *vwork    = s_xrec_mp3_val_buf;
+        uint32_t vwork_sz = (uint32_t)sizeof(s_xrec_mp3_val_buf);
+#endif
+        if (mp3_validate_stream(xrec_mp3_read_cb, &rctx, staged_ent.size,
+                                vwork, vwork_sz, &mi) != 0) {
+            return -1;
+        }
+        if (mi.total_samples == 0u || mi.audio_bytes < 24u ||
+            (mi.channels != 1u && mi.channels != 2u)) {
+            return -1;
+        }
+        return 0;
     }
     if (mode == XREC_PUT_REC && ctx->put_hdr_len >= 4u &&
         ctx->put_hdr[0] == 'C' && ctx->put_hdr[1] == 'W' &&
@@ -1644,9 +1882,22 @@ static void handle_put_complete(xrec_ctx_t *ctx)
         if (ctx->put_stream_mode != XREC_PUT_NONE) {
             abort_staged_put(ctx);
         }
-        if (ctx->put_target == XREC_PUT_REC && !rec_wav_exists(ctx, ctx->put_name)) {
-            send_err(ctx, "NOENT");
-            return;
+        exfat_entry_t src_ent;
+        uint8_t src_is_mp3 = 0u;
+        uint32_t src_ts = 0u;
+        if (ctx->put_target == XREC_PUT_REC) {
+            const char *src_ext = is_mp3_filename(ctx->put_name) ? ".mp3" : ".cwx";
+            int sst = rec_stem_audio_state(ctx, ctx->put_name, src_ext, &src_ent, &src_is_mp3);
+            if (sst <= 0) {
+                send_err(ctx, (sst < 0) ? "SDIO" : "NOENT");
+                return;
+            }
+            if (is_mp3_filename(ctx->put_name) &&
+                ctx->ops.file_busy && ctx->ops.file_busy(ctx->user, src_ent.name) != 0) {
+                send_err(ctx, "BUSY");
+                return;
+            }
+            src_ts = src_ent.modified_timestamp ? src_ent.modified_timestamp : src_ent.created_timestamp;
         }
 
         const char *dir;
@@ -1661,17 +1912,27 @@ static void handle_put_complete(xrec_ctx_t *ctx)
 
         /* Stage under temporary name so interrupted uploads never clobber existing files */
         (void)exfat_delete_file(ctx->vol, dir, tmp_name);
-        if (exfat_create_file(ctx->vol, dir, tmp_name, &ctx->put_writer) != 0) {
+        uint32_t saved_ts = ctx->vol->default_timestamp;
+        if (ctx->put_target == XREC_PUT_REC && is_mp3_filename(fname) && src_ts != 0u) {
+            ctx->vol->default_timestamp = src_ts;
+        }
+        int crc_create = exfat_create_file(ctx->vol, dir, tmp_name, &ctx->put_writer);
+        ctx->vol->default_timestamp = saved_ts;
+        if (crc_create != 0) {
             send_err(ctx, "SDIO");
             return;
         }
         ctx->put_stream_mode = ctx->put_target;
         copy_cstr(ctx->put_stream_name, (uint32_t)sizeof(ctx->put_stream_name), fname);
-        ctx->put_written   = 0u;
-        ctx->put_has_last  = 0u;
-        ctx->put_tainted   = 0u;
-        ctx->put_hdr_len   = 0u;
-        ctx->put_cwx_state = 1u;
+        ctx->put_written     = 0u;
+        ctx->put_has_last    = 0u;
+        ctx->put_tainted     = 0u;
+        ctx->put_hdr_len     = 0u;
+        ctx->put_cwx_state   = 1u;
+        ctx->put_src_ext_mp3 = (ctx->put_target == XREC_PUT_REC) ? src_is_mp3 : 0u;
+        ctx->put_src_cluster = (ctx->put_target == XREC_PUT_REC) ? src_ent.first_cluster : 0u;
+        ctx->put_src_ts      = (ctx->put_target == XREC_PUT_REC) ? src_ts : 0u;
+        ctx->put_src_size    = (ctx->put_target == XREC_PUT_REC) ? src_ent.size : 0ull;
         xfer_begin(ctx, 1u, fname, 0u, 0u, 0u);
     } else if (ctx->put_stream_mode != ctx->put_target ||
                ctx->put_offset != ctx->put_written ||
@@ -1766,25 +2027,39 @@ static void handle_putend(xrec_ctx_t *ctx)
     uint32_t total = ctx->put_written;
     char final_name[32];
     copy_cstr(final_name, (uint32_t)sizeof(final_name), ctx->put_stream_name);
+    uint32_t saved_ts = ctx->vol->default_timestamp;
+    if (mode == XREC_PUT_REC && is_mp3_filename(final_name) && ctx->put_src_ts != 0u) {
+        ctx->vol->default_timestamp = ctx->put_src_ts;
+    }
     int rc = exfat_close_file(&ctx->put_writer);
+    ctx->vol->default_timestamp = saved_ts;
     ctx->put_stream_mode    = XREC_PUT_NONE;
     ctx->put_has_last       = 0u;
     ctx->put_written        = 0u;
     ctx->put_stream_name[0] = '\0';
-    if (rc == 0 && mode == XREC_PUT_REC && !rec_wav_exists(ctx, final_name)) {
-        /* the recording was deleted during the upload: never leave an orphan sidecar */
-        ctx->put_tainted = 0u;
-        ctx->put_hdr_len = 0u;
-        (void)exfat_delete_file(ctx->vol, dir, tmp);
-        if (ctx->xfer_upload) {
-            ctx->xfer_valid = 0u;
+    if (rc == 0 && mode == XREC_PUT_REC) {
+        int src_st = rec_verify_put_source(ctx, final_name);
+        if (src_st <= 0) {
+            /* The source recording was deleted or replaced during upload: never commit an orphan/mismatched file */
+            ctx->put_tainted     = 0u;
+            ctx->put_hdr_len     = 0u;
+            ctx->put_src_cluster = 0u;
+            ctx->put_src_ts      = 0u;
+            ctx->put_src_size    = 0ull;
+            (void)exfat_delete_file(ctx->vol, dir, tmp);
+            if (ctx->xfer_upload) {
+                ctx->xfer_valid = 0u;
+            }
+            send_err(ctx, (src_st < 0) ? "SDIO" : "NOENT");
+            return;
         }
-        send_err(ctx, "NOENT");
-        return;
     }
-    if (rc == 0 && put_validate_commit(ctx, mode, total) != 0) {
-        ctx->put_tainted = 0u;
-        ctx->put_hdr_len = 0u;
+    if (rc == 0 && put_validate_commit(ctx, mode, dir, tmp, final_name, total) != 0) {
+        ctx->put_tainted     = 0u;
+        ctx->put_hdr_len     = 0u;
+        ctx->put_src_cluster = 0u;
+        ctx->put_src_ts      = 0u;
+        ctx->put_src_size    = 0ull;
         (void)exfat_delete_file(ctx->vol, dir, tmp);
         if (ctx->xfer_upload) {
             ctx->xfer_valid = 0u;
@@ -1792,9 +2067,18 @@ static void handle_putend(xrec_ctx_t *ctx)
         send_err(ctx, "FMT");
         return;
     }
-    ctx->put_tainted = 0u;
-    ctx->put_hdr_len = 0u;
-    if (rc != 0 || exfat_replace_file(ctx->vol, dir, tmp, final_name) != 0) {
+    ctx->put_tainted     = 0u;
+    ctx->put_hdr_len     = 0u;
+    ctx->put_src_cluster = 0u;
+    ctx->put_src_size    = 0ull;
+    saved_ts = ctx->vol->default_timestamp;
+    if (mode == XREC_PUT_REC && is_mp3_filename(final_name) && ctx->put_src_ts != 0u) {
+        ctx->vol->default_timestamp = ctx->put_src_ts;
+    }
+    ctx->put_src_ts = 0u;
+    int rep_rc = (rc == 0) ? exfat_replace_file(ctx->vol, dir, tmp, final_name) : -1;
+    ctx->vol->default_timestamp = saved_ts;
+    if (rep_rc != 0) {
         (void)exfat_delete_file(ctx->vol, dir, tmp);
         if (ctx->xfer_upload) {
             ctx->xfer_valid = 0u;
@@ -1804,7 +2088,7 @@ static void handle_putend(xrec_ctx_t *ctx)
     }
     ctx->put_done_valid = 1u;
     ctx->put_done_total = total;
-    if (mode == XREC_PUT_REC && ctx->ops.on_rec_cwx) {
+    if (mode == XREC_PUT_REC && !is_mp3_filename(final_name) && ctx->ops.on_rec_cwx) {
         ctx->ops.on_rec_cwx(ctx->user, final_name, ctx->put_cwx_state ? ctx->put_cwx_state : 1u);
     }
     if (ctx->ops.on_fs_change) {

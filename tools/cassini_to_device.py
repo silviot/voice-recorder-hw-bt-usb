@@ -5,8 +5,10 @@ Reads a Cassini portable-meeting Ogg Opus container (``org.cassini.portable-meet
 validates the Vorbis comments (OpusTags), manifest chunks, SHA-256 digests, and
 selected ``cassini.words.v1`` transcript without reordering speaker turns, and writes:
 
-  1. ``<stem>.wav`` — 16 kHz mono Microsoft IMA-ADPCM (default, ~8.1 KB/s) or
-     16 kHz mono 16-bit PCM (with ``--pcm``), compatible with ``open_fw/src/wav.c``.
+  1. ``<stem>.wav`` or ``<stem>.mp3`` — 16 kHz mono Microsoft IMA-ADPCM WAV
+     (default, ~8.1 KB/s), 16 kHz mono 16-bit PCM WAV (with ``--pcm``), or
+     16 kHz mono MPEG-2 Layer III MP3 (with ``--mp3``, default ``48k`` ~6 KB/s),
+     compatible with ``open_fw/src/wav.c`` and ``open_fw/src/mp3.c``.
   2. ``<stem>.cwx`` — compact CWX1 binary timed-word index with second-granularity
      seek table and speaker palette, compatible with ``open_fw/src/cwx.c``.
 
@@ -47,6 +49,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import media_to_device  # noqa: E402
 import sd_provision  # noqa: E402
 import usb_sync  # noqa: E402
 
@@ -61,6 +64,7 @@ CWX_FLAG_TURN_START = 0x01
 CWX_FLAG_LOW_CONF = 0x02
 
 SAMPLE_RATE_HZ = 16000
+VALID_MP3_KBPS_16K: Tuple[int, ...] = (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
 IMA_BLOCK_ALIGN = 256
 IMA_SAMPLES_PER_BLOCK = 505  # 1 sample in 4-byte block header + 252 bytes * 2 nibbles
 MAX_WAV_FILE_BYTES = 0x7FFFFFFF  # < 2 GiB (REC_MAX_PCM_BYTES / AGENTS.md)
@@ -706,13 +710,7 @@ def encode_ima_adpcm_mono(samples: Sequence[int]) -> Tuple[bytes, int]:
 
 
 def _fsync_dir(path: Path) -> None:
-    if os.name == "nt":  # pragma: no cover
-        return
-    dir_fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(dir_fd)
-    finally:
-        os.close(dir_fd)
+    media_to_device._fsync_dir(path)
 
 
 @contextlib.contextmanager
@@ -957,36 +955,122 @@ def _validate_staged_wav(path: Path, *, pcm: bool, expected_len: int) -> None:
         raise ValueError(f"Staged WAV data chunk length mismatch in {path}: {min_hdr + data_sz} != {st_size}")
 
 
+def _normalize_cassini_mp3_bitrate(bitrate: Optional[str]) -> str:
+    if bitrate is None:
+        return "48k"
+    s = str(bitrate).strip().lower()
+    if s.endswith("kbps"):
+        s = s[:-4].strip()
+    elif s.endswith("k"):
+        s = s[:-1].strip()
+    elif s.isdigit() and int(s) >= 1000 and int(s) % 1000 == 0:
+        s = str(int(s) // 1000)
+    if not s.isdigit() or int(s) not in VALID_MP3_KBPS_16K:
+        raise ValueError(
+            f"Unsupported 16 kHz MP3 bitrate {bitrate!r}; valid kbps: {list(VALID_MP3_KBPS_16K)}"
+        )
+    return f"{int(s)}k"
+
+
+def encode_mp3_mono_16k_with_ffmpeg(samples: Sequence[int], bitrate: Optional[str] = None) -> bytes:
+    if len(samples) == 0:
+        raise ValueError("Audio contains zero samples")
+    if len(samples) > media_to_device.MP3_MAX_TOTAL_SAMPLES:
+        raise ValueError(
+            f"Audio sample count ({len(samples)}) exceeds firmware MP3_MAX_TOTAL_SAMPLES ({media_to_device.MP3_MAX_TOTAL_SAMPLES})"
+        )
+    br_arg = _normalize_cassini_mp3_bitrate(bitrate)
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg (with libmp3lame) not found on PATH; install ffmpeg to use --mp3")
+    arr = array.array("h", samples)
+    if sys.byteorder != "little":
+        arr.byteswap()
+    pcm_bytes = arr.tobytes()
+    with tempfile.TemporaryDirectory(prefix="cassini_mp3_") as td:
+        tmp_mp3 = Path(td) / "out.mp3"
+        cmd = [
+            ffmpeg,
+            "-v", "error",
+            "-y",
+            "-f", "s16le",
+            "-ar", str(SAMPLE_RATE_HZ),
+            "-ac", "1",
+            "-i", "pipe:0",
+            "-vn",
+            "-map_metadata", "-1",
+            "-c:a", "libmp3lame",
+            "-b:a", br_arg,
+            "-write_xing", "1",
+            "-id3v2_version", "0",
+            "-f", "mp3",
+            str(tmp_mp3),
+        ]
+        subprocess.run(cmd, input=pcm_bytes, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        data = tmp_mp3.read_bytes()
+    if len(data) < 24 or len(data) > MAX_WAV_FILE_BYTES:
+        raise RuntimeError(f"ffmpeg produced invalid MP3 byte length ({len(data)} bytes)")
+    return data
+
+
+def _validate_staged_mp3(path: Path, expected_len: int) -> None:
+    st_size = path.stat().st_size
+    if st_size != expected_len or st_size < 24 or st_size > MAX_WAV_FILE_BYTES:
+        raise ValueError(f"Staged MP3 size validation failed for {path} (got {st_size}, expected {expected_len})")
+    media_to_device._probe_and_validate_staged_mp3(path, expected_sr=SAMPLE_RATE_HZ, expected_ch=1)
+
+
 def convert_cassini(
     input_path: Path,
     output_dir: Optional[Path] = None,
     transcript_id: Optional[str] = None,
     pcm: bool = False,
+    mp3: bool = False,
+    bitrate: Optional[str] = None,
     wav_in: Optional[Path] = None,
     cwx_only: bool = False,
     overwrite: bool = False,
 ) -> Tuple[Optional[Path], Path]:
+    if pcm and mp3:
+        raise ValueError("Cannot combine --pcm and --mp3")
+    if mp3:
+        _normalize_cassini_mp3_bitrate(bitrate)
     manifest, transcript, _ = load_cassini_document(input_path, transcript_id=transcript_id)
     out_dir = output_dir or input_path.parent
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = _derive_stem(input_path)
 
+    audio_ext = ".mp3" if mp3 else ".wav"
+    alt_ext = ".wav" if mp3 else ".mp3"
     cwx_path = out_dir / f"{stem}.cwx"
-    wav_path: Optional[Path] = None if cwx_only else (out_dir / f"{stem}.wav")
+    wav_path: Optional[Path] = None if cwx_only else (out_dir / f"{stem}{audio_ext}")
+    alt_path: Optional[Path] = None if cwx_only else (out_dir / f"{stem}{alt_ext}")
+    bak_wav = out_dir / media_to_device._apmem_bak_name(f"{stem}{audio_ext}")
+    bak_alt = out_dir / media_to_device._apmem_bak_name(f"{stem}{alt_ext}")
+    bak_cwx = out_dir / media_to_device._apmem_bak_name(f"{stem}.cwx")
+    txn_path = out_dir / media_to_device._apmem_txn_name(stem)
 
-    if cwx_path.is_dir():
-        raise IsADirectoryError(f"Destination CWX path is a directory: {cwx_path}")
-    if wav_path is not None and wav_path.is_dir():
-        raise IsADirectoryError(f"Destination WAV path is a directory: {wav_path}")
-    if not overwrite:
-        if cwx_path.exists():
-            raise FileExistsError(
-                f"Destination CWX already exists: {cwx_path} (pass --overwrite to replace)"
-            )
-        if wav_path is not None and wav_path.exists():
-            raise FileExistsError(
-                f"Destination WAV already exists: {wav_path} (pass --overwrite to replace)"
-            )
+    with _publish_dir_lock(out_dir), media_to_device._dst_publish_lock(out_dir / ".autoplay.state.lock"):
+        if cwx_path.is_dir():
+            raise IsADirectoryError(f"Destination CWX path is a directory: {cwx_path}")
+        if wav_path is not None and wav_path.is_dir():
+            raise IsADirectoryError(f"Destination audio path is a directory: {wav_path}")
+        if alt_path is not None and alt_path.is_dir():
+            raise IsADirectoryError(f"Destination sibling audio path is a directory: {alt_path}")
+        media_to_device.finalize_apmem_file_migration(out_dir, _locked=True, sync_dir_fn=_fsync_dir)
+        if not overwrite:
+            if cwx_path.exists():
+                raise FileExistsError(
+                    f"Destination CWX already exists: {cwx_path} (pass --overwrite to replace)"
+                )
+            if wav_path is not None and wav_path.exists():
+                raise FileExistsError(
+                    f"Destination audio already exists: {wav_path} (pass --overwrite to replace)"
+                )
+            if alt_path is not None and alt_path.exists():
+                raise FileExistsError(
+                    f"Destination sibling audio already exists: {alt_path} (pass --overwrite to replace)"
+                )
 
     cwx_bytes = build_cwx_bytes(manifest, transcript, fallback_title=stem)
     wav_bytes: Optional[bytes] = None
@@ -995,17 +1079,17 @@ def convert_cassini(
             samples = read_wav_mono_16k(wav_in)
         else:
             samples = decode_audio_with_ffmpeg(input_path)
-        if pcm:
+        if mp3:
+            wav_bytes = encode_mp3_mono_16k_with_ffmpeg(samples, bitrate=bitrate)
+        elif pcm:
             wav_bytes = build_pcm_wav_bytes(samples, SAMPLE_RATE_HZ)
         else:
             wav_bytes = build_ima_adpcm_wav_bytes(samples, SAMPLE_RATE_HZ)
 
     stage_cwx: Optional[Path] = None
     stage_wav: Optional[Path] = None
-    uniq = f"{os.getpid()}.{threading.get_ident()}"
-    bak_wav = out_dir / f".{stem}.wav.bak.{uniq}"
-    bak_cwx = out_dir / f".{stem}.cwx.bak.{uniq}"
     moved_wav = False
+    moved_alt = False
     moved_cwx = False
     pub_wav = False
     pub_cwx = False
@@ -1013,14 +1097,23 @@ def convert_cassini(
         stage_cwx = _stage_write_bytes(out_dir, f".{stem}.stage.", ".cwx", cwx_bytes)
         _validate_staged_cwx(stage_cwx, cwx_bytes)
         if wav_path is not None and wav_bytes is not None:
-            stage_wav = _stage_write_bytes(out_dir, f".{stem}.stage.", ".wav", wav_bytes)
-            _validate_staged_wav(stage_wav, pcm=pcm, expected_len=len(wav_bytes))
+            stage_wav = _stage_write_bytes(out_dir, f".{stem}.stage.", audio_ext, wav_bytes)
+            if mp3:
+                _validate_staged_mp3(stage_wav, expected_len=len(wav_bytes))
+            else:
+                _validate_staged_wav(stage_wav, pcm=pcm, expected_len=len(wav_bytes))
 
-        with _publish_dir_lock(out_dir):
+        need_mig_cleanup = False
+        txn_created = False
+        committed_media = False
+        with _publish_dir_lock(out_dir), media_to_device._dst_publish_lock(out_dir / ".autoplay.state.lock"):
             if cwx_path.is_dir():
                 raise IsADirectoryError(f"Destination CWX path is a directory: {cwx_path}")
             if wav_path is not None and wav_path.is_dir():
-                raise IsADirectoryError(f"Destination WAV path is a directory: {wav_path}")
+                raise IsADirectoryError(f"Destination audio path is a directory: {wav_path}")
+            if alt_path is not None and alt_path.is_dir():
+                raise IsADirectoryError(f"Destination sibling audio path is a directory: {alt_path}")
+            media_to_device.finalize_apmem_file_migration(out_dir, _locked=True, sync_dir_fn=_fsync_dir)
             if not overwrite:
                 if cwx_path.exists():
                     raise FileExistsError(
@@ -1028,14 +1121,63 @@ def convert_cassini(
                     )
                 if wav_path is not None and wav_path.exists():
                     raise FileExistsError(
-                        f"Destination WAV already exists: {wav_path} (pass --overwrite to replace)"
+                        f"Destination audio already exists: {wav_path} (pass --overwrite to replace)"
+                    )
+                if alt_path is not None and alt_path.exists():
+                    raise FileExistsError(
+                        f"Destination sibling audio already exists: {alt_path} (pass --overwrite to replace)"
                     )
 
             try:
-                if wav_path is not None and wav_path.exists():
+                has_alt = (
+                    alt_path is not None
+                    and wav_path is not None
+                    and wav_bytes is not None
+                    and alt_path.exists()
+                )
+                had_new = wav_path is not None and wav_path.exists()
+                had_cwx = cwx_path.exists()
+                alt_old_size_tag = (alt_path.stat().st_size & 0xFFFFFFFF) if (has_alt and alt_path is not None) else 0
+                dst_new_size_tag = (len(wav_bytes) & 0xFFFFFFFF) if wav_bytes is not None else 0
+                journaled = False
+                if has_alt:
+                    assert alt_path is not None and wav_path is not None and wav_bytes is not None
+                    need_mig_cleanup = True
+                    journaled = bool(
+                        media_to_device.prepare_apmem_file_migration(
+                            out_dir,
+                            alt_path.name,
+                            alt_old_size_tag,
+                            wav_path.name,
+                            dst_new_size_tag,
+                            _locked=True,
+                            sync_dir_fn=_fsync_dir,
+                            host_txn=True,
+                            had_new=had_new,
+                            had_cwx=had_cwx,
+                        )
+                    )
+                if has_alt or had_new or had_cwx:
+                    media_to_device._write_host_txn_marker(
+                        out_dir,
+                        txn_path,
+                        phase="PREPARE",
+                        apmem_journaled=journaled,
+                        has_alt=has_alt,
+                        alt_name=alt_path.name if (has_alt and alt_path is not None) else "",
+                        alt_sz=alt_old_size_tag,
+                        had_new=had_new,
+                        dst_name=wav_path.name if wav_path is not None else "",
+                        dst_sz=dst_new_size_tag,
+                        had_cwx=had_cwx,
+                        cwx_name=cwx_path.name,
+                        sync_dir_fn=_fsync_dir,
+                    )
+                    txn_created = True
+                if wav_path is not None and had_new:
                     wav_path.replace(bak_wav)
                     moved_wav = True
-                if cwx_path.exists():
+                if had_cwx:
                     cwx_path.replace(bak_cwx)
                     moved_cwx = True
                 if wav_path is not None and stage_wav is not None:
@@ -1043,41 +1185,93 @@ def convert_cassini(
                     pub_wav = True
                 stage_cwx.replace(cwx_path)
                 pub_cwx = True
+                if has_alt and alt_path is not None:
+                    alt_path.replace(bak_alt)
+                    moved_alt = True
+                # Barrier 1: make published files and backups durable while backups remain recoverable.
+                _fsync_dir(out_dir)
+                if txn_created:
+                    # Commit Barrier: durably advance transaction phase to COMMIT before deleting ANY backup!
+                    media_to_device._write_host_txn_marker(
+                        out_dir,
+                        txn_path,
+                        phase="COMMIT",
+                        apmem_journaled=journaled,
+                        has_alt=has_alt,
+                        alt_name=alt_path.name if (has_alt and alt_path is not None) else "",
+                        alt_sz=alt_old_size_tag,
+                        had_new=had_new,
+                        dst_name=wav_path.name if wav_path is not None else "",
+                        dst_sz=dst_new_size_tag,
+                        had_cwx=had_cwx,
+                        cwx_name=cwx_path.name,
+                        sync_dir_fn=_fsync_dir,
+                    )
+                committed_media = True
             except Exception:
-                if pub_cwx:
-                    cwx_path.unlink(missing_ok=True)
-                if moved_cwx and bak_cwx.exists():
-                    try:
-                        bak_cwx.replace(cwx_path)
-                    except OSError:
-                        pass
-                if wav_path is not None:
-                    if pub_wav:
-                        if moved_wav and bak_wav.exists():
-                            try:
-                                bak_wav.replace(wav_path)
-                            except OSError:
-                                pass
-                        else:
-                            wav_path.unlink(missing_ok=True)
-                    elif moved_wav and bak_wav.exists():
+                if not committed_media:
+                    if txn_created and txn_path.exists():
                         try:
-                            bak_wav.replace(wav_path)
+                            media_to_device._recover_single_host_txn(
+                                out_dir,
+                                txn_path,
+                                stem,
+                                from_live_rollback=True,
+                                sync_dir_fn=_fsync_dir,
+                            )
                         except OSError:
                             pass
+                    else:
+                        if pub_cwx:
+                            try:
+                                cwx_path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        if pub_wav and wav_path is not None:
+                            try:
+                                wav_path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        try:
+                            _fsync_dir(out_dir)
+                        except OSError:
+                            pass
+                        if need_mig_cleanup:
+                            try:
+                                media_to_device.finalize_apmem_file_migration(
+                                    out_dir,
+                                    _locked=True,
+                                    _dir_synced=True,
+                                    _skip_txn_scan=True,
+                                    sync_dir_fn=_fsync_dir,
+                                )
+                            except OSError:
+                                pass
                 raise
 
+            unlinked_bak = False
+            if moved_alt:
+                bak_alt.unlink(missing_ok=True)
+                unlinked_bak = True
             if moved_wav:
-                try:
-                    bak_wav.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                bak_wav.unlink(missing_ok=True)
+                unlinked_bak = True
             if moved_cwx:
-                try:
-                    bak_cwx.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            _fsync_dir(out_dir)
+                bak_cwx.unlink(missing_ok=True)
+                unlinked_bak = True
+            if unlinked_bak:
+                _fsync_dir(out_dir)
+            if need_mig_cleanup:
+                media_to_device.finalize_apmem_file_migration(
+                    out_dir,
+                    _locked=True,
+                    _dir_synced=True,
+                    _skip_txn_scan=True,
+                    sync_dir_fn=_fsync_dir,
+                )
+            if txn_created:
+                txn_path.unlink(missing_ok=True)
+                _fsync_dir(out_dir)
     finally:
         if stage_cwx is not None:
             stage_cwx.unlink(missing_ok=True)
@@ -1518,6 +1712,148 @@ int main(int argc, char **argv) {
         )
         line = res.stdout.strip()
         assert "C_INTEROP_OK" in line, f"Unexpected C test output: {line}"
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            mp3_enc = subprocess.run(
+                [ffmpeg_bin, "-hide_banner", "-encoders"],
+                check=False, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            )
+            if "libmp3lame" in (mp3_enc.stdout or ""):
+                rec_ns_dir = sd_mnt / "record-ns"
+                wav_prev = rec_ns_dir / "meeting_demo.wav"
+                wav_prev_sz = wav_prev.stat().st_size & 0xFFFFFFFF
+                # Seed an autoplay .autoplay.state bookmark + focus on meeting_demo.wav before MP3 replacement
+                st_img = bytearray(media_to_device._APMEM_FILE_BYTES)
+                sec0 = bytearray(512)
+                sec0[8] = 0
+                media_to_device._apmem_hdr_set_focus(sec0, "meeting_demo.wav")
+                media_to_device._apmem_sec_seal(sec0, 0, 1)
+                st_img[0:512] = sec0
+                wh = media_to_device._apmem_name_hash("meeting_demo.wav")
+                wlsec = media_to_device._apmem_slot_lsec(wh)
+                wsec = bytearray(512)
+                wsec[8] = wlsec
+                media_to_device._apmem_slot_set(wsec, wh, wav_prev_sz, 314, 1)
+                media_to_device._apmem_sec_seal(wsec, wlsec, 2)
+                st_img[wlsec * 1024 : wlsec * 1024 + 512] = wsec
+                state_p = rec_ns_dir / ".autoplay.state"
+                state_p.write_bytes(bytes(st_img))
+
+                # Verify convert_cassini() rejects undecodable 16 kHz / 48 kbps MP3 payloads (big_values=511)
+                # end-to-end before moving/deleting existing WAV, CWX, or .autoplay.state:
+                keep_wav_bytes = wav_prev.read_bytes()
+                keep_cwx_bytes = (rec_ns_dir / "meeting_demo.cwx").read_bytes()
+                keep_state_bytes = state_p.read_bytes()
+                orig_cas_enc_mp3 = globals()["encode_mp3_mono_16k_with_ffmpeg"]
+                globals()["encode_mp3_mono_16k_with_ffmpeg"] = (
+                    lambda *_a, **_kw: (b"\xff\xf3\x68\xc0" + b"\xff" * 212) * 2
+                )
+                try:
+                    cas_rejected_bad = False
+                    try:
+                        convert_cassini(
+                            ogg_path, output_dir=rec_ns_dir, wav_in=wav_in_path, mp3=True, bitrate="48k", overwrite=True
+                        )
+                    except ValueError as exc:
+                        assert "big_values" in str(exc)
+                        cas_rejected_bad = True
+                    assert cas_rejected_bad
+                finally:
+                    globals()["encode_mp3_mono_16k_with_ffmpeg"] = orig_cas_enc_mp3
+                assert wav_prev.read_bytes() == keep_wav_bytes
+                assert (rec_ns_dir / "meeting_demo.cwx").read_bytes() == keep_cwx_bytes
+                assert state_p.read_bytes() == keep_state_bytes
+                assert not (rec_ns_dir / "meeting_demo.mp3").exists()
+                assert not (rec_ns_dir / media_to_device._apmem_txn_name("meeting_demo")).exists()
+
+                # Fault check: barrier failure + source-restoration failure preserves .mp3, .openfw_bak, and journal
+                cas_bak_p = rec_ns_dir / media_to_device._apmem_bak_name("meeting_demo.wav")
+                orig_cas_fsync = globals()["_fsync_dir"]
+                orig_cas_replace = Path.replace
+                cas_fail_barrier = [True]
+                cas_fail_restore = [True]
+
+                def _cas_fail_fsync(p_d: Path) -> None:
+                    if p_d == rec_ns_dir and cas_fail_barrier[0] and cas_bak_p.exists():
+                        cas_fail_barrier[0] = False
+                        raise OSError("cassini injected barrier failure")
+                    orig_cas_fsync(p_d)
+
+                def _cas_fail_rep(self_p: Path, target_p: Path) -> Path:
+                    if cas_fail_restore[0] and self_p == cas_bak_p and target_p == wav_prev:
+                        raise OSError("cassini injected restore failure")
+                    return orig_cas_replace(self_p, target_p)
+
+                globals()["_fsync_dir"] = _cas_fail_fsync
+                Path.replace = _cas_fail_rep  # type: ignore[method-assign]
+                try:
+                    cas_failed = False
+                    try:
+                        convert_cassini(
+                            ogg_path, output_dir=rec_ns_dir, wav_in=wav_in_path, mp3=True, bitrate="48k", overwrite=True
+                        )
+                    except OSError as exc:
+                        assert "cassini injected barrier failure" in str(exc)
+                        cas_failed = True
+                    assert cas_failed
+                    assert cas_bak_p.exists() and (rec_ns_dir / "meeting_demo.mp3").exists()
+                finally:
+                    Path.replace = orig_cas_replace  # type: ignore[method-assign]
+                    globals()["_fsync_dir"] = orig_cas_fsync
+
+                # Next run self-recovers the incomplete rollback and then migrates meeting_demo.wav -> meeting_demo.mp3!
+                rc_mp3 = main([str(ogg_path), "--mount", str(sd_mnt), "--wav-in", str(wav_in_path), "--mp3", "--bitrate", "48k", "--overwrite"])
+                assert rc_mp3 == 0
+                mp3_out_p = rec_ns_dir / "meeting_demo.mp3"
+                assert mp3_out_p.is_file()
+                assert not wav_prev.exists()
+                assert (rec_ns_dir / "meeting_demo.cwx").is_file()
+
+                # Also verify convert_cassini() rejects undecodable 16 kHz / 48 kbps MP3 payloads (big_values=511)
+                # end-to-end before moving/deleting existing audio, CWX, or .autoplay.state:
+                keep_mp3_bytes = mp3_out_p.read_bytes()
+                keep_cwx_bytes = (rec_ns_dir / "meeting_demo.cwx").read_bytes()
+                keep_state_bytes = state_p.read_bytes()
+                orig_cas_enc_mp3 = globals()["encode_mp3_mono_16k_with_ffmpeg"]
+                globals()["encode_mp3_mono_16k_with_ffmpeg"] = (
+                    lambda *_a, **_kw: (b"\xff\xf3\x68\xc0" + b"\xff" * 212) * 2
+                )
+                try:
+                    cas_rejected_bad = False
+                    try:
+                        convert_cassini(
+                            ogg_path, output_dir=rec_ns_dir, wav_in=wav_in_path, mp3=True, bitrate="48k", overwrite=True
+                        )
+                    except ValueError as exc:
+                        assert "big_values" in str(exc)
+                        cas_rejected_bad = True
+                    assert cas_rejected_bad
+                finally:
+                    globals()["encode_mp3_mono_16k_with_ffmpeg"] = orig_cas_enc_mp3
+                assert mp3_out_p.read_bytes() == keep_mp3_bytes
+                assert (rec_ns_dir / "meeting_demo.cwx").read_bytes() == keep_cwx_bytes
+                assert state_p.read_bytes() == keep_state_bytes
+                assert not (rec_ns_dir / media_to_device._apmem_txn_name("meeting_demo")).exists()
+
+                # Verify exact-identity bookmark (314) + focus migrated to meeting_demo.mp3 and WAV slot cleared
+                post_img = state_p.read_bytes()
+                c0, _ = media_to_device._apmem_pick_copy(post_img[0:1024], 0)
+                assert c0 >= 0
+                s0 = post_img[512:1024] if c0 == 1 else post_img[0:512]
+                assert media_to_device._apmem_hdr_get_focus(s0) == "meeting_demo.mp3"
+                assert struct.unpack_from("<H", s0, media_to_device._APMEM_OFF_MIG_JOURNAL)[0] == media_to_device._APMEM_MIG_IDLE
+                mh = media_to_device._apmem_name_hash("meeting_demo.mp3")
+                mlsec = media_to_device._apmem_slot_lsec(mh)
+                cm, _ = media_to_device._apmem_pick_copy(post_img[mlsec * 1024 : (mlsec + 1) * 1024], mlsec)
+                assert cm >= 0
+                sm = post_img[mlsec * 1024 + (512 if cm == 1 else 0) : mlsec * 1024 + (1024 if cm == 1 else 512)]
+                assert media_to_device._apmem_slot_get(sm, mh, mp3_out_p.stat().st_size & 0xFFFFFFFF) == 314
+                cw, _ = media_to_device._apmem_pick_copy(post_img[wlsec * 1024 : (wlsec + 1) * 1024], wlsec)
+                assert cw >= 0
+                sw = post_img[wlsec * 1024 + (512 if cw == 1 else 0) : wlsec * 1024 + (1024 if cw == 1 else 512)]
+                assert media_to_device._apmem_slot_get(sw, wh, wav_prev_sz) is None
+
         print(f"PASSED ({line})")
     return 0
 
@@ -1544,10 +1880,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Auto-detect mounted OpenFW SD card, provision it, and write into /record-ns/",
     )
     ap.add_argument("--transcript", default=None, help="Transcript ID to export")
-    ap.add_argument("--pcm", action="store_true", help="Write 16-bit PCM WAV instead of IMA-ADPCM")
+    fmt_grp = ap.add_mutually_exclusive_group()
+    fmt_grp.add_argument("--pcm", action="store_true", help="Write 16-bit PCM WAV instead of IMA-ADPCM")
+    fmt_grp.add_argument("--mp3", action="store_true", help="Write 16 kHz mono MPEG Layer III .mp3 instead of IMA-ADPCM WAV")
+    ap.add_argument("--bitrate", default=None, help="MP3 bitrate for --mp3 (default: 48k at 16 kHz mono)")
     ap.add_argument("--wav-in", type=Path, default=None, help="Pre-decoded 16 kHz mono WAV audio source")
-    ap.add_argument("--cwx-only", action="store_true", help="Write only .cwx (skip .wav)")
-    ap.add_argument("--overwrite", action="store_true", help="Overwrite existing .wav/.cwx outputs")
+    ap.add_argument("--cwx-only", action="store_true", help="Write only .cwx (skip .wav/.mp3)")
+    ap.add_argument("--overwrite", action="store_true", help="Overwrite existing .wav/.mp3/.cwx outputs")
     ap.add_argument("--self-test", action="store_true", help="Run built-in verification suite")
     args = ap.parse_args(argv)
 
@@ -1555,6 +1894,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_self_test()
     if args.input is None:
         ap.error("input file is required unless --self-test is specified")
+
+    if args.bitrate is not None and not args.mp3:
+        ap.error("--bitrate requires --mp3")
 
     out_dir = args.output_dir
     if args.mount is not None or args.to_device:
@@ -1579,15 +1921,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sd_provision.provision_sd_dir(mount_root, create_root=False)
         out_dir = mount_root / "record-ns"
 
-    wav_path, cwx_path = convert_cassini(
-        args.input,
-        output_dir=out_dir,
-        transcript_id=args.transcript,
-        pcm=args.pcm,
-        wav_in=args.wav_in,
-        cwx_only=args.cwx_only,
-        overwrite=args.overwrite,
-    )
+    try:
+        wav_path, cwx_path = convert_cassini(
+            args.input,
+            output_dir=out_dir,
+            transcript_id=args.transcript,
+            pcm=args.pcm,
+            mp3=args.mp3,
+            bitrate=args.bitrate,
+            wav_in=args.wav_in,
+            cwx_only=args.cwx_only,
+            overwrite=args.overwrite,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if wav_path is not None:
         print(f"Wrote {wav_path} ({wav_path.stat().st_size} bytes)")
     print(f"Wrote {cwx_path} ({cwx_path.stat().st_size} bytes)")

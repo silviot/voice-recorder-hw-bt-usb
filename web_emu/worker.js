@@ -54,6 +54,8 @@ let sabDac = null;
 
 let savedSdImage = null;
 let pendingDownloadName = null;
+let pendingUploads = [];
+let uploadWaitNotified = false;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -221,22 +223,98 @@ function runSession(keepSd) {
     flushUart();
   };
 
+  const emitFileList = () => {
+    ensureViews();
+    const n = inst.exports.wasm_list_records();
+    const text = textDecoder.decode(wasmU8.subarray(xferPtr, xferPtr + n));
+    const files = text
+      .split("\n")
+      .filter((l) => l.includes("\t"))
+      .map((l) => {
+        const [name, sz] = l.split("\t");
+        return { name, size: parseInt(sz, 10) || 0 };
+      });
+    self.postMessage({ type: "files", files });
+  };
+
+  const servicePendingUploads = () => {
+    if (pendingUploads.length === 0) return;
+    if (!inst.exports.wasm_import_file_begin || !inst.exports.wasm_sd_can_import) {
+      pendingUploads = [];
+      return;
+    }
+    if (inst.exports.wasm_sd_can_import() !== 1) {
+      if (!uploadWaitNotified) {
+        uploadWaitNotified = true;
+        self.postMessage({
+          type: "uart",
+          text: "[EMU] Import queued — stop playback or recording so microSD can be updated safely.\n",
+        });
+      }
+      return;
+    }
+    uploadWaitNotified = false;
+    ensureViews();
+    let attemptedCount = 0;
+    while (pendingUploads.length > 0) {
+      const item = pendingUploads.shift();
+      const dirBytes = textEncoder.encode(item.dir);
+      const nameBytes = textEncoder.encode(item.name);
+      if (dirBytes.length + nameBytes.length > 65536) continue;
+      attemptedCount++;
+      wasmXfer.set(dirBytes, 0);
+      wasmXfer.set(nameBytes, dirBytes.length);
+      if (inst.exports.wasm_import_file_begin(dirBytes.length, nameBytes.length) !== 0) {
+        self.postMessage({
+          type: "uart",
+          text: `[EMU] Failed to stage ${item.dir}/${item.name} on virtual microSD.\n`,
+        });
+        continue;
+      }
+      let ok = true;
+      let off = 0;
+      while (off < item.bytes.length) {
+        const chunkLen = Math.min(65536, item.bytes.length - off);
+        wasmXfer.set(item.bytes.subarray(off, off + chunkLen), 0);
+        if (inst.exports.wasm_import_file_write(chunkLen) !== 0) {
+          ok = false;
+          break;
+        }
+        off += chunkLen;
+      }
+      if (ok) {
+        if (inst.exports.wasm_import_file_end() !== 0) {
+          ok = false;
+        }
+      } else if (inst.exports.wasm_import_file_abort) {
+        inst.exports.wasm_import_file_abort();
+      }
+      if (ok) {
+        self.postMessage({
+          type: "uart",
+          text: `[EMU] Imported ${item.dir}/${item.name} (${(item.bytes.length / 1024).toFixed(1)} KB)\n`,
+        });
+      } else {
+        self.postMessage({
+          type: "uart",
+          text: `[EMU] Write error importing ${item.dir}/${item.name} (card full? existing file preserved).\n`,
+        });
+      }
+    }
+    if (attemptedCount > 0 && inst.exports.wasm_notify_sd_changed) {
+      inst.exports.wasm_notify_sd_changed();
+      emitFileList();
+    }
+  };
+
   const serviceHostCommands = () => {
+    servicePendingUploads();
     const cmd = Atomics.exchange(ctrl, CTRL_CMD, 0);
     if (cmd === 0) return;
     ensureViews();
 
     if (cmd === 1) {
-      const n = inst.exports.wasm_list_records();
-      const text = textDecoder.decode(wasmU8.subarray(xferPtr, xferPtr + n));
-      const files = text
-        .split("\n")
-        .filter((l) => l.includes("\t"))
-        .map((l) => {
-          const [name, sz] = l.split("\t");
-          return { name, size: parseInt(sz, 10) || 0 };
-        });
-      self.postMessage({ type: "files", files });
+      emitFileList();
     } else if (cmd === 2 && pendingDownloadName) {
       const name = pendingDownloadName;
       pendingDownloadName = null;
@@ -452,6 +530,25 @@ self.onmessage = async (ev) => {
     Atomics.store(ctrl, CTRL_CMD, 2);
     Atomics.add(ctrl, CTRL_WAKE_SEQ, 1);
     Atomics.notify(ctrl, CTRL_WAKE_SEQ);
+    return;
+  }
+  if (msg.type === "upload") {
+    if (Array.isArray(msg.files)) {
+      for (const f of msg.files) {
+        if (f && f.dir && f.name && f.buffer) {
+          pendingUploads.push({
+            dir: String(f.dir),
+            name: String(f.name),
+            bytes: new Uint8Array(f.buffer),
+          });
+        }
+      }
+      uploadWaitNotified = false;
+      if (ctrl) {
+        Atomics.add(ctrl, CTRL_WAKE_SEQ, 1);
+        Atomics.notify(ctrl, CTRL_WAKE_SEQ);
+      }
+    }
     return;
   }
   if (msg.type !== "init") return;

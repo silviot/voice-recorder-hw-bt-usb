@@ -17,12 +17,12 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 <body>
 <div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
 <h1><code>/record/</code> — Device Recordings &amp; Phone Sync</h1>
-<p>This folder stores recordings created on the device (<code>REC_0001.wav</code>, …) along with their phone-synced timed transcripts (<code>REC_0001.cwx</code>).</p>
+<p>This folder stores recordings created on the device (<code>REC_0001.wav</code>, …), optional phone-uploaded compressed replacements (<code>REC_0001.mp3</code>), and synced timed transcripts (<code>REC_0001.cwx</code>).</p>
 <ul>
 <li><strong>Home &rarr; Recordings:</strong> Merged flat with <a href="../record-ns/README.html"><code>/record-ns/</code></a> and sorted strictly by modification timestamp (newest first).</li>
-<li><strong>Phone Sync (<code>+XREC</code>):</strong> The companion phone app lists (<code>+XREC:LS</code>), downloads (<code>+XREC:GET</code>), and uploads transcripts (<code>+XREC:PUT</code>) strictly within <code>/record/</code>.</li>
-<li><strong>USB Sync:</strong> <code>python3 tools/usb_sync.py</code> archives recordings and <code>.cwx</code> sidecars from <code>/record/</code> with SHA-256 verification.</li>
-<li><strong>Deletion:</strong> Holding <code>OK</code> on a recording in <strong>Files</strong> deletes both the <code>.wav</code> and its matching <code>.cwx</code>.</li>
+<li><strong>Phone Sync (<code>+XREC</code>):</strong> The companion phone app lists (<code>+XREC:LS</code>), downloads (<code>+XREC:GET</code>/<code>GETZ</code>), uploads transcripts (<code>REC,&lt;stem&gt;.cwx</code>), and can push compressed MP3 replacements (<code>REC,&lt;stem&gt;.mp3</code>, preserving the original timestamp and resume position) before deleting the lossless <code>.wav</code>.</li>
+<li><strong>USB Sync:</strong> <code>python3 tools/usb_sync.py</code> archives <code>.wav</code>/<code>.mp3</code> recordings and <code>.cwx</code> sidecars from <code>/record/</code> with SHA-256 verification.</li>
+<li><strong>Deletion:</strong> Holding <code>OK</code> on a recording in <strong>Files</strong> deletes the audio file and its matching <code>.cwx</code>.</li>
 </ul>
 <p>To keep external or pre-transcribed audio (such as <code>cassini_to_device.py</code> exports) out of Bluetooth phone sync while still showing them in <strong>Recordings</strong>, place them in <a href="../record-ns/README.html"><code>/record-ns/</code></a> instead.</p>
 </body>

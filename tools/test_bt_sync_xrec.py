@@ -228,11 +228,13 @@ class FakeDevice:
     """Reactive stand-in for the RFCOMM socket: sendall() feeds a small model of the open_fw +XREC PUT/GETS
     handlers, recv() pops queued replies (TIMEOUT or an empty queue raises socket.timeout)."""
 
-    def __init__(self, files=None, old_fw=False, putend_idempotent=True, getz=True):
+    def __init__(self, files=None, old_fw=False, putend_idempotent=True, getz=True, mp3=True):
         self.files = dict(files or {})          # "/record/NAME" -> bytes (what the card holds)
         self.old_fw = old_fw                    # no REC target (ERR,ARG) and payload fed to the line parser
         self.putend_idempotent = putend_idempotent
         self.getz = getz
+        self.mp3 = mp3 and not old_fw
+        self.corrupt_ls_size_for = {}           # NAME -> reported LS size override
         self.inbuf = bytearray()
         self.out = []                           # queued recv() items: bytes or TIMEOUT
         self.put_sends = []                     # (offset, len) of every PUT header received
@@ -258,6 +260,8 @@ class FakeDevice:
         self.gets_bytes = 0
         self.getz_wire_bytes = 0
         self.dels = 0
+        self.force_putend_fmt_err = False
+        self.corrupt_after_putend = False
 
     # --- socket API ---
     def settimeout(self, t):
@@ -311,7 +315,9 @@ class FakeDevice:
                 self.inbuf[0:0] = payload
             return
         name = tgt[4:]
-        if not re.fullmatch(r"[\x20-\x7e]{1,26}\.[cC][wW][xX]", name) or name.startswith("."):
+        is_cwx = bool(re.fullmatch(r"[\x20-\x7e]{1,26}\.[cC][wW][xX]", name)) and not name.startswith(".")
+        is_mp3 = self.mp3 and bool(re.fullmatch(r"[\x20-\x7e]{1,26}\.[mM][pP]3", name)) and not name.startswith(".")
+        if not (is_cwx or is_mp3):
             self._reply("+XREC:ERR,NAME")
             return
         if off in self.corrupt_put_at:
@@ -331,8 +337,14 @@ class FakeDevice:
             self._put_ok(off, ln)
             return
         if off == 0:
-            wav = "/record/" + name[:-4] + ".wav"
-            if not any(k.lower() == wav.lower() for k in self.files):
+            stem = name[:-4]
+            if is_mp3 and self.recording and stem.lower() == "rec_0001":
+                self._reply("+XREC:ERR,BUSY")
+                return
+            wav = "/record/" + stem + ".wav"
+            mp3_p = "/record/" + stem + ".mp3"
+            has_src = any(k.lower() == wav.lower() or (self.mp3 and k.lower() == mp3_p.lower()) for k in self.files)
+            if not has_src:
                 self._reply("+XREC:ERR,NOENT")
                 return
             self.staged = [name, bytearray()]
@@ -351,12 +363,27 @@ class FakeDevice:
 
     def _cmd(self, line):
         if line == "+XREC:PING":
-            caps = "" if self.old_fw else (",live=1,lst=1,sync=1,getz=1" if self.getz else ",live=1,lst=1,sync=1")
+            if self.old_fw:
+                caps = ""
+            else:
+                caps = ",live=1,lst=1,sync=1"
+                if self.getz:
+                    caps += ",getz=1"
+                if self.mp3:
+                    caps += ",mp3=1"
             self._reply(f"+XREC:PONG,openfw_v5,v5,bound=1,auth=1,pair=0{caps}")
         elif line == "+XREC:PUTEND":
             if self.staged:
                 name, data = self.staged
-                self.files["/record/" + name] = bytes(data)
+                if name.lower().endswith(".mp3"):
+                    if self.force_putend_fmt_err or len(data) < 24 or not (data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
+                        self.staged, self.last = None, None
+                        self._reply("+XREC:ERR,FMT")
+                        return
+                committed_bytes = bytearray(data)
+                if self.corrupt_after_putend and committed_bytes:
+                    committed_bytes[-1] ^= 0xFF
+                self.files["/record/" + name] = bytes(committed_bytes)
                 self.staged, self.last = None, None
                 self.done_total = len(data) if self.putend_idempotent else None
                 total = len(data)
@@ -373,7 +400,9 @@ class FakeDevice:
         elif line == "+XREC:LS":
             for k, v in self.files.items():
                 if k.startswith("/record/"):
-                    self._reply(f"+XREC:F,{len(v)},{k[len('/record/'):]}")
+                    fn = k[len("/record/"):]
+                    sz = self.corrupt_ls_size_for.get(fn, len(v))
+                    self._reply(f"+XREC:F,{sz},{fn}")
             self._reply("+XREC:END")
         elif line == "+XREC:LS,T":
             if self.old_fw:
@@ -412,7 +441,27 @@ class FakeDevice:
             self._reply("+XREC:RTC,2026-11-25 10:00:00,2")
         elif line.startswith("+XREC:DEL,"):
             self.dels += 1
-            self._reply("+XREC:ERR,DEL")
+            del_name = line[len("+XREC:DEL,") :]
+            want_k = ("/record/" + del_name).lower()
+            hit_k = next((k for k in self.files if k.lower() == want_k), None)
+            if hit_k is None:
+                self._reply("+XREC:ERR,DEL")
+            else:
+                del self.files[hit_k]
+                if hit_k.lower().endswith((".wav", ".mp3")):
+                    stem_l = Path(hit_k).stem.lower()
+                    has_sib = any(
+                        Path(k).stem.lower() == stem_l and k.lower().endswith((".wav", ".mp3"))
+                        for k in self.files
+                    )
+                    if not has_sib:
+                        cwx_k = next(
+                            (k for k in self.files if Path(k).stem.lower() == stem_l and k.lower().endswith(".cwx")),
+                            None,
+                        )
+                        if cwx_k is not None:
+                            del self.files[cwx_k]
+                self._reply("+XREC:OK,DEL")
         elif line == "+XREC:RECSTART":
             self.recording = True
             self._reply("+XREC:OK,RECSTART,REC_0001.wav")
@@ -622,7 +671,7 @@ def test_put_errors(td: Path) -> None:
 
     # no recording for that stem
     dev = FakeDevice({})
-    expect_raises(lambda: client_for(dev).upload_cwx(src, "REC_0009.cwx"), "no matching .wav")
+    expect_raises(lambda: client_for(dev).upload_cwx(src, "REC_0009.cwx"), "no matching recording")
 
     # refused header (ERR,NAME from the device): resync with CR + PING, the session stays usable
     dev = FakeDevice({"/record/REC_0001.wav": b"w"})
@@ -1027,6 +1076,190 @@ def test_getz_download_resume_stop_and_fallback(td: Path) -> None:
     print("[PASS] bt_sync +XREC:GETZ: 256 KiB/16 KiB windows, sector align, shrunk END, GETZ,STOP + \\r\\n drain, GETS fallback, --no-getz")
 
 
+def test_upload_rec_mp3_and_safe_delete_wav(td: Path) -> None:
+    mp3_frame = b"\xff\xf3\x48\xc4" + (b"\x00" * 140)  # 144-byte MPEG-2 16 kHz mono 32 kbps frame
+    mp3_payload = mp3_frame * 8  # 1,152 bytes (multi-chunk)
+    mp3_file = td / "REC_0007.mp3"
+    mp3_file.write_bytes(mp3_payload)
+
+    # 1) Happy path with delete_wav=True: validates all frames, uploads, confirms LS + SHA-256 readback, deletes .wav
+    dev = FakeDevice({"/record/REC_0007.wav": b"RIFF" + b"0" * 4000, "/record/REC_0007.cwx": cwx_bytes(200)})
+    c = client_for(dev)
+    c.ping()
+    assert c.mp3_supported is True
+    n, deleted = c.upload_rec_mp3(mp3_file, "REC_0007.mp3", delete_wav=True)
+    assert n == len(mp3_payload) and deleted == "REC_0007.wav"
+    assert "/record/REC_0007.wav" not in dev.files
+    assert dev.files["/record/REC_0007.mp3"] == mp3_payload
+    assert "/record/REC_0007.cwx" in dev.files
+
+    # 2) Firmware without mp3=1 refuses immediately without sending PUT or touching .wav
+    dev_nomp3 = FakeDevice({"/record/REC_0007.wav": b"RIFF_KEEP"}, mp3=False)
+    c_nomp3 = client_for(dev_nomp3)
+    c_nomp3.ping()
+    assert c_nomp3.mp3_supported is False
+    expect_raises(
+        lambda: c_nomp3.upload_rec_mp3(mp3_file, "REC_0007.mp3", delete_wav=True),
+        "does not advertise mp3=1",
+    )
+    assert dev_nomp3.put_sends == [] and dev_nomp3.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a) Valid 70-frame prefix followed by corruption beyond frame 64 is rejected BEFORE PUT; .wav untouched
+    tail_corrupt = td / "tail_corrupt.mp3"
+    tail_corrupt.write_bytes(mp3_frame * 70 + b"\x33" * 144)
+    dev_tc = FakeDevice({"/record/REC_0007.wav": b"RIFF_KEEP"})
+    c_tc = client_for(dev_tc)
+    c_tc.ping()
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(tail_corrupt, "REC_0007.mp3", delete_wav=True),
+        "corrupt or mismatched MPEG frame",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-ii) Partial trailing 3rd frame (2 valid frames + 32-byte truncated header) is rejected BEFORE PUT
+    trunc_tail = td / "trunc_tail.mp3"
+    trunc_tail.write_bytes(mp3_frame * 2 + mp3_frame[:32])
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(trunc_tail, "REC_0007.mp3", delete_wav=True),
+        "corrupt or mismatched MPEG frame",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-iii) Frame 0 referencing unavailable bit-reservoir bytes (main_data_begin > 0) is rejected BEFORE PUT
+    bad_res_f0 = bytearray(mp3_frame)
+    bad_res_f0[4] = 0x10  # MPEG-2 main_data_begin = 16 bytes with 0 reservoir available
+    bad_res = td / "bad_res.mp3"
+    bad_res.write_bytes(bytes(bad_res_f0) + mp3_frame)
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(bad_res, "REC_0007.mp3", delete_wav=True),
+        "bit-reservoir underflow",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-iv) Layer-III granule whose scalefactor bits exceed part_23_length=0 is rejected BEFORE PUT
+    bad_scf_f0 = bytearray(mp3_frame)
+    # MPEG-2 mono side-info (9 B at offsets 4..12): mdb=0 (8b), priv=0 (1b), p23=0 (12b), big_v=0 (9b),
+    # gain=0 (8b), scalefac_compress=1 (9b at bit 38..46 -> byte 4+5 = 9, bit 1 -> 0x02 -> scf_size != 0 while p23=0)
+    bad_scf_f0[9] = 0x02
+    bad_scf = td / "bad_scf.mp3"
+    bad_scf.write_bytes(bytes(bad_scf_f0) + mp3_frame)
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(bad_scf, "REC_0007.mp3", delete_wav=True),
+        "scalefactor/Huffman bits exceed part_23_length",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-v) Incomplete Layer-III Huffman codeword (big_values=1, table 1, part_23_length=1, payload bit '0') rejected BEFORE PUT
+    bad_huff_f0 = bytearray(144)
+    bad_huff_f0[0:4] = b"\xff\xf3\x48\xc4"
+    bad_huff_f0[6] = 0x08   # part_23_length = 1
+    bad_huff_f0[7] = 0x04   # big_values = 1
+    bad_huff_f0[10] = 0x08  # table_select[0] = 1
+    bad_huff_f0[13] = 0x00  # bit '0' -> 3-bit code in table 1, truncated by part_23_length=1
+    bad_huff = td / "bad_huff.mp3"
+    bad_huff.write_bytes(bytes(bad_huff_f0) + mp3_frame)
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(bad_huff, "REC_0007.mp3", delete_wav=True),
+        "truncated Layer-III Huffman",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-vi) Fake APEv2 footer (claiming has_header=1, ape_sz=32) disguising a 32-byte partial 3rd frame rejected BEFORE PUT
+    fake_ape_ftr = b"APETAGEX" + struct.pack("<IIII", 2000, 32, 0, 0x80000000) + b"\x00" * 8
+    fake_ape = td / "fake_ape.mp3"
+    fake_ape.write_bytes(mp3_frame * 2 + mp3_frame[:32] + fake_ape_ftr)
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(fake_ape, "REC_0007.mp3", delete_wav=True),
+        "corrupt or mismatched MPEG frame",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-vii) Layer-I 12-sample-group overrun (two 32-byte FF FF 14 C0 frames with first alloc nibble 0xE:
+    #         134 alloc/scf bits + 12*15=180 sample bits = 314 > 224 payload bits) rejected BEFORE PUT
+    bad_l1_frame = b"\xff\xff\x14\xc0\xe0" + b"\x00" * 27
+    bad_l1_12g = td / "bad_l1_12g.mp3"
+    bad_l1_12g.write_bytes(bad_l1_frame * 2)
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(bad_l1_12g, "REC_0007.mp3", delete_wav=True),
+        "Layer-1 subband samples overrun frame",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-viii) Frame-boundary-truncated Xing stream (144 B Xing frame advertising 12 frames + only 2 frames) rejected BEFORE PUT
+    xing_12_hdr = bytearray(144)
+    xing_12_hdr[0:4] = b"\xff\xf3\x48\xc4"
+    xing_12_hdr[13:17] = b"Xing"
+    xing_12_hdr[20] = 0x01
+    xing_12_hdr[24] = 12
+    trunc_xing = td / "trunc_xing.mp3"
+    trunc_xing.write_bytes(bytes(xing_12_hdr) + mp3_frame * 2)
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(trunc_xing, "REC_0007.mp3", delete_wav=True),
+        "does not match Xing/VBRI header",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3a-ix) Metadata-only 144 B Xing file with ZERO following audio frames (both decl_frames=12 and xflags=0) rejected BEFORE PUT
+    only_xing_12 = td / "only_xing_12.mp3"
+    only_xing_12.write_bytes(bytes(xing_12_hdr))
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(only_xing_12, "REC_0007.mp3", delete_wav=True),
+        "zero playable audio frames",
+    )
+    xing_0_hdr = bytearray(xing_12_hdr)
+    xing_0_hdr[20] = 0x00
+    xing_0_hdr[24] = 0x00
+    only_xing_0 = td / "only_xing_0.mp3"
+    only_xing_0.write_bytes(bytes(xing_0_hdr))
+    expect_raises(
+        lambda: c_tc.upload_rec_mp3(only_xing_0, "REC_0007.mp3", delete_wav=True),
+        "zero playable audio frames",
+    )
+    assert dev_tc.put_sends == [] and dev_tc.files["/record/REC_0007.wav"] == b"RIFF_KEEP"
+
+    # 3b) Device PUTEND rejection (+XREC:ERR,FMT) preserves lossless .wav
+    dev_fmt = FakeDevice({"/record/REC_0007.wav": b"RIFF_KEEP"})
+    dev_fmt.force_putend_fmt_err = True
+    c_fmt = client_for(dev_fmt)
+    c_fmt.ping()
+    expect_raises(
+        lambda: c_fmt.upload_rec_mp3(mp3_file, "REC_0007.mp3", delete_wav=True),
+        "invalid or unsupported MP3",
+        "ERR,FMT",
+    )
+    assert dev_fmt.files["/record/REC_0007.wav"] == b"RIFF_KEEP" and "/record/REC_0007.mp3" not in dev_fmt.files
+
+    # 4a) LS size mismatch after PUTEND -> MUST refuse to delete lossless .wav!
+    dev_ls = FakeDevice({"/record/REC_0007.wav": b"RIFF_KEEP"})
+    dev_ls.corrupt_ls_size_for["REC_0007.mp3"] = len(mp3_payload) - 1
+    c_ls = client_for(dev_ls)
+    c_ls.ping()
+    expect_raises(
+        lambda: c_ls.upload_rec_mp3(mp3_file, "REC_0007.mp3", delete_wav=True),
+        "Refusing to delete lossless WAV",
+    )
+    assert dev_ls.files["/record/REC_0007.wav"] == b"RIFF_KEEP" and dev_ls.dels == 0
+
+    # 4b) Readback SHA-256 mismatch after PUTEND (even with matching LS size) -> MUST refuse to delete lossless .wav!
+    dev_sha = FakeDevice({"/record/REC_0007.wav": b"RIFF_KEEP"})
+    dev_sha.corrupt_after_putend = True
+    c_sha = client_for(dev_sha)
+    c_sha.ping()
+    expect_raises(
+        lambda: c_sha.upload_rec_mp3(mp3_file, "REC_0007.mp3", delete_wav=True),
+        "readback SHA-256 mismatch",
+    )
+    assert dev_sha.files["/record/REC_0007.wav"] == b"RIFF_KEEP" and dev_sha.dels == 0
+
+    # 5) Local format & name guards
+    wav_disguised = td / "fake.mp3"
+    wav_disguised.write_bytes(b"RIFF" + b"\x00" * 64)
+    expect_raises(lambda: c.upload_rec_mp3(wav_disguised, "REC_0007.mp3"), "not an MP3 stream")
+    for bad_name in ("REC_0007.wav", "REC_0007.cwx", ".hidden.mp3", "a/b.mp3", "x" * 27 + ".mp3", "bad .mp3"):
+        expect_raises(lambda bn=bad_name: c.upload_rec_mp3(mp3_file, bn), "invalid MP3 name")
+    print("[PASS] bt_sync upload_rec_mp3: full-stream validate, PUT+PUTEND+LS+SHA256 readback before DEL .wav, ERR,FMT safety")
+
+
 def main() -> int:
     test_xrez_codec_roundtrip_and_malformed()
     with tempfile.TemporaryDirectory(prefix="test_bt_sync_xrec_") as t:
@@ -1036,6 +1269,7 @@ def main() -> int:
         test_get_burst_eof(td)
         test_sync_while_recording(td)
         test_getz_download_resume_stop_and_fallback(td)
+        test_upload_rec_mp3_and_safe_delete_wav(td)
     test_bench_dbg_and_load()
     print("bt_sync +XREC transfer tests: OK")
     return 0

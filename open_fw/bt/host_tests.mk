@@ -136,7 +136,7 @@ test-bt-xrec:
 	@mkdir -p $(BT_XREC_TEST_DIR)
 	$(HOST_CC) $(BT_CTRL_TEST_CFLAGS) $(BT_CTRL_BD_DEFS) $(BT_CTRL_BD_INCS) -DBT_XREC_TEST_HOOKS=1 \
 		-DOPENFW_BT_BENCH_IMAGE=1 \
-		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c src/bench_meas.c \
+		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/xrec_z.c src/mp3.c src/crypto.c src/exfat.c src/bench_meas.c \
 		-o $(BT_XREC_TEST_DIR)/test_bt_xrec
 	@# [26] streams GETS windows from a real exFAT volume (coalesced TX path)
 	dd if=/dev/zero of=$(BT_XREC_TEST_DIR)/xrec_tx.img bs=512 count=4096 status=none
@@ -146,7 +146,7 @@ test-bt-xrec:
 	@# the same session built as in a release image (no OPENFW_BT_BENCH_IMAGE: constant TX knobs, no bench counters or
 	@# overrides): [26] runs the release TX path itself; tests that need a bench override are compiled out (TB_BENCH)
 	$(HOST_CC) $(BT_CTRL_TEST_CFLAGS) $(BT_CTRL_BD_DEFS) $(BT_CTRL_BD_INCS) -DBT_XREC_TEST_HOOKS=1 \
-		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/xrec_z.c src/crypto.c src/exfat.c src/bench_meas.c \
+		tests/test_bt_xrec.c bt_port/bt_xrec_bluedroid.c src/xrec_proto.c src/xrec_z.c src/mp3.c src/crypto.c src/exfat.c src/bench_meas.c \
 		-o $(BT_XREC_TEST_DIR)/test_bt_xrec_rel
 	/usr/sbin/mkfs.exfat -q -b 4096 -c 4096 $(BT_XREC_TEST_DIR)/xrec_tx.img
 	$(BT_XREC_TEST_DIR)/test_bt_xrec_rel --exfat-img $(BT_XREC_TEST_DIR)/xrec_tx.img
@@ -207,7 +207,7 @@ test-bt-hp:
 	@# packet while the app task is descheduled (silicon 2026-11-25, docs/BT_A2DP_HP_SESSION.md)
 	$(BT_HP_CC) $(BT_CTRL_TEST_CFLAGS) $(BT_CTRL_BD_DEFS) $(BT_CTRL_BD_INCS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 \
 		-DAOUT_HOST_TEST -Iinclude -Isrc/ui tests/test_player_bt.c src/player.c src/audio_out.c bt_port/hp_sink.c \
-		src/ui/ui_i18n.c src/wav.c src/cwx.c -lm -o $(BT_HP_TEST_DIR)/test_player_bt
+		src/ui/ui_i18n.c src/wav.c src/mp3.c src/cwx.c -lm -o $(BT_HP_TEST_DIR)/test_player_bt
 	$(BT_HP_TEST_DIR)/test_player_bt
 	@# the RTOS self-test (T_HPCORE, test-qemu-bt) checks the ARM output against the same golden
 	python3 -c "import re,sys; a=re.search(r'HP_SELFTEST_GOLDEN (0x[0-9A-Fa-f]+)u', open('bt_port/hp_selftest.h').read()).group(1); \

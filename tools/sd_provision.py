@@ -43,12 +43,12 @@ SD_README_REL_PATHS: Tuple[str, ...] = (
 
 
 def validate_sdcard_skeleton(sdcard_dir: Path = DEFAULT_SDCARD_DIR) -> None:
-    """Verify all 6 README.html skeleton files exist and no .wav files are tracked in sdcard/."""
+    """Verify all 6 README.html skeleton files exist and no .wav/.mp3 files are tracked in sdcard/."""
     if not sdcard_dir.is_dir():
         raise FileNotFoundError(f"sdcard skeleton directory not found: {sdcard_dir}")
-    wavs = [p for p in sdcard_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".wav"]
+    wavs = [p for p in sdcard_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".wav", ".mp3")]
     if wavs:
-        raise ValueError(f"sdcard skeleton must not contain .wav files: {wavs}")
+        raise ValueError(f"sdcard skeleton must not contain .wav/.mp3 files: {wavs}")
     for rel in SD_README_REL_PATHS:
         p = sdcard_dir / rel
         if not p.is_file():

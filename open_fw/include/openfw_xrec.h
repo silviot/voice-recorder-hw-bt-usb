@@ -127,6 +127,16 @@ typedef struct {
     void     (*on_sync_state)(void *user, uint32_t pending, uint32_t eta_sec);
     void     (*on_rec_cwx)(void *user, const char *cwx_name, uint8_t tr_state);
     void     (*on_fs_change)(void *user);
+    void     (*wdt_kick)(void *user);
+    /* Optional two-stage replacement hooks when DEL removes <stem>.wav while <stem>.mp3 exists in dir:
+     *   - on_file_replace_prepare runs BEFORE exfat_delete_file (non-zero aborts DEL with +XREC:ERR,SDIO,
+     *     retaining the source WAV and its bookmark intact).
+     *   - on_file_replace_finalize runs AFTER exfat_delete_file (commits source slot cleanup when the WAV
+     *     was unlinked, or rolls back the prepared destination slot if deletion failed before unlinking). */
+    int      (*on_file_replace_prepare)(void *user, exfat_vol_t *vol, const char *dir,
+                                        const char *old_name, uint32_t old_size_tag,
+                                        const char *new_name, uint32_t new_size_tag);
+    int      (*on_file_replace_finalize)(void *user, exfat_vol_t *vol, const char *dir);
 } xrec_ops_t;
 
 /* Pacing counters (bench +XREC:DBG,PACE; tests). */
@@ -146,7 +156,7 @@ typedef enum {
     XREC_PUT_OTA  = 1,
     XREC_PUT_EXP  = 2,
     XREC_PUT_CAS  = 3,   /* CAS,<name>: /cassini/<name> */
-    XREC_PUT_REC  = 4,   /* REC,<stem>.cwx: transcript sidecar /record/<stem>.cwx (only .cwx names) */
+    XREC_PUT_REC  = 4,   /* REC,<stem>.cwx or REC,<stem>.mp3 into /record */
 } xrec_put_target_t;
 
 /* A file transfer kept shown this long after its last chunk: an app sync pauses between GETS bursts (and between
@@ -260,7 +270,11 @@ typedef struct {
     uint8_t        put_done_valid;
     uint8_t        put_rec_deleted;
     uint8_t        put_cwx_state;      /* 1 = words > 0, 2 = 0 words ("No speech") */
+    uint8_t        put_src_ext_mp3;    /* 0 = source at PUT REC offset 0 was .wav, 1 = .mp3 */
     uint32_t       put_done_total;
+    uint32_t       put_src_cluster;    /* source audio first_cluster at PUT REC offset 0 */
+    uint32_t       put_src_ts;         /* source audio DOS timestamp preserved on REC .mp3 commit */
+    uint64_t       put_src_size;       /* source audio byte size at PUT REC offset 0 */
 
     /* Transfer status (xrec_get_xfer): updated where GETS / PUT chunks move, read by the UI from the same task */
     uint8_t        xfer_valid;

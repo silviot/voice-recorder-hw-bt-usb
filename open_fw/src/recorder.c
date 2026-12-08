@@ -160,17 +160,14 @@ static uint32_t parse_rec_index(const char *name)
     if (name[8] != '.') {
         return 0u;
     }
-    const char *ext = "wav";
-    for (int i = 0; i < 3; i++) {
-        char c = name[9 + i];
-        if (c >= 'A' && c <= 'Z') {
-            c = (char)(c + ('a' - 'A'));
-        }
-        if (c != ext[i]) {
-            return 0u;
-        }
-    }
-    return (name[12] == '\0') ? num : 0u;
+    char e0 = name[9], e1 = name[10], e2 = name[11];
+    if (e0 >= 'A' && e0 <= 'Z') e0 = (char)(e0 + ('a' - 'A'));
+    if (e1 >= 'A' && e1 <= 'Z') e1 = (char)(e1 + ('a' - 'A'));
+    if (e2 >= 'A' && e2 <= 'Z') e2 = (char)(e2 + ('a' - 'A'));
+    int ext_ok = (e0 == 'w' && e1 == 'a' && e2 == 'v') ||
+                 (e0 == 'm' && e1 == 'p' && e2 == '3') ||
+                 (e0 == 'c' && e1 == 'w' && e2 == 'x');
+    return (ext_ok && name[12] == '\0') ? num : 0u;
 }
 
 typedef struct {

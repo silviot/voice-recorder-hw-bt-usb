@@ -250,9 +250,9 @@ typedef struct {
     uint8_t        mark           : 2; /* 81 b1..2: UI_MARK_{NONE,PLAY,DONE,SHUFFLE} */
     uint8_t        strip_num      : 1; /* 81 b3: display stripped leading number */
     uint8_t        loose_root     : 1; /* 81 b4: Music "Loose tracks" virtual album / loose wav */
-    uint8_t        wav_probed     : 1; /* 81 b5: 512 B WAV header has been read */
+    uint8_t        wav_probed     : 1; /* 81 b5: audio header/stream metadata probe attempted */
     uint8_t        in_record_ns   : 1; /* 81 b6: 1 when file lives in /record-ns */
-    uint8_t        reserved_bits  : 1; /* 81 b7 */
+    uint8_t        duration_known : 1; /* 81 b7: 1 when duration_sec is verified exact (safe for resume clamp) */
     uint8_t        parent_hdr_idx;     /* 82: 0xFF = root/Other/flat, else header row idx */
     uint8_t        title_off;          /* 83: byte offset into filename[] after stripped prefix */
 } ui_file_entry_t;

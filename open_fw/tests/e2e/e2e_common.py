@@ -488,6 +488,7 @@ class ProbeManager:
                 PROBES_DIR / "e2e_xrec_probe.c",
                 OPEN_FW_DIR / "src" / "xrec_proto.c",
                 OPEN_FW_DIR / "src" / "xrec_z.c",
+                OPEN_FW_DIR / "src" / "mp3.c",
                 OPEN_FW_DIR / "src" / "crypto.c",
                 OPEN_FW_DIR / "src" / "exfat.c",
             ],
@@ -504,6 +505,7 @@ class ProbeManager:
                 OPEN_FW_DIR / "src" / "player.c",
                 OPEN_FW_DIR / "src" / "ui" / "ui_i18n.c",
                 OPEN_FW_DIR / "src" / "wav.c",
+                OPEN_FW_DIR / "src" / "mp3.c",
                 OPEN_FW_DIR / "src" / "cwx.c",
             ],
             extra_cflags=["-DOPENFW_HOST_MMIO"],
@@ -520,6 +522,7 @@ class ProbeManager:
                 OPEN_FW_DIR / "src" / "player.c",
                 OPEN_FW_DIR / "src" / "ui" / "ui_i18n.c",
                 OPEN_FW_DIR / "src" / "wav.c",
+                OPEN_FW_DIR / "src" / "mp3.c",
                 OPEN_FW_DIR / "src" / "cwx.c",
             ],
             extra_cflags=["-DOPENFW_HOST_MMIO"],
@@ -601,7 +604,7 @@ class ProbeManager:
             "src/sdio.c", "src/audio_dma.c", "src/audio_dac.c", "src/audio_dsp.c",
             "src/usb_scsi.c", "src/usb_musb.c", "src/bt_rf.c",
             "src/xrec_proto.c", "src/xrec_z.c", "src/recorder.c", "src/player.c",
-            "src/exp_runner.c", "src/crypto.c", "src/wav.c", "src/cwx.c", "src/exfat.c",
+            "src/exp_runner.c", "src/crypto.c", "src/wav.c", "src/mp3.c", "src/cwx.c", "src/exfat.c",
             "src/persist.c", "src/apmem.c", "src/hsprobe_log.c", "src/hsprobe.c", "src/main.c",
         ]
         extra_cflags = ["-DOPENFW_HOST_MMIO"]

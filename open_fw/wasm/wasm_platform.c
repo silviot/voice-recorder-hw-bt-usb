@@ -1456,16 +1456,35 @@ void wasm_power_button(uint32_t down)
 }
 
 typedef struct {
-    uint8_t *buf;
-    uint32_t pos;
-    uint32_t cap;
+    exfat_vol_t *vol;
+    const char  *dir_prefix;
+    uint8_t     *buf;
+    uint32_t     pos;
+    uint32_t     cap;
+    uint8_t      depth;
 } list_ctx_t;
 
 static int list_rec_cb(const exfat_entry_t *ent, void *user)
 {
     list_ctx_t *c = (list_ctx_t *)user;
-    if (ent->is_dir) return 0;
+    if (ent->name[0] == '.') return 0;
+    uint32_t plen = (uint32_t)rom_strlen(c->dir_prefix);
     uint32_t nlen = (uint32_t)rom_strlen(ent->name);
+    if (ent->is_dir) {
+        if (c->depth >= 2u || plen + 1u + nlen >= 160u) return 0;
+        char sub[160];
+        memcpy(sub, c->dir_prefix, plen);
+        sub[plen] = '/';
+        memcpy(sub + plen + 1u, ent->name, nlen);
+        sub[plen + 1u + nlen] = '\0';
+        list_ctx_t child = *c;
+        child.dir_prefix = sub;
+        child.depth      = (uint8_t)(c->depth + 1u);
+        (void)exfat_list_dir_entry(c->vol, ent, list_rec_cb, &child);
+        c->pos = child.pos;
+        return (c->pos + 64u >= c->cap) ? 1 : 0;
+    }
+    if (nlen == 11u && memcmp(ent->name, "README.html", 11u) == 0) return 0;
     char szbuf[16];
     uint32_t v = (uint32_t)ent->size;
     int sp = 0;
@@ -1477,7 +1496,14 @@ static int list_rec_cb(const exfat_entry_t *ent, void *user)
         while (v > 0u && tp < 15) { tmp[tp++] = (char)('0' + (v % 10u)); v /= 10u; }
         while (tp > 0) szbuf[sp++] = tmp[--tp];
     }
-    if (c->pos + nlen + (uint32_t)sp + 2u >= c->cap) return 1;
+    int is_rec = (plen == 7u && memcmp(c->dir_prefix, "/record", 7u) == 0);
+    uint32_t disp_len = is_rec ? nlen : (plen + 1u + nlen);
+    if (c->pos + disp_len + (uint32_t)sp + 2u >= c->cap) return 1;
+    if (!is_rec) {
+        memcpy(&c->buf[c->pos], c->dir_prefix, plen);
+        c->pos += plen;
+        c->buf[c->pos++] = '/';
+    }
     memcpy(&c->buf[c->pos], ent->name, nlen);
     c->pos += nlen;
     c->buf[c->pos++] = '\t';
@@ -1490,13 +1516,19 @@ static int list_rec_cb(const exfat_entry_t *ent, void *user)
 __attribute__((export_name("wasm_list_records")))
 uint32_t wasm_list_records(void)
 {
+    static const char *const k_roots[4] = { "/record", "/record-ns", "/music", "/audiobooks" };
     blkdev_t bd = { ram_sd_read, ram_sd_write, WASM_SD_SECTORS, (void *)0 };
     exfat_vol_t vol;
-    exfat_entry_t dir;
     if (exfat_mount(&vol, &bd) != 0) return 0u;
-    if (exfat_find_path(&vol, "/record", &dir) != 0 || !dir.is_dir) return 0u;
-    list_ctx_t ctx = { g_xfer_buf, 0u, (uint32_t)sizeof(g_xfer_buf) - 1u };
-    (void)exfat_list_dir_entry(&vol, &dir, list_rec_cb, &ctx);
+    list_ctx_t ctx = { &vol, "/record", g_xfer_buf, 0u, (uint32_t)sizeof(g_xfer_buf) - 1u, 0u };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        exfat_entry_t dir;
+        if (exfat_find_path(&vol, k_roots[i], &dir) == 0 && dir.is_dir) {
+            ctx.dir_prefix = k_roots[i];
+            ctx.depth      = 0u;
+            (void)exfat_list_dir_entry(&vol, &dir, list_rec_cb, &ctx);
+        }
+    }
     g_xfer_buf[ctx.pos] = '\0';
     return ctx.pos;
 }
@@ -1504,11 +1536,17 @@ uint32_t wasm_list_records(void)
 __attribute__((export_name("wasm_read_record_chunk")))
 uint32_t wasm_read_record_chunk(uint32_t name_len, uint32_t offset, uint32_t max_len)
 {
-    if (name_len == 0u || name_len > 64u) return 0u;
-    char path[96];
-    memcpy(path, "/record/", 8u);
-    memcpy(path + 8u, g_xfer_buf, name_len);
-    path[8u + name_len] = '\0';
+    if (name_len == 0u || name_len > 159u) return 0u;
+    char path[176];
+    if (g_xfer_buf[0] == '/') {
+        memcpy(path, g_xfer_buf, name_len);
+        path[name_len] = '\0';
+    } else {
+        if (name_len > 64u) return 0u;
+        memcpy(path, "/record/", 8u);
+        memcpy(path + 8u, g_xfer_buf, name_len);
+        path[8u + name_len] = '\0';
+    }
 
     blkdev_t bd = { ram_sd_read, ram_sd_write, WASM_SD_SECTORS, (void *)0 };
     exfat_vol_t vol;
@@ -1593,6 +1631,117 @@ int wasm_seed_file_end(void)
     int rc = exfat_close_file(&g_seed_writer);
     g_seed_open = 0;
     return rc;
+}
+
+static exfat_vol_t    g_import_vol;
+static blkdev_t       g_import_bd;
+static exfat_writer_t g_import_writer;
+static int            g_import_open = 0;
+
+static int wasm_mkdir_p(exfat_vol_t *vol, const char *dir_path)
+{
+    if (!dir_path || dir_path[0] != '/') return -1;
+    char cur[128];
+    uint32_t len = (uint32_t)rom_strlen(dir_path);
+    if (len == 0u || len >= sizeof(cur)) return -1;
+    for (uint32_t i = 1u; i <= len; i++) {
+        if (dir_path[i] == '/' || dir_path[i] == '\0') {
+            if (i > 1u) {
+                memcpy(cur, dir_path, i);
+                cur[i] = '\0';
+                exfat_entry_t dent;
+                if (exfat_find_path(vol, cur, &dent) != 0) {
+                    if (exfat_mkdir(vol, cur) != 0) return -1;
+                } else if (!dent.is_dir) {
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+#define WASM_IMPORT_TMP_NAME ".wasm_imp.tmp"
+static char g_import_dir[104];
+static char g_import_name[68];
+
+__attribute__((export_name("wasm_import_file_abort")))
+void wasm_import_file_abort(void)
+{
+    if (g_import_open) {
+        (void)exfat_close_file(&g_import_writer);
+        (void)exfat_delete_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME);
+        g_import_open = 0;
+    }
+}
+
+__attribute__((export_name("wasm_import_file_begin")))
+int wasm_import_file_begin(uint32_t dir_len, uint32_t name_len)
+{
+    /* exfat_create_file / exfat_replace_file support printable safe ASCII names up to 30 characters */
+    if (!g_sd_formatted || dir_len < 2u || dir_len > 96u || name_len == 0u || name_len > 30u) return -1;
+    if (dir_len + name_len + 1u >= 160u || dir_len + name_len > sizeof(g_xfer_buf)) return -1;
+    if (g_import_open) {
+        wasm_import_file_abort();
+    }
+    memcpy(g_import_dir, g_xfer_buf, dir_len);
+    g_import_dir[dir_len] = '\0';
+    memcpy(g_import_name, g_xfer_buf + dir_len, name_len);
+    g_import_name[name_len] = '\0';
+    if (g_import_dir[0] != '/' || g_import_name[0] == '.') return -1;
+    if (g_import_name[name_len - 1u] == '.' || g_import_name[name_len - 1u] == ' ') return -1;
+    for (uint32_t i = 0u; i < name_len; i++) {
+        uint8_t c = (uint8_t)g_import_name[i];
+        if (c < 0x20u || c > 0x7Eu ||
+            c == '/' || c == '\\' || c == ':' || c == '*' ||
+            c == '?' || c == '"'  || c == '<' || c == '>' || c == '|') {
+            return -1;
+        }
+    }
+
+    g_import_bd.read_sectors  = ram_sd_read;
+    g_import_bd.write_sectors = ram_sd_write;
+    g_import_bd.total_sectors = WASM_SD_SECTORS;
+    g_import_bd.ctx           = (void *)0;
+    if (exfat_mount(&g_import_vol, &g_import_bd) != 0) return -1;
+
+    rtc_datetime_t now;
+    rtc_get(&now);
+    exfat_set_timestamp(&g_import_vol, rtc_to_dos_timestamp(&now));
+
+    if (wasm_mkdir_p(&g_import_vol, g_import_dir) != 0) return -1;
+    /* Stage into temporary hidden file so a full card or write failure never destroys an existing destination */
+    (void)exfat_delete_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME);
+    if (exfat_create_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME, &g_import_writer) != 0) {
+        return -1;
+    }
+    g_import_open = 1;
+    return 0;
+}
+
+__attribute__((export_name("wasm_import_file_write")))
+int wasm_import_file_write(uint32_t len)
+{
+    if (!g_import_open || len > sizeof(g_xfer_buf)) return -1;
+    if (len == 0u) return 0;
+    if (exfat_write(&g_import_writer, g_xfer_buf, len) != 0) {
+        wasm_import_file_abort();
+        return -1;
+    }
+    return 0;
+}
+
+__attribute__((export_name("wasm_import_file_end")))
+int wasm_import_file_end(void)
+{
+    if (!g_import_open) return -1;
+    int rc = exfat_close_file(&g_import_writer);
+    g_import_open = 0;
+    if (rc != 0 || exfat_replace_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME, g_import_name) != 0) {
+        (void)exfat_delete_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME);
+        return -1;
+    }
+    return 0;
 }
 
 __attribute__((export_name("wasm_boot")))

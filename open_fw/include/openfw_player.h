@@ -153,6 +153,12 @@ int  openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav
                          ui_model_t *m);
 void openfw_play_file(exfat_vol_t *vol, const char *dir_path, const char *wav_name);
 int  openfw_player_audio_started(void);
+/* 1 when play_pos_sec reflects a calibrated sample index from byte 0 (always 1 for WAV/ADPCM and calibrated MP3;
+ * 0 while an unindexed MP3 coarse seek is still catching up its frame-progression index). */
+int  openfw_player_pos_calibrated(void);
+/* Synchronously finish any pending MP3 coarse-seek calibration (e.g. before clean power-off while UI_SCR_PLAYER
+ * is active); returns 1 if play_pos_sec/play_file.resume_sec is calibrated, 0 if calibration failed. */
+int  openfw_player_calibrate_pos_now(ui_model_t *m);
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
 /* The toast (ui_bt_str_id_t) for the next file when it starts on the fallback output, in place of "No headset:
  * speaker": main.c's play-press connect attempt passes a reason the user must act on ("Pair headset again"). */

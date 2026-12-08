@@ -21,9 +21,9 @@ open_fw/
 │   ├── audio_dac.c           # Stereo DAC0/DAC1 DMAC CH0 playback, PB30 speaker PA & 32-step log volume
 │   ├── audio_dsp.c           # Clean-room Voice Clarity / ASR Raw / Bypass DSP + VOR gate
 │   ├── recorder.c            # Checkpointed WAV recording state machine (+ Auto-PGA clip protection)
-│   ├── player.c              # WAV (PCM/IMA-ADPCM) player with 10 s jumps, speed dial (-64x..64x) & CWX captions
+│   ├── player.c              # WAV (PCM/IMA-ADPCM) & MP3 (MPEG-1/2/2.5 L1/L2/L3) player with WSOLA speed dial & CWX captions
 │   ├── audio_out.c           # BT=1 output dispatch (DAC / BT A2DP headset / Both)
-│   ├── wav.c / cwx.c         # WAV parser/writer & CWX1 timed-word transcript engine
+│   ├── wav.c / mp3.c / cwx.c # WAV parser/writer, freestanding FPU MP3 decoder/prober & CWX1 timed-word engine
 │   ├── sdio.c / exfat.c      # 1-bit SDIO driver (CMD18/CMD25) & crash-safe exFAT filesystem
 │   ├── apmem.c / persist.c   # Per-folder playback auto-resume (.autoplay.state) & /cassini/settings.bin
 │   ├── usb_musb.c / usb_scsi.c # Mentor MUSB Full-Speed USB MSC (EP2 2 KiB FIFO) + vendor 0xE0 SCSI
@@ -126,7 +126,7 @@ A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ig
 (docs/BLUETOOTH_BLUEDROID_PLAN.md D8), so phones and headsets pair again once.
 
 ### File Browser Rules (`src/main.c`, `src/ui/ui_screens.c`, `include/openfw_browse_filter.h`)
-- **Dedicated Home libraries (`Recordings` & `Books`):** Disk root `/` is ignored. The **Recordings** Home tile opens the list titled **Files**, which shows non-empty subfolders and loose `.wav` files under `/record/` and `/cassini/` (subfolders A–Z first, then loose `.wav` files newest-first, up to `96` entries per view). The **Books** Home tile appears automatically on Home when `/audiobooks/` has at least one listable `.wav` (directly or in a non-empty subfolder) and stays hidden when `/audiobooks/` is missing or empty; the **Resume** tile plays whichever recording or audiobook track was played most recently.
+- **Dedicated Home libraries (`Recordings`, `Books` & `Music`):** Disk root `/` is ignored. The **Recordings** Home tile opens **Files**, merging `/record/` and `/record-ns/` (`.wav` and `.mp3`, deduplicating matching `<stem>.wav` + `<stem>.mp3` pairs in favor of `.wav`, sorted newest-first). The **Books** (`/audiobooks/`) and **Music** (`/music/`) Home tiles appear automatically whenever at least one playable `.wav` or `.mp3` exists in that library; **Last** resumes whichever recording, audiobook chapter, or music track/shuffle was played most recently, seamlessly migrating saved resume offsets and timestamps when a lossless `<stem>.wav` recording is replaced by a compressed `<stem>.mp3`.
 - **Transitive empty- & system-folder filtering:** Any directory tree with zero listable `.wav` files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.
 - **Inside a folder (`OK` to enter, `BACK` to step up):** Shows any non-empty nested subfolders first, followed by `.wav` files sorted **ascending (A–Z)** so audiobook chapters play in order; pressing `BACK` steps cleanly up nested folders to the enclosing library root (`Files` or `Books`) before returning Home. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).

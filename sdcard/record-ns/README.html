@@ -17,15 +17,15 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 <body>
 <div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
 <h1><code>/record-ns/</code> — External / No-Sync Recordings</h1>
-<p>Place externally created or already-transcribed recordings (<code>.wav</code> + optional <code>.cwx</code>) here when you want them in <strong>Recordings</strong> without syncing them back to your phone.</p>
+<p>Place externally created or already-transcribed recordings (<code>.wav</code> or <code>.mp3</code> + optional <code>.cwx</code>) here when you want them in <strong>Recordings</strong> without syncing them back to your phone.</p>
 <ul>
 <li><strong>Home &rarr; Recordings:</strong> Merged flat with <a href="../record/README.html"><code>/record/</code></a> and sorted strictly by modification timestamp (newest first), so files appear at their real date.</li>
 <li><strong>No Sync:</strong> Excluded from Bluetooth phone <code>+XREC</code> sync and from <code>tools/usb_sync.py</code>.</li>
 <li><strong>Playback &amp; Transcripts:</strong> Supports per-file resume, <code>.cwx</code> timed text (hold <code>OK</code> 500 ms during playback to toggle text vs. standard player), and <code>Hold OK</code> delete in the <strong>Files</strong> list.</li>
 </ul>
 <h2>Exporting Cassini Meetings Here</h2>
-<pre>python3 tools/cassini_to_device.py --to-device meeting.cassini.opus
-# or explicitly:
+<pre>python3 tools/cassini_to_device.py --mp3 --to-device meeting.cassini.opus
+# or explicitly as IMA-ADPCM .wav:
 python3 tools/cassini_to_device.py --mount /media/USER/OPENFW meeting.cassini.opus</pre>
 <p>Filenames must stay &le; 63 UTF-8 bytes. Never put audio files in <a href="../cassini/README.html"><code>/cassini/</code></a>.</p>
 </body>

@@ -316,6 +316,26 @@
     }
     .file-meta { color: var(--dim); font-size: 0.75rem; }
     .muted { color: var(--dim); font-size: 0.78rem; }
+    .sd-dropzone {
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      background: rgba(255, 255, 255, 0.02);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .sd-dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(66, 200, 255, 0.08);
+    }
+    .sd-import-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .sd-import-bar select { flex: 1; min-width: 130px; }
 
     pre#uart-log {
       margin: 0;
@@ -376,7 +396,7 @@
       </div>
 
       <div class="hints">
-        <strong>Try it:</strong> Press <strong>OK</strong> (<code>Enter</code>/<code>O</code>) to open <em>Files</em> and play <code>cassini-final-moments.wav</code> (the Cassini mission's final moments with synced 4-speaker captions — tap <strong>← / →</strong> to jump 10 s, hold them to enter the speed dial at 2×, then tap for 4× and faster; OK returns to 1×), or flip the <strong>REC</strong> switch (<code>R</code>) to record with the live 128-pt FFT Mel spectrogram. Hold <strong>Power</strong> (<code>P</code>/<code>Space</code>) for 2 s to power off.
+        <strong>Try it:</strong> Press <strong>OK</strong> (<code>Enter</code>/<code>O</code>) to open <em>Files</em> and play <code>cassini-final-moments.wav</code> (the Cassini mission's final moments with synced 4-speaker captions — tap <strong>← / →</strong> to jump 10 s, hold them to enter the speed dial at 2×, then tap for 4× and faster; OK returns to 1×), drop your own <code>.mp3</code> / <code>.wav</code> / <code>.cwx</code> files into the virtual microSD card on the right, or flip the <strong>REC</strong> switch (<code>R</code>) to record with the live 128-pt FFT Mel spectrogram. Hold <strong>Power</strong> (<code>P</code>/<code>Space</code>) for 2 s to power off.
       </div>
     </section>
 
@@ -417,7 +437,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="sd-card-panel">
         <h2>
           <span>Virtual microSD (exFAT)</span>
           <span>
@@ -425,6 +445,19 @@
             <button id="btn-wipe-sd" class="btn-mini" type="button">Reset SD</button>
           </span>
         </h2>
+        <div id="sd-dropzone" class="sd-dropzone">
+          <div class="sd-import-bar">
+            <select id="sd-import-dir" aria-label="Target microSD folder">
+              <option value="/music/Imported/Tracks">Music (/music/…)</option>
+              <option value="/audiobooks/Imported/Book">Books (/audiobooks/…)</option>
+              <option value="/record">Recordings (/record)</option>
+              <option value="/record-ns">No-Sync (/record-ns)</option>
+            </select>
+            <button id="btn-import-sd" class="btn-mini" type="button">Import .mp3 / .wav</button>
+            <input id="sd-file-input" type="file" accept=".mp3,.wav,.cwx,audio/mpeg,audio/wav" multiple hidden />
+          </div>
+          <div class="muted">Drop <code>.mp3</code>, <code>.wav</code>, or <code>.cwx</code> files here to write to the 32 MiB exFAT card.</div>
+        </div>
         <div id="sd-files" class="muted">Mounting exFAT volume…</div>
       </div>
 
