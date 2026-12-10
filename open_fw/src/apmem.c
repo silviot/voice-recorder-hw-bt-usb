@@ -333,41 +333,6 @@ uint32_t apmem_store_pos(uint32_t pos_sec, uint32_t dur_sec, int ended)
     return pos_sec;
 }
 
-void apmem_sched_start(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec)
-{
-    s->last_save_ms = now_ms;
-    s->saved_pos    = pos_sec;
-    s->prev_state   = 0u;
-}
-
-int apmem_sched_tick(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec,
-                     uint8_t play_state, uint16_t batt_mv)
-{
-    uint8_t prev = s->prev_state;
-    s->prev_state = play_state;
-    if (pos_sec == s->saved_pos) {
-        return 0;
-    }
-    uint32_t since = (uint32_t)(now_ms - s->last_save_ms);
-    if (play_state == 1u) {
-        /* Pause edge: the listener may walk away now. Skips while paused are
-         * coalesced to one write per APMEM_PAUSED_COALESCE_MS. */
-        return (prev != 1u || since >= APMEM_PAUSED_COALESCE_MS) ? 1 : 0;
-    }
-    if (play_state != 0u) {
-        return 0; /* ended: the caller stores 0 when the track is left */
-    }
-    uint32_t period = (batt_mv != 0u && batt_mv < APMEM_LOWBAT_MV) ? APMEM_SAVE_LOWBAT_MS
-                                                                    : APMEM_SAVE_PERIOD_MS;
-    return (since >= period) ? 1 : 0;
-}
-
-void apmem_sched_saved(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec)
-{
-    s->last_save_ms = now_ms;
-    s->saved_pos    = pos_sec;
-}
-
 /* ------------------------------------------------------------------------- */
 /* Storage                                                                   */
 /* ------------------------------------------------------------------------- */

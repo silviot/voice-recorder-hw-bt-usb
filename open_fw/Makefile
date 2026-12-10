@@ -175,7 +175,7 @@ HOST_PLAYER_SRCS := src/player.c src/ui/ui_i18n.c $(CODEC_SRCS) src/cwx.c
 
 # CORE_SRCS: every image (and, minus startup.c, the WASM build, which is pinned to the no-BT configuration). The
 # Bluetooth phone/headphones modes are bt_port/ (bt/firmware.mk, BT=1); xrec_proto.c is their XREC protocol.
-BROWSE_SRCS := src/browse_nav.c src/browse_list.c src/browse_library.c src/browse_recordings.c
+BROWSE_SRCS := src/browse_nav.c src/browse_list.c src/browse_library.c src/browse_folder.c src/browse_lookup.c src/browse_recordings.c
 CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/keys.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c \
              $(UI_SRCS) \
@@ -183,7 +183,7 @@ CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/usb_scsi.c src/usb_musb.c src/bt_rf.c \
              src/xrec_proto.c src/xrec_z.c src/recorder.c src/player.c \
              src/exp_runner.c src/crypto.c $(CODEC_SRCS) src/cwx.c src/exfat.c \
-             $(BROWSE_SRCS) src/persist.c src/apmem.c src/media_probe.c src/main.c
+             $(BROWSE_SRCS) src/persist.c src/apmem.c src/playback_checkpoint.c src/media_probe.c src/main.c
 ifeq ($(LOGS),1)
 CORE_SRCS += src/hsprobe_log.c src/hsprobe.c
 endif
@@ -441,12 +441,17 @@ $(BUILD_DIR)/open_fw_firm.bin: $(BUILD_DIR)/ram_boot.bin $(BUILD_DIR)/xip.bin to
 
 # Used by both the host suite and the QEMU screenshot SD fixture builder.
 TEST_CORE_SRCS := tests/test_core.c src/crypto.c $(CODEC_SRCS) src/cwx.c \
-                  src/exfat.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c $(BROWSE_SRCS)
+                  src/exfat.c src/rtc.c src/persist.c src/apmem.c src/usb_scsi.c src/xrec_proto.c src/xrec_z.c $(BROWSE_SRCS)
 .PHONY: build-test-core
 build-test-core: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) $(TEST_CORE_SRCS) -o $(BUILD_DIR)/test_core
 
-test-host: build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BUILD_DIR)
+.PHONY: test-checkpoint
+test-checkpoint: | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_playback_checkpoint.c src/playback_checkpoint.c -o $(BUILD_DIR)/test_playback_checkpoint
+	$(BUILD_DIR)/test_playback_checkpoint
+
+test-host: test-checkpoint build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_CPU1_IPC_HOST_ATOMIC=1 -pthread tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc
 	$(BUILD_DIR)/test_cpu1_ipc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc_volatile
@@ -590,6 +595,11 @@ ui-gallery: $(BUILD_DIR)/ui_gallery_bin
 .PHONY: test-browser
 test-browser: $(LVGL_DIR)/lvgl.h
 	python3 tests/e2e/run_e2e.py --case T4-03 T4-04 --verbose
+
+# Track completion, failed start, and pause -> USB remount on real exFAT images.
+.PHONY: test-resume
+test-resume: test-checkpoint $(LVGL_DIR)/lvgl.h
+	python3 tests/e2e/run_e2e.py --case T3-16 T3-24 T3-25 T4-09 --verbose
 
 test-host-san:
 	$(MAKE) test-host HOST_CFLAGS="$(HOST_CFLAGS) -fsanitize=undefined,address -fno-omit-frame-pointer" LVGL_HOST_CFLAGS="$(LVGL_HOST_CFLAGS) -fsanitize=undefined,address -fno-omit-frame-pointer" BUILD_DIR="$(BUILD_DIR)_san"

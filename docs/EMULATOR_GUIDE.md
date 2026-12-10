@@ -19,11 +19,11 @@ None of these substitutes for silicon tests of radio behavior, DMA timing or USB
 
 ```bash
 make -C open_fw fetch-lvgl
-make -C open_fw test-browser
+make -C open_fw test-browser test-resume
 python3 open_fw/tests/e2e/run_e2e.py --list
 ```
 
-Despite the name, `test-browser` tests the recorder’s **file browser**, not JavaScript: it navigates Books and Music on disposable card images. Use `--case ID --verbose` on the [runner](../open_fw/tests/e2e/run_e2e.py) to repeat one scenario.
+Despite the name, `test-browser` tests the recorder’s **file browser**, not JavaScript: it navigates Books and Music on disposable card images. `test-resume` checks checkpoint decisions and how the app handles track completion, failed playback and a USB remount. Use `--case ID --verbose` on the [runner](../open_fw/tests/e2e/run_e2e.py) to repeat one scenario.
 
 ### Browser WebAssembly emulator
 

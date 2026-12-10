@@ -876,6 +876,35 @@ def t3_24(w: Path) -> Tuple[bool, str]:
     )
 
 
+def t3_25(w: Path) -> Tuple[bool, str]:
+    """REC interrupts a chapter in its tail: defer both DONE and the summary until close."""
+    img = w / "book.img"
+    book, name = "/audiobooks/Author/Book", "01.wav"
+    wav = ec.build_ima_adpcm_wav(120.0)
+    ec.ExfatImageBuilder(img, size_mb=8).write_bytes(book, name, wav)
+    probe = str(ec.PROBES.get_apmem_probe())
+    tag = str(len(wav))
+    seed = ec.run_json_cmd([probe, "save_load_pos", str(img), book, name, tag, "108"])
+    assert seed["rc_save"] == 0
+    events = (_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700)
+              + _press_seq("ENTER", 2900) + ["rec:1@6200", "snap:recording@7100"])
+
+    # Inspect the actual slot and header, not just the model. Start both runs on
+    # the same initial card; only the second sees the switch return to OFF.
+    for stage, extra, end, pos, done in [
+        ("recording", [], 7400, 108, 0),
+        ("closed", ["rec:0@7600"], 9100, ec.APMEM_POS_DONE, 1),
+    ]:
+        out = w / f"{stage}.img"
+        sim = ec.run_fw_sim(img, events=events + extra, end_ms=end, out_img=out)
+        slot = ec.run_json_cmd([probe, "load_pos", str(out), book, name, tag])
+        summary = ec.run_json_cmd([probe, "load_summary", str(out), book])
+        if (sim["snaps"][0]["scr"] != 1 or slot["rc_load"] != 0 or slot["pos"] != pos
+                or summary["rc_load"] != 0 or summary["got"] != [1, done, 1]):
+            return False, f"{stage}: screen={sim['snaps'][0]['scr']} slot={slot} summary={summary}"
+    return True, "chapter slot and summary deferred until recording closed"
+
+
 TIER3_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T3-01", "Pairwise", t3_01), ("T3-02", "Pairwise", t3_02), ("T3-03", "Pairwise", t3_03),
     ("T3-04", "Pairwise", t3_04), ("T3-05", "Pairwise", t3_05), ("T3-06", "Pairwise", t3_06),
@@ -885,4 +914,5 @@ TIER3_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T3-16", "Pairwise", t3_16), ("T3-17", "Pairwise", t3_17), ("T3-18", "Pairwise", t3_18),
     ("T3-19", "Pairwise", t3_19), ("T3-20", "Pairwise", t3_20), ("T3-21", "Pairwise", t3_21),
     ("T3-22", "Pairwise", t3_22), ("T3-23", "Pairwise", t3_23), ("T3-24", "Pairwise", t3_24),
+    ("T3-25", "Pairwise", t3_25),
 ]

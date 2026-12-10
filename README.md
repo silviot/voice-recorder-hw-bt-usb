@@ -36,7 +36,7 @@ On Debian/Ubuntu, install the build and host-test dependencies. The first build 
 sudo apt-get install build-essential git clang lld llvm exfatprogs python3 python3-pil python3-numpy meson ninja-build
 make -C open_fw fetch-lvgl
 make -C open_fw all
-make -C open_fw test-host test-browser
+make -C open_fw test-host test-browser test-resume
 ```
 
 `all` writes the standalone FIRM partition to `/tmp/sl6801_openfw/open_fw_firm.bin`. **`BT=1 LOGS=1` is the default**; use `make -C open_fw BT=0 all` if you do not need Bluetooth (no Meson, Ninja or picolibc needed for that build). For sanitizer, Bluetooth and Python tests, follow the [pre-flash verification guide](docs/DEVELOPMENT_WORKFLOW.md).

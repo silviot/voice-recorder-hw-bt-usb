@@ -110,6 +110,7 @@ player_action_t player_keys_step(player_keys_t *s, key_id_t raw, uint32_t now_ms
  *     seed/cursor).
  */
 #define PLAYER_AUTOPLAY_MARKER ".autoplay"
+#define PLAYER_RC_RECORD       2
 #define PLAYER_RC_AUTO_NEXT    3
 
 /* 1 when dir_path/.autoplay exists as a file (one exFAT path lookup). */

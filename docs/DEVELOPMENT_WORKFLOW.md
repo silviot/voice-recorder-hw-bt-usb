@@ -10,7 +10,7 @@ Never flash untested code. Every change must pass the full zero-warning ARM buil
 
 ```bash
 make -C open_fw fetch-lvgl && \
-  make -C open_fw LOGS=1 all test-browser test-host-san test-bt-port test-bt-ctrl test-bt-xrec test-bt-hp test-bt-host \
+  make -C open_fw LOGS=1 all test-browser test-resume test-host-san test-bt-port test-bt-ctrl test-bt-xrec test-bt-hp test-bt-host \
   && make -C open_fw wasm \
   && python3 tools/test_tools.py
 ```
@@ -20,7 +20,7 @@ make -C open_fw fetch-lvgl && \
 The [CI workflow](../.github/workflows/ci.yml) also runs the unsanitized host suite and builds `BT=0` and `BT=1 BENCH=1`. The full `test-bt-host` harness is a local check. No board or factory dump is needed for these host checks.
 
 What these checks cover:
-- **Navigation:** `test-browser` drives the native application on synthetic exFAT cards, checking folder selection and Music shuffle. This is not a web browser test.
+- **Navigation and resume:** `test-browser` and `test-resume` drive the native application on synthetic exFAT cards, including folder selection, shuffle, failed starts and bookmark persistence across USB remount. These are not web browser tests.
 - **Memory & UB bugs:** `-Wall -Wextra -Werror -fsanitize=undefined,address` across `test_core`, `test_drivers_mmio`, `test_ui_render`, `test_audio_dsp`, `test_player`, and `test_audio_bt_mmio`.
 - **exFAT corruption:** Creates real formatted images, runs multi-cluster WAV writes, checkpoints, atomic replaces, and validates with `fsck.exfat -n`.
 - **UI regressions & heap blowups:** `test_ui_render` drives the real firmware LVGL + EEZ code through screens, the hardware-scroll screen push (checked before and after every scroll step), scroll animations, and overlays, asserting exact pixel dirty-budgets, toast pill bounds (catching LVGL `LV_DPI_DEF` default-size traps), and peak TLSF heap (`<= 18 KiB` on 64-bit host).

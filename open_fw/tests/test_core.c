@@ -1172,41 +1172,7 @@ static void test_apmem_policy(void)
     assert(apmem_store_pos(0u, 0u, 0) == 0u);
     assert(apmem_store_pos(0u, 0u, 1) == APMEM_POS_DONE);
 
-    /* Scheduler */
-    apmem_sched_t s;
-    apmem_sched_start(&s, 1000u, 30u);
-    assert(!apmem_sched_tick(&s, 1120u, 30u, 0u, 4000u));        /* nothing moved */
-    assert(!apmem_sched_tick(&s, 30000u, 59u, 0u, 4000u));       /* playing < 60 s */
-    assert(apmem_sched_tick(&s, 61000u, 90u, 0u, 4000u));        /* 60 s elapsed */
-    apmem_sched_saved(&s, 61000u, 90u);
-    assert(!apmem_sched_tick(&s, 61120u, 90u, 0u, 4000u));
-    assert(!apmem_sched_tick(&s, 70000u, 99u, 0u, 4000u));
-    assert(apmem_sched_tick(&s, 70120u, 99u, 1u, 4000u));        /* pause edge: at once */
-    apmem_sched_saved(&s, 70120u, 99u);
-    assert(!apmem_sched_tick(&s, 70240u, 99u, 1u, 4000u));       /* still paused */
-    assert(!apmem_sched_tick(&s, 71000u, 109u, 1u, 4000u));      /* skip while paused: coalesced */
-    assert(!apmem_sched_tick(&s, 74000u, 119u, 1u, 4000u));
-    assert(apmem_sched_tick(&s, 75200u, 119u, 1u, 4000u));       /* ...written after 5 s */
-    apmem_sched_saved(&s, 75200u, 119u);
-    assert(!apmem_sched_tick(&s, 80000u, 125u, 0u, 4000u));      /* resumed playing */
-    assert(!apmem_sched_tick(&s, 200000u, 600u, 2u, 4000u));     /* ended: caller clears on exit */
-    /* Low battery shortens the period to 15 s */
-    apmem_sched_start(&s, 0u, 0u);
-    assert(!apmem_sched_tick(&s, 14000u, 14u, 0u, 3400u));
-    assert(apmem_sched_tick(&s, 15000u, 15u, 0u, 3400u));
-    assert(!apmem_sched_tick(&s, 15000u, 15u, 0u, 4000u));
-    /* One hour of uninterrupted listening: 60 writes */
-    apmem_sched_start(&s, 0u, 0u);
-    unsigned writes = 0u;
-    for (uint32_t t = 0u; t <= 3600000u; t += 120u) {
-        if (apmem_sched_tick(&s, t, t / 1000u, 0u, 4000u)) {
-            apmem_sched_saved(&s, t, t / 1000u);
-            writes++;
-        }
-    }
-    assert(writes == 60u);
-
-    printf("  [PASS] apmem policy (resume/tail rule, finished restart, pause edge, 60 s/15 s periodic, 60 writes/h)\n");
+    printf("  [PASS] apmem resume/tail rule and finished restart\n");
 }
 
 static unsigned count_diff_sectors(const uint8_t *a, const uint8_t *b, uint32_t secs, uint32_t *last)
@@ -5428,6 +5394,98 @@ static void create_dummy_file_ts(exfat_vol_t *vol, const char *dir, const char *
     assert(exfat_close_file(&w) == 0);
 }
 
+/* One album in disk order, deliberately larger than the two-row scratch window. */
+static void test_folder_scan_windows(void)
+{
+    memset(g_disk, 0, sizeof(g_disk));
+    init_tiny_exfat(g_disk, MEM_DISK_SECTORS);
+    blkdev_t dev = { mem_read_sectors, mem_write_sectors, MEM_DISK_SECTORS, NULL };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+    assert(exfat_mkdir(&vol, "music") == 0);
+    const rtc_datetime_t dt = { .year = 2026, .month = 12, .day = 8 };
+    create_dummy_file_ts(&vol, "/music", "10.wav", &dt, 100);
+    create_dummy_file_ts(&vol, "/music", "2.mp3", &dt, 144);
+    create_dummy_file_ts(&vol, "/music", "2.wav", &dt, 200);
+    create_dummy_file_ts(&vol, "/music", "1.m4b", &dt, 32);
+    create_dummy_file_ts(&vol, "/music", ".hidden.wav", &dt, 0);
+    create_dummy_file_ts(&vol, "/music", APMEM_STATE_NAME, &dt, 0);
+    create_dummy_file_ts(&vol, "/music", "absent.cwx", &dt, 0);
+    create_dummy_file_ts(&vol, "/music", "10.cwx", &dt, 0);
+    create_dummy_file_ts(&vol, "/music", "2.CWX", &dt, 0);
+
+    exfat_entry_t dir;
+    assert(exfat_find_path(&vol, "/music", &dir) == 0);
+    openfw_folder_scan_t scan;
+    ui_file_entry_t rows[3];
+    openfw_wav_loc_t locs[3];
+    uint64_t hashes[3];
+    /* Three sidecars fit on the first scan, but force the rescan on the second. */
+    for (int cap = 3; cap >= 2; cap--) {
+        assert(openfw_scan_folder(&vol, &dir, "/music", rows, locs, cap, hashes, cap, &scan, NULL) == 0);
+        assert(scan.has_apmem && scan.count == cap && scan.truncated == (cap == 2));
+        assert(strcmp(rows[0].filename, "1.m4b") == 0 && !rows[0].has_transcript && locs[0].size == 32);
+        assert(strcmp(rows[1].filename, "2.wav") == 0 && rows[1].has_transcript && locs[1].size == 200);
+    }
+    int slot;
+    assert(openfw_scan_shuffle_track(&vol, &dir, "", 2, rows, locs, 2, &slot, NULL));
+    assert(slot == 0 && strcmp(rows[slot].filename, "10.wav") == 0 && locs[slot].size == 100);
+    assert(!openfw_scan_shuffle_track(&vol, &dir, "", 3, rows, locs, 2, &slot, NULL));
+}
+
+static void test_library_lookup(void)
+{
+    enum { SECS = 4096 };
+    uint8_t *disk = calloc(SECS, 512);
+    assert(disk);
+    init_big_exfat(disk, SECS);
+    stats_disk_t sd = { disk, SECS, 0u, 0u, 0u, 0u, 0xFFFFFFFFu, 0 };
+    blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+    assert(exfat_mkdir(&vol, "/audiobooks") == 0);
+    assert(exfat_mkdir(&vol, "/music") == 0);
+    /* Force a resume of BOTH directory cursors to reach the final leaf. */
+    for (int i = 0; i < 6; i++) {
+        char name[] = "Set0";
+        name[3] += i;
+        assert(test_mkdir_in(&vol, "/audiobooks", name) == 0);
+    }
+    for (int i = 0; i < 6; i++) {
+        char name[] = "Vol0";
+        name[3] += i;
+        assert(test_mkdir_in(&vol, "/audiobooks/Set5", name) == 0);
+    }
+    const rtc_datetime_t dt = { .year = 2026, .month = 12, .day = 8 };
+    const char *leaf = "/audiobooks/Set5/Vol5";
+    create_dummy_file_ts(&vol, leaf, "Same.wav", &dt, 20);
+    char path[OPENFW_MENU_DIR_CAP], artist[24];
+    exfat_entry_t ent;
+    assert(openfw_find_book_track(&vol, "same.WAV", &ent, path, sizeof(path), NULL));
+    assert(ent.size == 20 && strcmp(path, leaf) == 0);
+    assert(!openfw_find_book_track(&vol, "Same.wav", &ent, path, strlen(leaf), NULL));
+    create_dummy_file_ts(&vol, "/audiobooks/Set5", "Same.wav", &dt, 30);
+    assert(openfw_find_book_track(&vol, "Same.wav", &ent, path, sizeof(path), NULL));
+    assert(ent.size == 30 && strcmp(path, "/audiobooks/Set5") == 0);
+    create_dummy_file_ts(&vol, "/audiobooks", "Same.wav", &dt, 40);
+    assert(openfw_find_book_track(&vol, "Same.wav", &ent, path, sizeof(path), NULL));
+    assert(ent.size == 40 && strcmp(path, "/audiobooks") == 0);
+    assert(test_mkdir_in(&vol, leaf, "TooDeep") == 0);
+    create_dummy_file_ts(&vol, "/audiobooks/Set5/Vol5/TooDeep", "Hidden.wav", &dt, 1);
+    assert(!openfw_find_book_track(&vol, "Hidden.wav", &ent, path, sizeof(path), NULL));
+
+    assert(test_mkdir_in(&vol, "/music", "The_Artist") == 0);
+    assert(test_mkdir_in(&vol, "/music/The_Artist", "Album") == 0);
+    exfat_entry_t album;
+    assert(exfat_find_path(&vol, "/music/The_Artist/Album", &album) == 0);
+    assert(openfw_find_music_album(&vol, album.first_cluster, 0, &ent, path, sizeof(path), artist, sizeof(artist), NULL));
+    assert(!strcmp(path, "/music/The_Artist/Album") && !strcmp(artist, "The Artist"));
+    assert(ent.is_dir && ent.first_cluster == album.first_cluster && ent.size == album.size);
+    assert(openfw_find_music_album(&vol, 0, 1, &ent, path, sizeof(path), artist, sizeof(artist), NULL));
+    assert(!strcmp(path, "/music") && !strcmp(artist, "Loose tracks"));
+    free(disk);
+}
+
 static void test_m2_2level_scan_and_merged_files(void)
 {
     enum { SECS = 4096u };
@@ -5515,10 +5573,6 @@ static void test_m2_2level_scan_and_merged_files(void)
     assert(test_mkdir_in(&vol, "/audiobooks", "EmptyAuthor") == 0);
     assert(test_mkdir_in(&vol, "/audiobooks/EmptyAuthor", "Sub") == 0);
     assert(test_mkdir_in(&vol, "/audiobooks", "Flat_Book") == 0);
-    /* Overlong author+book path >= 160 B: 11 ("/audiobooks") + 1 + 60 + 1 + 60 + 1 + 30? Wait: */
-    /* EXFAT_MAX_NAME = 64 (max 63 chars), so "/audiobooks/" (12) + 55 + "/" (1) + 55 = 123; */
-    /* Wait: let's test >= 160 B by making d1=60 + d2=60? 12+60+1+60 = 133 < 160. */
-    /* Wait: EXFAT_MAX_NAME is 64, so root(11)+1+63+1+63 = 139 < 160! Good: test with max_path_cap check or 160 B! */
     create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Treasure_Island", "01.wav", &dt_sub, 128u);
     create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Treasure_Island", "02.wav", &dt_sub, 128u);
     create_dummy_file_ts(&vol, "/audiobooks/Stevenson/Jekyll_Hyde", "01.wav", &dt_sub, 128u);
@@ -8287,6 +8341,8 @@ int main(int argc, char **argv)
     test_completed_sync_idle();
     test_browse_filter();
     test_browse_root_navigation();
+    test_folder_scan_windows();
+    test_library_lookup();
     test_m2_structs_and_entry_dir();
     test_m2_natcmp_title_strip_and_utf8();
     test_m2_2level_scan_and_merged_files();

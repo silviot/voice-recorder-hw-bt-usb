@@ -3558,7 +3558,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     while (1) {
         wdt_feed();
         if (keys_read_rec_switch()) {
-            ret_code = 2;
+            ret_code = PLAYER_RC_RECORD;
             s_player_last_user_exit = 1u;
             break;
         }

@@ -43,9 +43,12 @@ open_fw/
 
 ### Following a file from storage to screen
 
-1. `src/main.c` owns the mounted volume; `src/browse_nav.c` remembers each Home tile’s list selection and scroll offset in RAM (separate from playback bookmarks). The [scan API](include/openfw_browse_scan.h) walks exFAT on CPU0: `src/browse_library.c` handles Books and Music, `src/browse_recordings.c` merges Recordings and matches transcript sidecars. The [list API](include/openfw_browse_list.h) orders, labels and navigates the resulting rows without storage I/O. `src/media_probe.c` inspects individual audio files.
-2. The browser puts duration and channel information into the UI model. `src/cpu1_ui.c` hands a snapshot to the renderer in `src/ui/`; the renderer never opens the file.
-3. When playback starts, `src/player.c` owns decoding and output. `src/apmem.c` and `src/persist.c` store resume and selection state. A displayed duration is not proof that the file has a playable audio payload.
+| Question | Start here |
+| --- | --- |
+| Which tracks can I browse? | CPU0 owns the mounted volume. The [scan API](include/openfw_browse_scan.h) builds grouped Books/Music roots (`browse_library.c`), lists one folder or shuffle window (`browse_folder.c`), and merges Recordings (`browse_recordings.c`). `browse_lookup.c` recovers the directory for an old bookmark or indexed album. |
+| Where does a row go on screen? | The [list API](include/openfw_browse_list.h) works on rows without file I/O. `browse_nav.c` remembers each tile’s selection and scroll in RAM; `cpu1_ui.c` passes the model to the renderer. CPU1 never opens the file. |
+| Can the selected file actually play? | `media_probe.c` checks individual files; `player.c` decodes and feeds the output. A displayed duration does not establish that playback started. |
+| When is my place saved? | [`playback_checkpoint.c`](src/playback_checkpoint.c) decides when a **verified** live position is due. `main.c` also handles track/mode exits, recording deferral and power-off. `apmem.c` owns the chapter slots; `persist.c` owns the Home bookmark. |
 
 For shared app code, add the source to `CORE_SRCS` in `Makefile`. The ARM build, WebAssembly emulator and native app simulator use this list; the simulators replace ARM startup with their platform glue.
 
@@ -79,6 +82,9 @@ make -C open_fw test-host
 
 # Boot the native application on synthetic exFAT cards: multi-author Books and Music shuffle
 make -C open_fw test-browser
+
+# Exercise bookmark timing, failed starts, REC handoff, and USB remount
+make -C open_fw test-resume
 
 # Run the same host unit/MMIO suite under ASan + UBSan
 make -C open_fw test-host-san
@@ -174,7 +180,7 @@ A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ig
 
 - **Books** remember each chapter’s position and the folder’s last focused file, without a marker. Within a book, reaching the end advances to the next chapter; the last chapter stops. A completed chapter (or one left within the last `min(10 s, duration / 10)`) is marked done and restarts at zero.
 - **Recordings** keep the Home bookmark even without per-file memory. A `.autoplay` file enables per-file memory and same-folder advance. **Music** remembers the track or shuffle cursor, not the elapsed seconds: it restarts the track at zero.
-- **When positions are saved:** The firmware checkpoints changed positions during playback, on pause and on track or mode changes. The REC switch defers the chapter-slot write until recording closes.
-- **Where to look on the card:** `/cassini/last_loc.bin` holds the library cursors. A book or marker-enabled folder uses one hidden 16 KiB `.autoplay.state` file keyed by filename and size. Each logical sector has two CRC-protected copies; once the file exists, updating a slot overwrites the older copy without changing the FAT or directory. Deleting the file resets the folder’s memory. See the [record layout](include/openfw_apmem.h).
+- **What is durable:** Last changes only after audio starts, so opening a corrupt file does not discard the previous bookmark. Changed positions are saved on pause, periodically during playback (60 s normally, 15 s below 3.5 V), on track/mode changes and clean shutdown. Paused skips are coalesced for 5 s; scrubbing waits for a verified playhead. A failed live save is retried after 5 s, subject to the write-failure limit. The REC slide defers the chapter slot and its done-count update until recording closes.
+- **Where to look on the card:** `/cassini/last_loc.bin` holds the library cursors. A book or marker-enabled folder uses one hidden 16 KiB `.autoplay.state` file keyed by filename and size. Each logical sector has two CRC-protected copies; once the file exists, updating a slot overwrites the older copy without changing the FAT or directory. Deleting the file resets the folder’s memory. See the [record layout](include/openfw_apmem.h) and the [resume tests](tests/test_playback_checkpoint.c).
 
 For deeper technical details, see **[../docs/LVGL_ARCHITECTURE.md](../docs/LVGL_ARCHITECTURE.md)**, **[../docs/SL6801_HW76_HARDWARE.md](../docs/SL6801_HW76_HARDWARE.md)**, and **[../docs/DEVELOPMENT_WORKFLOW.md](../docs/DEVELOPMENT_WORKFLOW.md)**.

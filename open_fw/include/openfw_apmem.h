@@ -48,14 +48,6 @@
  * seconds of a file counts as "finished" (stored as APMEM_POS_DONE) and the
  * file restarts at 0:00. */
 #define APMEM_TAIL_SEC          10u
-/* Write policy: during uninterrupted playback save at most every 60 s (every
- * 15 s once the battery drops below APMEM_LOWBAT_MV, as a brown-out may follow). */
-#define APMEM_SAVE_PERIOD_MS    60000u
-#define APMEM_SAVE_LOWBAT_MS    15000u
-#define APMEM_LOWBAT_MV         3500u
-/* While paused, position changes (skips) are written at most every 5 s. */
-#define APMEM_PAUSED_COALESCE_MS 5000u
-
 /* ---- Record format (pure, no I/O) ---- */
 uint32_t apmem_name_hash(const char *name); /* FNV-1a over ASCII-lowercased name, never 0 */
 uint32_t apmem_slot_lsec(uint32_t hash);    /* 1..APMEM_SLOT_LSECS */
@@ -85,21 +77,6 @@ int      apmem_hdr_set_book_summary(uint8_t sec[512], const apmem_book_summary_t
 uint32_t apmem_resume_pos(uint32_t saved_sec, uint32_t dur_sec);
 /* Position worth storing on exit (APMEM_POS_DONE when finished/in tail, 0 if unknown dur & !ended). */
 uint32_t apmem_store_pos(uint32_t pos_sec, uint32_t dur_sec, int ended);
-
-typedef struct {
-    uint32_t last_save_ms;
-    uint32_t saved_pos;
-    uint8_t  prev_state; /* ui play_state: 0 playing, 1 paused, 2 ended */
-} apmem_sched_t;
-
-void apmem_sched_start(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec);
-/* Call on every player UI tick. 1 when the live position should be written now
- * (pause edge, skip while paused, or the periodic interval elapsed during
- * playback) and differs from what was last written. */
-int  apmem_sched_tick(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec,
-                      uint8_t play_state, uint16_t batt_mv);
-/* Record that pos_sec was written (or attempted) at now_ms. */
-void apmem_sched_saved(apmem_sched_t *s, uint32_t now_ms, uint32_t pos_sec);
 
 /* ---- Storage (exFAT) ---- */
 /* Size tag of dir/name (low 32 bits of the file size); -1 if missing. */

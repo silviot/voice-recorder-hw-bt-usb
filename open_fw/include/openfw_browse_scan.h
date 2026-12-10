@@ -102,6 +102,36 @@ int openfw_shuffle_resolve_overflow(const exfat_vol_t *vol,
                                     exfat_entry_t *out_dir_ent,
                                     openfw_browse_wdt_fn_t wdt_fn);
 
+/* Inside a folder: retain the naturally first rows and their packed locations.
+ * Supply at least one cwx_hashes slot per row for sidecar matching.
+ * Even on a listing error, result describes the partial list; only a successful,
+ * untruncated scan is eligible for updating a persisted book summary. */
+typedef struct {
+    int count;
+    uint8_t truncated;
+    uint8_t has_apmem;
+} openfw_folder_scan_t;
+
+rtc_datetime_t openfw_track_datetime(const exfat_entry_t *entry);
+int openfw_scan_folder(const exfat_vol_t *vol, const exfat_entry_t *dir_ent, const char *path,
+                       ui_file_entry_t *items, openfw_wav_loc_t *locs, int capacity,
+                       uint64_t *cwx_hashes, int cwx_capacity, openfw_folder_scan_t *result,
+                       openfw_browse_wdt_fn_t wdt_fn);
+/* Resolve a zero-based track index, even beyond one window. Returns 1 with
+ * out_slot indexing items/locs in the selected window; 0 if not found. */
+int openfw_scan_shuffle_track(const exfat_vol_t *vol, const exfat_entry_t *dir_ent,
+                              const char *artist, uint16_t track_index, ui_file_entry_t *items,
+                              openfw_wav_loc_t *locs, int capacity, int *out_slot,
+                              openfw_browse_wdt_fn_t wdt_fn);
+
+/* Recover a containing directory from a legacy bookmark or an indexed album.
+ * Search loose root, then parent and leaf in disk order. Returns 1 with a full
+ * path on success; outputs are not meaningful on a miss. */
+int openfw_find_book_track(const exfat_vol_t *vol, const char *filename, exfat_entry_t *entry,
+                           char *path, int cap, openfw_browse_wdt_fn_t wdt);
+int openfw_find_music_album(const exfat_vol_t *vol, uint32_t cluster, int loose, exfat_entry_t *entry,
+                            char *path, int cap, char *artist, int artist_cap, openfw_browse_wdt_fn_t wdt);
+
 /* Recordings and .cwx sidecars. */
 void openfw_match_dir_cwx(const exfat_vol_t *vol,
                           const exfat_entry_t *dir_ent,
