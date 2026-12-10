@@ -908,6 +908,50 @@ static void test_lockstep_drift_and_dry(void)
     aout_set_jack(0);
     aout_set_src_channels(2);
     g_jch = 2;
+
+    /* R3: 44.1 kHz (150 ms headset delay) and 48 kHz (60 ms low-latency headset delay report) mono lockstep
+     * (route BOTH, early == 0) hold DAC queue below 32 ms (1411 / 1536 frames); aout_has_read_slack(32 ms, 64 ms)
+     * must still become true regularly. */
+    for (int ri = 0; ri < 2; ri++) {
+        uint32_t sr = ri ? 48000u : 44100u;
+        uint32_t need_dac = (sr * 32u) / 1000u;
+        uint32_t need_bt  = (sr * 64u) / 1000u;
+        setup_bt_ring(16384u);
+        if (ri) hp_tx_set_delay_report(&T, 600u);
+        aout_bt_attach(&T, &S, &k_link, 0);
+        aout_set_mode(AOUT_MODE_BOTH);
+        aout_set_jack(0);
+        aout_set_src_channels(1);
+        g_jch = 1;
+        g_ready = 1;
+        memset(&D, 0, sizeof(D));
+        g_src_idx = 0;
+        CHECK(aout_start(sr, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "R3 %u Hz start", (unsigned)sr);
+        write_some(1);
+        g_tick_ms = hp_tx_start(&T);
+        g_next_tick = g_now;
+        run_ms(400, 1);
+        uint32_t slack_hits = 0u, max_qdac = 0u;
+        for (int ms = 0; ms < 200; ms++) {
+            run_ms(1, 1);
+            uint32_t qd = audio_dac_queued_frames();
+            if (qd > max_qdac) max_qdac = qd;
+            if (aout_has_read_slack(need_dac, need_bt)) slack_hits++;
+        }
+        aout_get_stats(&s1);
+        CHECK(s1.last_early == 0u, "R3 %u Hz mono BOTH should be in lockstep (early=%u)", (unsigned)sr, s1.last_early);
+        CHECK(max_qdac > 0u && max_qdac < need_dac,
+              "R3 %u Hz lockstep holds DAC queue at %u < %u", (unsigned)sr, (unsigned)max_qdac, (unsigned)need_dac);
+        CHECK(slack_hits >= 20u,
+              "R3 %u Hz lockstep deadlocked aout_has_read_slack(%u, %u): hits=%u",
+              (unsigned)sr, (unsigned)need_dac, (unsigned)need_bt, (unsigned)slack_hits);
+        aout_stop();
+        hp_tx_stop(&T, HP_STOP_SUSPEND);
+        hp_tx_set_delay_report(&T, 0u);
+    }
+    aout_set_mode(AOUT_MODE_SPEAKER);
+    aout_set_src_channels(2);
+    g_jch = 2;
 }
 
 /* Field bt.log 2026-12-07 t=2167..2369: 16 kHz mono audiobook in HEADPHONES + jack (route BOTH) over 16 KiB ring.

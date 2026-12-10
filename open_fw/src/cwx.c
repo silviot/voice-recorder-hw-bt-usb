@@ -529,8 +529,12 @@ static void tr_push_line(cwx_tr_pager_t *p, const cwx_tr_line_t *ln)
     }
 }
 
-static uint32_t tr_find_prev_word_end(cwx_stream_t *s, uint32_t first_word_idx, uint32_t max_ms)
+static uint32_t tr_find_prev_word_bounds(cwx_stream_t *s, uint32_t first_word_idx,
+                                         uint32_t max_ms, uint32_t *out_prev_start)
 {
+    if (out_prev_start) {
+        *out_prev_start = 0u;
+    }
     if (!s || first_word_idx == 0u || s->seek_count == 0u) {
         return 0u;
     }
@@ -565,17 +569,22 @@ static uint32_t tr_find_prev_word_end(cwx_stream_t *s, uint32_t first_word_idx, 
         }
     }
 
-    uint32_t prev_end = 0u;
+    uint32_t prev_start = 0u;
+    uint32_t prev_end   = 0u;
     if (best_idx < first_word_idx && best_rel <= (s->file_size - s->words_off)) {
         s->cur_byte_off = s->words_off + best_rel;
         s->cur_word_idx = best_idx;
         cwx_word_t w;
         while (s->cur_word_idx < first_word_idx && cwx_next_word(s, &w) > 0) {
-            prev_end = w.end_ms;
+            prev_start = w.start_ms;
+            prev_end   = w.end_ms;
         }
     }
     s->cur_byte_off = saved_off;
     s->cur_word_idx = saved_idx;
+    if (out_prev_start) {
+        *out_prev_start = prev_start;
+    }
     return prev_end;
 }
 
@@ -649,7 +658,7 @@ static int tr_reanchor(cwx_tr_pager_t *p, uint32_t pos_ms)
     }
 
     if (p->count > 0u && p->lines[0].first_word_idx > 0u) {
-        p->anchor_prev_end_ms = tr_find_prev_word_end(p->cwx, p->lines[0].first_word_idx, seek_ms);
+        p->anchor_prev_end_ms = tr_find_prev_word_bounds(p->cwx, p->lines[0].first_word_idx, seek_ms, (uint32_t *)0);
     } else {
         p->anchor_prev_end_ms = 0u;
     }
@@ -685,7 +694,13 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
     int need_reanchor = !p->initialized || (p->count == 0u);
     if (!need_reanchor) {
         if (pos_ms < p->lines[0].start_ms && p->lines[0].first_word_idx > 0u &&
-            pos_ms <= p->anchor_prev_end_ms) {
+            (pos_ms <= p->anchor_prev_end_ms ||
+             (pos_ms < p->last_pos_ms && pos_ms <= p->anchor_prev_end_ms + 11000u))) {
+            need_reanchor = 1;
+        } else if (p->lines[0].first_word_idx > 0u &&
+                   p->count >= 2u &&
+                   pos_ms < p->lines[1].start_ms &&
+                   p->last_pos_ms >= p->lines[1].start_ms) {
             need_reanchor = 1;
         } else if (!p->at_eof &&
                    pos_ms > p->lines[p->count - 1u].end_ms &&
@@ -699,6 +714,7 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
             return -1;
         }
     }
+    p->last_pos_ms = pos_ms;
 
     if (p->count == 0u) {
         return 0;

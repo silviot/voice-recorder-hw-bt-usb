@@ -81,6 +81,20 @@ static void test_seek_record_and_replay(void)
     assert(!playback_checkpoint_due(&s, &p));
     p.state = 2;
     assert(playback_checkpoint_due(&s, &p)); /* replay can finish again */
+    playback_checkpoint_result(&s, &p, 1);
+
+    /* Replay from the end screen or from a DONE track (saved_pos == UINT32_MAX):
+     * pausing at 0:00 or at pos_sec == dur_sec must still fire a checkpoint so
+     * DONE is replaced by the paused position instead of aliasing saved_pos. */
+    p.state = 1;
+    p.calibrated = 1;
+    p.now_ms += 500;
+    assert(playback_checkpoint_due(&s, &p)); /* pos_sec == 87 (same as EOF pos_sec) */
+    playback_checkpoint_result(&s, &p, 1);
+
+    playback_checkpoint_start(&s, 1000, UINT32_MAX);
+    p = (playback_progress_t){ .now_ms = 1200, .pos_sec = 0, .state = 1, .calibrated = 1 };
+    assert(playback_checkpoint_due(&s, &p)); /* pause at 0:00 on a DONE chapter */
 }
 
 int main(void)

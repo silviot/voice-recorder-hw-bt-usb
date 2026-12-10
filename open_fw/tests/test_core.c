@@ -503,6 +503,67 @@ static void test_cwx_engine(void)
         }
         assert(cwx_tr_pager_update(&gpager, 16000u, 0, &gv) == 1);
         assert(strcmp(gv.lines[gv.active_slot].text, "Beta") != 0);
+
+        /* Bug #13a: Seek to 35 s (in >12 s silence), then backward seek to 25 s (<11 s after 16.5 s speech end):
+         * must reanchor once to pull the 16.5 s speech line into view, without thrashing on forward ticks! */
+        cwx_tr_pager_init(&gpager, &gcwx, CWX_TR_MAX_LINE_W);
+        assert(cwx_tr_pager_update(&gpager, 35000u, 0, &gv) == 1);
+        assert(gpager.lines[0].first_word_idx == gap_word);
+        assert(cwx_tr_pager_update(&gpager, 25000u, 0, &gv) == 1);
+        assert(gpager.lines[0].first_word_idx < gap_word);
+        int32_t id_25s = gpager.next_line_id;
+        for (uint32_t t = 25200u; t < 35000u; t += 500u) {
+            assert(cwx_tr_pager_update(&gpager, t, 0, &gv) == 1);
+            assert(gpager.next_line_id == id_25s);
+        }
+
+        /* Bug #13b: Long continuous transcript (>320 words, >20 s): seeking to 32 s then jumping backward into
+         * lines[0] (lines[0].start_ms <= pos_ms < lines[1].start_ms, first_word_idx > 0) reanchors once so the
+         * preceding context line is restored (active_slot == 2 instead of stuck on top row 1). */
+        {
+            static uint8_t cont_img[16384];
+            memset(cont_img, 0, sizeof(cont_img));
+            uint32_t cs_off = CWX_HEADER_SIZE;
+            uint32_t ck_off = cs_off + CWX_SPEAKER_SIZE;
+            uint32_t cn_w   = 400u;
+            uint32_t cn_sec = 42u;
+            uint32_t cw_off = ck_off + cn_sec * CWX_SEEK_SIZE;
+            uint32_t cwp    = cw_off;
+            static uint32_t crels[405], cwends[405];
+            for (uint32_t i = 0u; i < cn_w; i++) {
+                crels[i]  = cwp - cw_off;
+                cwends[i] = (i + 1u) * 100u;
+                append_cwx_word(cont_img, &cwp, i * 100u, cwends[i], 0u, (i == 0u) ? CWX_FLAG_TURN_START : 0u, "word");
+            }
+            memcpy(&cont_img[0], "CWX1", 4u);
+            put_le16(&cont_img[4], 1u);
+            put_le16(&cont_img[6], 1u);
+            put_le32(&cont_img[8], 40000u);
+            put_le32(&cont_img[12], cn_w);
+            put_le32(&cont_img[16], cs_off);
+            put_le32(&cont_img[20], ck_off);
+            put_le32(&cont_img[24], cn_sec);
+            put_le32(&cont_img[28], cw_off);
+            put_le16(&cont_img[cs_off], 0xFFFFu);
+            memcpy(&cont_img[cs_off + 4u], "S1", 2u);
+            uint32_t cscan = 0u;
+            for (uint32_t sec = 0u; sec < cn_sec; sec++) {
+                while (cscan < cn_w && cwends[cscan] < sec * 1000u) cscan++;
+                put_le32(&cont_img[ck_off + sec * 8u + 0u], (cscan < cn_w) ? crels[cscan] : (cwp - cw_off));
+                put_le32(&cont_img[ck_off + sec * 8u + 4u], cscan);
+            }
+            mem_cwx_src_t csrc = { cont_img, cwp };
+            cwx_stream_t ccwx;
+            assert(cwx_open(&ccwx, mem_cwx_read, &csrc, cwp) == 0);
+            cwx_tr_pager_t cpager;
+            cwx_tr_pager_init(&cpager, &ccwx, CWX_TR_MAX_LINE_W);
+            assert(cwx_tr_pager_update(&cpager, 32000u, 0, &gv) == 1);
+            assert(cpager.lines[0].first_word_idx > 0u && cpager.count >= 2u);
+            uint32_t target_in_line0 = cpager.lines[0].start_ms + 50u;
+            assert(target_in_line0 < cpager.lines[1].start_ms);
+            assert(cwx_tr_pager_update(&cpager, target_in_line0, 0, &gv) == 1);
+            assert(gv.active_slot == 2);
+        }
     }
 
     /* Long UTF-8 words (>= CWX_MAX_WORD_TEXT bytes) must cut cleanly on UTF-8 boundaries */
@@ -1373,8 +1434,11 @@ static void test_apmem_storage(void)
         assert(exfat_write(&w, z, sizeof(z)) == 0);
         assert(exfat_close_file(&w) == 0);
     }
+    assert(apmem_has_state(&vol, "/book2") == 0);
+    assert(apmem_has_state(&vol, "/no_such_book") == 0);
     assert(apmem_load_pos(&vol, "/book2", "A.wav", 100u, &pos) == -1);
     assert(apmem_save_pos(&vol, "/book2", "A.wav", 100u, 50u) == 0);
+    assert(apmem_has_state(&vol, "/book2") == 1);
     assert(exfat_find_path(&vol, "/book2/" APMEM_STATE_NAME, &st) == 0 && st.size == APMEM_FILE_BYTES);
     assert(apmem_load_pos(&vol, "/book2", "A.wav", 100u, &pos) == 0 && pos == 50u);
 
@@ -5431,6 +5495,28 @@ static void test_folder_scan_windows(void)
     assert(openfw_scan_shuffle_track(&vol, &dir, "", 2, rows, locs, 2, &slot, NULL));
     assert(slot == 0 && strcmp(rows[slot].filename, "10.wav") == 0 && locs[slot].size == 100);
     assert(!openfw_scan_shuffle_track(&vol, &dir, "", 3, rows, locs, 2, &slot, NULL));
+
+    /* Bug #15a: Disk order {2.mp3, 1.wav, 2.p.wav, 2.wav} at capacity=2 must skip 2.mp3 before bounded
+     * top-N admission so 2.mp3 ('m' < 'p') never falsely evicts 2.p.wav ('p' < 'w'). */
+    assert(exfat_mkdir(&vol, "order") == 0);
+    create_dummy_file_ts(&vol, "/order", "2.mp3",   &dt, 144);
+    create_dummy_file_ts(&vol, "/order", "1.wav",   &dt, 200);
+    create_dummy_file_ts(&vol, "/order", "2.p.wav", &dt, 200);
+    create_dummy_file_ts(&vol, "/order", "2.wav",   &dt, 200);
+    assert(exfat_find_path(&vol, "/order", &dir) == 0);
+    assert(openfw_scan_folder(&vol, &dir, "/order", rows, locs, 2, hashes, 2, &scan, NULL) == 0);
+    assert(scan.count == 2 && scan.truncated == 1);
+    assert(strcmp(rows[0].filename, "1.wav") == 0 && strcmp(rows[1].filename, "2.p.wav") == 0);
+
+    /* Bug #15b: Mixed-format same-stem .m4a + .wav are distinct tracks, never collapsed as WAV/MP3 companions. */
+    assert(exfat_mkdir(&vol, "mixed") == 0);
+    create_dummy_file_ts(&vol, "/mixed", "song.m4a", &dt, 128);
+    create_dummy_file_ts(&vol, "/mixed", "song.wav", &dt, 200);
+    create_dummy_file_ts(&vol, "/mixed", "song.mp3", &dt, 144);
+    assert(exfat_find_path(&vol, "/mixed", &dir) == 0);
+    assert(openfw_scan_folder(&vol, &dir, "/mixed", rows, locs, 3, hashes, 3, &scan, NULL) == 0);
+    assert(scan.count == 2 && scan.truncated == 0);
+    assert(strcmp(rows[0].filename, "song.m4a") == 0 && strcmp(rows[1].filename, "song.wav") == 0);
 }
 
 static void test_library_lookup(void)
@@ -8261,6 +8347,157 @@ static void test_m4a_probe_decode_and_browse(void)
         assert(openfw_is_listable_wav_entry(&e_ok) == 1);
         assert(openfw_is_listable_wav_entry(&e_min) == 0);
         assert(openfw_unprobed_duration_sec(&e_ok) == 0u);
+    }
+
+    /* 5. Bug #12: Multi-ID QuickTime tref->chap ([99 (cover/video track), 2 (text track)]) still binds text track 2.
+     *    Bug #11: Explicit HE-AAC (AOT 5, 24 kHz core / 48 kHz SBR) scales 48 kHz iTunSMPB delay & samples to 24 kHz core. */
+    {
+        #define WBE32(p, v) do { (p)[0]=(uint8_t)((v)>>24); (p)[1]=(uint8_t)((v)>>16); (p)[2]=(uint8_t)((v)>>8); (p)[3]=(uint8_t)(v); } while (0)
+        /* Bug #12: Minimal 2-track MP4: track 1 (soun, tref->chap [99, 2]) + track 2 (text, 3 chapters @ 1000 Hz) */
+        {
+            static uint8_t qt_m4b[1024];
+            memset(qt_m4b, 0, sizeof(qt_m4b));
+            uint8_t *q = qt_m4b;
+            WBE32(q, 20u); memcpy(q + 4, "ftypM4B \0\0\0\0M4B ", 16); q += 20;
+            uint32_t mdat_pay_off = 28u;
+            WBE32(q, 16u); memcpy(q + 4, "mdat\0\0\0\0\0\0\0\0", 12); q += 16;
+            uint8_t *moov_p = q; q += 8; memcpy(moov_p + 4, "moov", 4);
+            WBE32(q, 28u); memcpy(q + 4, "mvhd", 4); memset(q + 8, 0, 20); WBE32(q + 20, 16000u); q += 28;
+
+            /* Track 1: soun (16 kHz mono AAC-LC, 80 frames = 5.12 s), tref -> chap [99, 2] */
+            uint8_t *t1_p = q; q += 8; memcpy(t1_p + 4, "trak", 4);
+            WBE32(q, 32u); memcpy(q + 4, "tkhd", 4); memset(q + 8, 0, 24); WBE32(q + 20, 1u); q += 32;
+            /* tref (24 B) -> chap (16 B: [99, 2]) */
+            WBE32(q, 24u); memcpy(q + 4, "tref", 4); q += 8;
+            WBE32(q, 16u); memcpy(q + 4, "chap", 4); WBE32(q + 8, 99u); WBE32(q + 12, 2u); q += 16;
+            uint8_t *mdia1 = q; q += 8; memcpy(mdia1 + 4, "mdia", 4);
+            WBE32(q, 28u); memcpy(q + 4, "mdhd", 4); memset(q + 8, 0, 20); WBE32(q + 20, 16000u); q += 28;
+            WBE32(q, 20u); memcpy(q + 4, "hdlr\0\0\0\0\0\0\0\0soun", 16); q += 20;
+            uint8_t *minf1 = q; q += 8; memcpy(minf1 + 4, "minf", 4);
+            uint8_t *stbl1 = q; q += 8; memcpy(stbl1 + 4, "stbl", 4);
+            uint8_t *stsd1 = q; q += 16; memset(stsd1, 0, 16); memcpy(stsd1 + 4, "stsd", 4); WBE32(stsd1 + 12, 1u);
+            uint8_t *mp4a1 = q; q += 36; memset(mp4a1, 0, 36); memcpy(mp4a1 + 4, "mp4a", 4);
+            uint8_t esds1[] = {
+                0,0,0,34, 'e','s','d','s', 0,0,0,0,
+                0x03, 20, 0,1, 0,
+                0x04, 15, 0x40, 0x15, 0,0,0, 0,0,0,0, 0,0,0,0,
+                0x05, 2,  0x14, 0x08
+            };
+            esds1[3]  = (uint8_t)sizeof(esds1);
+            esds1[13] = (uint8_t)(sizeof(esds1) - 14u);
+            esds1[18] = (uint8_t)(sizeof(esds1) - 19u);
+            memcpy(q, esds1, sizeof(esds1)); q += sizeof(esds1);
+            WBE32(mp4a1, (uint32_t)(q - mp4a1));
+            WBE32(stsd1, (uint32_t)(q - stsd1));
+            WBE32(q, 24u); memcpy(q + 4, "stts\0\0\0\0\0\0\0\1", 12); WBE32(q + 16, 80u); WBE32(q + 20, 1024u); q += 24;
+            WBE32(q, 28u); memcpy(q + 4, "stsc\0\0\0\0\0\0\0\1", 12); WBE32(q + 16, 1u); WBE32(q + 20, 80u); WBE32(q + 24, 1u); q += 28;
+            WBE32(q, 20u); memcpy(q + 4, "stsz\0\0\0\0", 8); WBE32(q + 12, 8u); WBE32(q + 16, 80u); q += 20;
+            WBE32(q, 20u); memcpy(q + 4, "stco\0\0\0\0\0\0\0\1", 12); WBE32(q + 16, mdat_pay_off); q += 20;
+            WBE32(stbl1, (uint32_t)(q - stbl1));
+            WBE32(minf1, (uint32_t)(q - minf1));
+            WBE32(mdia1, (uint32_t)(q - mdia1));
+            WBE32(t1_p,  (uint32_t)(q - t1_p));
+
+            /* Track 2: text chapter track (track_id = 2, timescale = 1000, 3 chapters: 0..2000, 2000..3500, 3500..5120 ms) */
+            uint8_t *t2_p = q; q += 8; memcpy(t2_p + 4, "trak", 4);
+            WBE32(q, 32u); memcpy(q + 4, "tkhd", 4); memset(q + 8, 0, 24); WBE32(q + 20, 2u); q += 32;
+            uint8_t *mdia2 = q; q += 8; memcpy(mdia2 + 4, "mdia", 4);
+            WBE32(q, 28u); memcpy(q + 4, "mdhd", 4); memset(q + 8, 0, 20); WBE32(q + 20, 1000u); q += 28;
+            WBE32(q, 20u); memcpy(q + 4, "hdlr\0\0\0\0\0\0\0\0text", 16); q += 20;
+            uint8_t *minf2 = q; q += 8; memcpy(minf2 + 4, "minf", 4);
+            uint8_t *stbl2 = q; q += 8; memcpy(stbl2 + 4, "stbl", 4);
+            WBE32(q, 40u); memcpy(q + 4, "stts\0\0\0\0\0\0\0\3", 12);
+            WBE32(q + 16, 1u); WBE32(q + 20, 2000u);
+            WBE32(q + 24, 1u); WBE32(q + 28, 1500u);
+            WBE32(q + 32, 1u); WBE32(q + 36, 1620u);
+            q += 40;
+            WBE32(stbl2, (uint32_t)(q - stbl2));
+            WBE32(minf2, (uint32_t)(q - minf2));
+            WBE32(mdia2, (uint32_t)(q - mdia2));
+            WBE32(t2_p,  (uint32_t)(q - t2_p));
+            WBE32(moov_p, (uint32_t)(q - moov_p));
+
+            mem_m4a_t bm = { qt_m4b, (uint32_t)(q - qt_m4b) };
+            m4a_stream_info_t minfo;
+            assert(m4a_probe_stream(mem_m4a_read_cb, &bm, bm.len, pbuf, sizeof(pbuf), &minfo) == 0);
+            assert(minfo.chap_kind == M4A_CHAP_QT_STTS);
+            assert(m4a_demux_init(&ws.demux, &minfo, mem_m4a_read_cb, &bm, ws.mid.io.in_buf, sizeof(ws.mid.io.in_buf)) == 0);
+            assert(ws.demux.chap_cnt == 3u);
+            assert(ws.demux.chap_starts[0] == 0u && ws.demux.chap_starts[1] == 32000u && ws.demux.chap_starts[2] == 56000u);
+        }
+
+        /* Bug #11: Synthetic explicit HE-AAC (AOT=5, core=24 kHz, SBR=48 kHz) with 48 kHz iTunSMPB */
+        {
+            static uint8_t he_m4a[1024];
+            memset(he_m4a, 0, sizeof(he_m4a));
+            uint8_t *q = he_m4a;
+            WBE32(q, 20u); memcpy(q + 4, "ftypM4A \0\0\0\0M4A ", 16); q += 20;
+            uint32_t mdat_pay_off = 28u;
+            WBE32(q, 16u); memcpy(q + 4, "mdat\0\0\0\0\0\0\0\0", 12); q += 16;
+            uint8_t *moov_p = q; q += 8; memcpy(moov_p + 4, "moov", 4);
+            WBE32(q, 28u); memcpy(q + 4, "mvhd", 4); memset(q + 8, 0, 20); WBE32(q + 20, 48000u); q += 28;
+            uint8_t *trak_p = q; q += 8; memcpy(trak_p + 4, "trak", 4);
+            WBE32(q, 32u); memcpy(q + 4, "tkhd", 4); memset(q + 8, 0, 24); WBE32(q + 20, 1u); q += 32;
+            uint8_t *mdia_p = q; q += 8; memcpy(mdia_p + 4, "mdia", 4);
+            uint8_t *mdhd_ts_ptr = q + 20;
+            WBE32(q, 28u); memcpy(q + 4, "mdhd", 4); memset(q + 8, 0, 20); WBE32(q + 20, 24000u); q += 28;
+            WBE32(q, 20u); memcpy(q + 4, "hdlr\0\0\0\0\0\0\0\0soun", 16); q += 20;
+            uint8_t *minf_p = q; q += 8; memcpy(minf_p + 4, "minf", 4);
+            uint8_t *stbl_p = q; q += 8; memcpy(stbl_p + 4, "stbl", 4);
+            uint8_t *stsd_p = q; q += 16; memset(stsd_p, 0, 16); memcpy(stsd_p + 4, "stsd", 4); WBE32(stsd_p + 12, 1u);
+            uint8_t *mp4a_p = q; q += 36; memset(mp4a_p, 0, 36); memcpy(mp4a_p + 4, "mp4a", 4);
+            uint8_t esds_box[] = {
+                0,0,0,30, 'e','s','d','s', 0,0,0,0,
+                0x03, 20, 0,1, 0,
+                0x04, 12, 0x40, 0x15, 0,0,0, 0,0,0,0, 0,0,0,0,
+                0x05, 4,  0x2B, 0x09, 0x88, 0x00
+            };
+            esds_box[3]  = (uint8_t)sizeof(esds_box);
+            esds_box[13] = (uint8_t)(sizeof(esds_box) - 14u);
+            esds_box[18] = (uint8_t)(sizeof(esds_box) - 19u);
+            memcpy(q, esds_box, sizeof(esds_box)); q += sizeof(esds_box);
+            WBE32(mp4a_p, (uint32_t)(q - mp4a_p));
+            WBE32(stsd_p, (uint32_t)(q - stsd_p));
+            uint8_t *stts_delta_ptr = q + 20;
+            WBE32(q, 24u); memcpy(q + 4, "stts\0\0\0\0\0\0\0\1", 12); WBE32(q + 16, 75u); WBE32(q + 20, 1024u); q += 24;
+            WBE32(q, 28u); memcpy(q + 4, "stsc\0\0\0\0\0\0\0\1", 12); WBE32(q + 16, 1u); WBE32(q + 20, 75u); WBE32(q + 24, 1u); q += 28;
+            WBE32(q, 20u); memcpy(q + 4, "stsz\0\0\0\0", 8); WBE32(q + 12, 8u); WBE32(q + 16, 75u); q += 20;
+            WBE32(q, 20u); memcpy(q + 4, "stco\0\0\0\0\0\0\0\1", 12); WBE32(q + 16, mdat_pay_off); q += 20;
+            WBE32(stbl_p, (uint32_t)(q - stbl_p));
+            WBE32(minf_p, (uint32_t)(q - minf_p));
+            WBE32(mdia_p, (uint32_t)(q - mdia_p));
+            WBE32(trak_p, (uint32_t)(q - trak_p));
+
+            static const char k_smpb48[] =
+                " 00000000 00000840 000007C0 0000000000024800 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000";
+            uint32_t str_len = (uint32_t)(sizeof(k_smpb48) - 1u);
+            uint32_t mean_sz = 12u + 16u;
+            uint32_t name_sz = 12u + 8u;
+            uint32_t data_sz = 16u + str_len;
+            uint32_t dash_sz = 8u + mean_sz + name_sz + data_sz;
+            uint32_t ilst_sz = 8u + dash_sz;
+            uint32_t meta_sz = 12u + ilst_sz;
+            uint32_t udta_sz = 8u + meta_sz;
+            WBE32(q, udta_sz); memcpy(q + 4, "udta", 4); q += 8;
+            WBE32(q, meta_sz); memcpy(q + 4, "meta\0\0\0\0", 8); q += 12;
+            WBE32(q, ilst_sz); memcpy(q + 4, "ilst", 4); q += 8;
+            WBE32(q, dash_sz); memcpy(q + 4, "----", 4); q += 8;
+            WBE32(q, mean_sz); memcpy(q + 4, "mean\0\0\0\0com.apple.iTunes", 24); q += mean_sz;
+            WBE32(q, name_sz); memcpy(q + 4, "name\0\0\0\0iTunSMPB", 16); q += name_sz;
+            WBE32(q, data_sz); memcpy(q + 4, "data\0\0\0\1\0\0\0\0", 12); memcpy(q + 12, k_smpb48, str_len); q += data_sz;
+            WBE32(moov_p, (uint32_t)(q - moov_p));
+
+            mem_m4a_t hm = { he_m4a, (uint32_t)(q - he_m4a) };
+            m4a_stream_info_t hinfo;
+            assert(m4a_probe_stream(mem_m4a_read_cb, &hm, hm.len, pbuf, sizeof(pbuf), &hinfo) == 0);
+            assert(hinfo.sample_rate == 24000u && hinfo.lead_skip == 1056u && hinfo.total_samples == 74752u);
+
+            WBE32(mdhd_ts_ptr, 48000u);
+            WBE32(stts_delta_ptr, 2048u);
+            assert(m4a_probe_stream(mem_m4a_read_cb, &hm, hm.len, pbuf, sizeof(pbuf), &hinfo) == 0);
+            assert(hinfo.sample_rate == 24000u && hinfo.lead_skip == 1056u && hinfo.total_samples == 74752u);
+        }
+        #undef WBE32
     }
 
     printf("  [PASS] M4A/M4B streaming MP4 demuxer, chapters, 22.05k stereo transient AAC-LC parity, fuzz & browse\n");

@@ -3921,6 +3921,66 @@ static void test_mp3_playback_and_features(void)
         time_limit_ms = 8000u;
         assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
         assert(submitted == 84u * 576u - 1105u - 1199u);
+        /* Bug #6: >64-frame Xing declared_frames stream starts with duration_exact=0, then upgrades
+         * duration_known -> 1 once physical EOF matches declared_frames! */
+        assert(m.play_file.duration_known == 1u);
+
+        /* 13. Bug #3 & Bug #6b: Flat Xing TOC reverse WSOLA scrub below epoch_origin_fidx extends epoch backward
+         *     via verified physical frame chain instead of looping at the flat TOC bucket, and rewinding back
+         *     to 0:00 resets approx_seek_used so playing to EOF upgrades duration_known -> 1. */
+        {
+            /* 38 blocks * 12 frames = 456 frames (16.416 s at 16 kHz, 576 spf, 144 B/frame = 65,808 B <= recording[]) */
+            uint8_t xtoc[144];
+            memset(xtoc, 0u, sizeof(xtoc));
+            xtoc[0] = 0xFFu; xtoc[1] = 0xF3u; xtoc[2] = 0x48u; xtoc[3] = 0xC4u;
+            memcpy(&xtoc[13], "Xing", 4u);
+            xtoc[20] = 0x03u; /* frames + TOC */
+            xtoc[23] = 0x01u; xtoc[24] = 0xC8u; /* 456 frames */
+            /* Quantized flat TOC bucket across 20%..85% -> all map to 224 (~87.5% byte offset = 57,600 B) */
+            for (unsigned ti = 0u; ti < 100u; ti++) {
+                xtoc[25u + ti] = (ti < 20u) ? (uint8_t)(ti * 2u) : ((ti <= 85u) ? 224u : (uint8_t)(224u + (ti - 85u) * 2u));
+            }
+            file_size = (unsigned)sizeof(xtoc) + 38u * (unsigned)sizeof(g_test_mp3_16k_mono);
+            assert(file_size <= sizeof(recording));
+            memcpy(recording, xtoc, sizeof(xtoc));
+            for (unsigned b = 0u; b < 38u; b++) {
+                memcpy(recording + sizeof(xtoc) + b * sizeof(g_test_mp3_16k_mono),
+                       g_test_mp3_16k_mono, sizeof(g_test_mp3_16k_mono));
+            }
+            uint64_t bucket_off = (uint64_t)sizeof(xtoc) + ((uint64_t)(file_size - sizeof(xtoc)) * 224ull) / 256ull;
+
+            /* Tap RIGHT (+10 s -> ~61%, landing in flat TOC[61]=224 at ~bucket_off), then hold LEFT (220..1200 ms ->
+             * -1x/-2x reverse WSOLA scrub below epoch_origin_fidx inside flat TOC=224!), then OK + BACK */
+            static const press_t p_flat_toc[] = {
+                { KEY_RIGHT,  100u,  150u },
+                { KEY_LEFT,   220u, 1200u },
+                { KEY_ENTER, 1260u, 1310u },
+                { KEY_BACK,  1400u, 1460u },
+            };
+            memset(&m, 0, sizeof(m));
+            ui_settings_defaults(&m.cfg);
+            last_good_read_offset = 0ull;
+            run_presses(p_flat_toc, 4u);
+            time_limit_ms = 8000u;
+            assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == 0);
+            assert(last_good_read_offset + 2500ull < bucket_off);
+
+            /* Tap RIGHT (+10 s -> approx_seek_used=1), then tap LEFT twice (-> 0:00, cur_epoch==0 -> approx_seek_used=0),
+             * then play to EOF -> duration_known must upgrade to 1! */
+            static const press_t p_seek_zero[] = {
+                { KEY_RIGHT,  60u, 110u },
+                { KEY_LEFT,  180u, 230u },
+                { KEY_LEFT,  300u, 350u },
+            };
+            memset(&m, 0, sizeof(m));
+            ui_settings_defaults(&m.cfg);
+            m.play_has_next = 1u;
+            m.play_autoplay = 1u;
+            run_presses(p_seek_zero, 3u);
+            time_limit_ms = 25000u;
+            assert(openfw_play_file_ui(&vol, "/record", "clip.mp3", &m) == PLAYER_RC_AUTO_NEXT);
+            assert(m.play_file.duration_known == 1u);
+        }
     }
 
     test_wav_path = NULL;

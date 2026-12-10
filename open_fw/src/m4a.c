@@ -327,7 +327,7 @@ static uint32_t m4a_read_aot(m4a_bs_t *bs, int *ok)
 static int m4a_parse_asc(const uint8_t *asc, uint32_t asc_len,
                          uint8_t *out_aot, uint8_t *out_sr_idx,
                          uint8_t *out_ch_cfg, uint16_t *out_channels,
-                         uint32_t *out_sample_rate)
+                         uint32_t *out_sample_rate, uint32_t *out_sbr_rate)
 {
     if (!asc || asc_len < 2u) {
         return -1;
@@ -347,7 +347,8 @@ static int m4a_parse_asc(const uint8_t *asc, uint32_t asc_len,
             return -1;
         }
     }
-    uint8_t ch_cfg = (uint8_t)bs_read(&bs, 4u);
+    uint8_t  ch_cfg   = (uint8_t)bs_read(&bs, 4u);
+    uint32_t sbr_rate = 0u;
 
     /* Explicit SBR (5) or PS (29): core AAC-LC rate/AOT follows extension rate */
     if (aot == 5u || aot == 29u) {
@@ -356,7 +357,9 @@ static int m4a_parse_asc(const uint8_t *asc, uint32_t asc_len,
         uint8_t ext_sr = (uint8_t)bs_read(&bs, 4u);
         if (ext_sr == 15u) {
             if (!bs_has(&bs, 24u)) return -1;
-            (void)bs_read(&bs, 24u);
+            sbr_rate = bs_read(&bs, 24u);
+        } else if (ext_sr < 13u) {
+            sbr_rate = k_m4a_sample_rates[ext_sr];
         }
         aot = m4a_read_aot(&bs, &ok);
         if (!ok) return -1;
@@ -408,11 +411,36 @@ static int m4a_parse_asc(const uint8_t *asc, uint32_t asc_len,
         return -1; /* Multi-channel > 2.0 unsupported */
     }
 
+    /* Optional backward-compatible SBR syncExtensionType (0x2B7) after GASpecificConfig/PCE */
+    if (sbr_rate == 0u && ext_flag == 0u && bs_has(&bs, 16u)) {
+        uint32_t sync_ext = bs_read(&bs, 11u);
+        if (sync_ext == 0x2B7u) {
+            int ext_ok = 1;
+            uint32_t ext_aot = m4a_read_aot(&bs, &ext_ok);
+            if (ext_ok && (ext_aot == 5u || ext_aot == 29u) && bs_has(&bs, 1u)) {
+                uint32_t sbr_present = bs_read(&bs, 1u);
+                if (sbr_present != 0u && bs_has(&bs, 4u)) {
+                    uint8_t ext_sr = (uint8_t)bs_read(&bs, 4u);
+                    if (ext_sr == 15u) {
+                        if (bs_has(&bs, 24u)) {
+                            sbr_rate = bs_read(&bs, 24u);
+                        }
+                    } else if (ext_sr < 13u) {
+                        sbr_rate = k_m4a_sample_rates[ext_sr];
+                    }
+                }
+            }
+        }
+    }
+
     *out_aot         = 2u;
     *out_sr_idx      = sr_idx;
     *out_ch_cfg      = ch_cfg;
     *out_channels    = channels;
     *out_sample_rate = k_m4a_sample_rates[sr_idx];
+    if (out_sbr_rate) {
+        *out_sbr_rate = sbr_rate;
+    }
     return 0;
 }
 
@@ -500,7 +528,8 @@ static uint32_t m4a_read_descr_len(const uint8_t *buf, uint32_t end, uint32_t *i
     return val;
 }
 
-static int m4a_parse_esds_box(const uint8_t *buf, uint32_t len, m4a_stream_info_t *out)
+static int m4a_parse_esds_box(const uint8_t *buf, uint32_t len,
+                              m4a_stream_info_t *out, uint32_t *out_sbr_rate)
 {
     if (len < 6u) {
         return -1;
@@ -534,8 +563,8 @@ static int m4a_parse_esds_box(const uint8_t *buf, uint32_t len, m4a_stream_info_
             if (asc_len < 2u) return -1;
             uint8_t  aot = 0u, sr_idx = 0u, ch_cfg = 0u;
             uint16_t channels = 0u;
-            uint32_t sr = 0u;
-            if (m4a_parse_asc(buf + p, asc_len, &aot, &sr_idx, &ch_cfg, &channels, &sr) != 0) {
+            uint32_t sr = 0u, sbr_sr = 0u;
+            if (m4a_parse_asc(buf + p, asc_len, &aot, &sr_idx, &ch_cfg, &channels, &sr, &sbr_sr) != 0) {
                 return -1;
             }
             uint32_t copy_n = (asc_len > sizeof(out->asc)) ? (uint32_t)sizeof(out->asc) : asc_len;
@@ -546,6 +575,9 @@ static int m4a_parse_esds_box(const uint8_t *buf, uint32_t len, m4a_stream_info_
             out->ch_cfg      = ch_cfg;
             out->channels    = channels;
             out->sample_rate = sr;
+            if (out_sbr_rate) {
+                *out_sbr_rate = sbr_sr;
+            }
             return 0;
         }
         p = dend;
@@ -555,7 +587,8 @@ static int m4a_parse_esds_box(const uint8_t *buf, uint32_t len, m4a_stream_info_
 
 static int m4a_parse_stsd(m4a_read_fn_t read_cb, void *user, uint64_t pay_start, uint64_t pay_end,
                           uint8_t *scratch, uint32_t scratch_cap,
-                          uint32_t *out_entry_fourcc, m4a_stream_info_t *info_out)
+                          uint32_t *out_entry_fourcc, m4a_stream_info_t *info_out,
+                          uint32_t *out_sbr_rate)
 {
     if (pay_end - pay_start < 16ull) {
         return -1;
@@ -598,7 +631,7 @@ static int m4a_parse_stsd(m4a_read_fn_t read_cb, void *user, uint64_t pay_start,
                     uint64_t plen = send - spay;
                     if (plen <= (uint64_t)scratch_cap) {
                         if (m4a_read_exact(read_cb, user, spay, scratch, (uint32_t)plen) == 0 &&
-                            m4a_parse_esds_box(scratch, (uint32_t)plen, info_out) == 0) {
+                            m4a_parse_esds_box(scratch, (uint32_t)plen, info_out, out_sbr_rate) == 0) {
                             return 0;
                         }
                     }
@@ -613,7 +646,7 @@ static int m4a_parse_stsd(m4a_read_fn_t read_cb, void *user, uint64_t pay_start,
                         if (wtype == M4A_FOURCC('e', 's', 'd', 's') && (wend - wpay) <= (uint64_t)scratch_cap) {
                             uint32_t wlen = (uint32_t)(wend - wpay);
                             if (m4a_read_exact(read_cb, user, wpay, scratch, wlen) == 0 &&
-                                m4a_parse_esds_box(scratch, wlen, info_out) == 0) {
+                                m4a_parse_esds_box(scratch, wlen, info_out, out_sbr_rate) == 0) {
                                 return 0;
                             }
                         }
@@ -657,7 +690,8 @@ static int parse_hex_u64(const uint8_t *s, uint32_t len, uint32_t *io_pos, uint6
 static void m4a_try_parse_itunsmpb(m4a_read_fn_t read_cb, void *user,
                                    uint64_t ilst_start, uint64_t ilst_end,
                                    uint8_t *scratch, uint32_t scratch_cap,
-                                   int *out_valid, uint32_t *out_delay, uint64_t *out_samples)
+                                   int *out_valid, uint32_t *out_delay,
+                                   uint32_t *out_pad, uint64_t *out_samples)
 {
     uint64_t pos = ilst_start;
     for (unsigned i = 0u; i < 64u && pos + 8ull <= ilst_end; i++) {
@@ -704,7 +738,8 @@ static void m4a_try_parse_itunsmpb(m4a_read_fn_t read_cb, void *user,
                         parse_hex_u64(scratch, dlen, &p, &samps) == 0 &&
                         samps > 0ull) {
                         *out_valid   = 1;
-                        *out_delay   = (delay <= 32768ull) ? (uint32_t)delay : 0u;
+                        *out_delay   = (delay <= 65536ull) ? (uint32_t)delay : 0u;
+                        *out_pad     = (pad <= 65536ull) ? (uint32_t)pad : 0u;
                         *out_samples = samps;
                         return;
                     }
@@ -766,13 +801,16 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
     uint32_t mvhd_ts       = 0u;
     int      have_audio    = 0;
     uint32_t audio_mdhd_ts = 0u;
+    uint32_t audio_sbr_sr  = 0u;
     int      elst_valid    = 0;
     uint64_t elst_mt       = 0ull;
     uint64_t elst_dur      = 0ull;
-    uint32_t chap_ref_id   = 0u;
+    uint32_t chap_ref_ids[4] = { 0u, 0u, 0u, 0u };
+    uint32_t chap_ref_cnt  = 0u;
 
     int      smpb_valid    = 0;
     uint32_t smpb_delay    = 0u;
+    uint32_t smpb_pad      = 0u;
     uint64_t smpb_samples  = 0ull;
 
     uint32_t chpl_off      = 0u;
@@ -820,7 +858,7 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
                             chpl_len = (uint32_t)(kend - kpay);
                         } else if (ktype == M4A_FOURCC('i', 'l', 's', 't')) {
                             m4a_try_parse_itunsmpb(read_cb, user, kpay, kend, scratch, scratch_cap,
-                                                   &smpb_valid, &smpb_delay, &smpb_samples);
+                                                   &smpb_valid, &smpb_delay, &smpb_pad, &smpb_samples);
                         }
                         mtpos = kend;
                     }
@@ -828,17 +866,19 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
                 upos = uend;
             }
         } else if (btype == M4A_FOURCC('t', 'r', 'a', 'k')) {
-            uint32_t tk_id       = 0u;
-            uint32_t tk_chap_ref = 0u;
-            uint32_t tk_hdlr     = 0u;
-            uint32_t tk_mdhd_ts  = 0u;
-            int      tk_elst_ok  = 0;
-            uint64_t tk_elst_mt  = 0ull;
-            uint64_t tk_elst_dur = 0ull;
+            uint32_t tk_id           = 0u;
+            uint32_t tk_chap_refs[4] = { 0u, 0u, 0u, 0u };
+            uint32_t tk_chap_ref_cnt = 0u;
+            uint32_t tk_hdlr         = 0u;
+            uint32_t tk_mdhd_ts      = 0u;
+            int      tk_elst_ok      = 0;
+            uint64_t tk_elst_mt      = 0ull;
+            uint64_t tk_elst_dur     = 0ull;
 
             m4a_stream_info_t cand;
             m4a_zero(&cand, sizeof(cand));
             int      cand_esds_ok = 0;
+            uint32_t cand_sbr_sr  = 0u;
             uint32_t stsd_fourcc  = 0u;
 
             uint64_t tpos = bpay;
@@ -862,9 +902,17 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
                             break;
                         }
                         if (rtype == M4A_FOURCC('c', 'h', 'a', 'p') && (rend - rpay) >= 4ull) {
-                            uint8_t d[4];
-                            if (m4a_read_exact(read_cb, user, rpay, d, 4u) == 0) {
-                                tk_chap_ref = rd_be32(d);
+                            uint8_t  d[16];
+                            uint32_t n_ids = (uint32_t)((rend - rpay) / 4ull);
+                            if (n_ids > 4u) n_ids = 4u;
+                            if (n_ids > 0u && m4a_read_exact(read_cb, user, rpay, d, n_ids * 4u) == 0) {
+                                tk_chap_ref_cnt = 0u;
+                                for (uint32_t ri = 0u; ri < n_ids; ri++) {
+                                    uint32_t rid = rd_be32(d + ri * 4u);
+                                    if (rid != 0u) {
+                                        tk_chap_refs[tk_chap_ref_cnt++] = rid;
+                                    }
+                                }
                             }
                         }
                         rpos = rend;
@@ -950,7 +998,7 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
                                         }
                                         if (stype == M4A_FOURCC('s', 't', 's', 'd')) {
                                             if (m4a_parse_stsd(read_cb, user, spay, send, scratch, scratch_cap,
-                                                               &stsd_fourcc, &cand) == 0) {
+                                                               &stsd_fourcc, &cand, &cand_sbr_sr) == 0) {
                                                 cand_esds_ok = 1;
                                             }
                                         } else if (stype == M4A_FOURCC('s', 't', 't', 's') && (send - spay) >= 8ull) {
@@ -1025,10 +1073,14 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
                 out->samples_per_frame = M4A_SAMPLES_PER_FRAME;
                 have_audio             = 1;
                 audio_mdhd_ts          = (tk_mdhd_ts > 0u) ? tk_mdhd_ts : out->sample_rate;
+                audio_sbr_sr           = cand_sbr_sr;
                 elst_valid             = tk_elst_ok;
                 elst_mt                = tk_elst_mt;
                 elst_dur               = tk_elst_dur;
-                chap_ref_id            = tk_chap_ref;
+                chap_ref_cnt           = tk_chap_ref_cnt;
+                for (uint32_t ri = 0u; ri < tk_chap_ref_cnt; ri++) {
+                    chap_ref_ids[ri] = tk_chap_refs[ri];
+                }
             } else if ((tk_hdlr == M4A_FOURCC('t', 'e', 'x', 't') ||
                         tk_hdlr == M4A_FOURCC('s', 'b', 't', 'l') ||
                         tk_hdlr == M4A_FOURCC('s', 'u', 'b', 't') ||
@@ -1083,7 +1135,21 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
 
     uint16_t lead_skip   = 0u;
     uint64_t net_samples = raw_samples;
-    if (smpb_valid && smpb_samples > 0ull && (uint64_t)smpb_delay < raw_samples) {
+    if (smpb_valid && smpb_samples > 0ull) {
+        uint32_t eff_sbr_sr = (audio_sbr_sr > out->sample_rate)
+                            ? audio_sbr_sr
+                            : ((audio_mdhd_ts > out->sample_rate && (audio_mdhd_ts % out->sample_rate) == 0u)
+                               ? audio_mdhd_ts
+                               : 0u);
+        uint64_t smpb_total = (uint64_t)smpb_delay + (uint64_t)smpb_pad + smpb_samples;
+        if (eff_sbr_sr > out->sample_rate &&
+            (smpb_total > max_decoded + (uint64_t)(M4A_SAMPLES_PER_FRAME / 2u) ||
+             (audio_sbr_sr > out->sample_rate && audio_mdhd_ts == audio_sbr_sr))) {
+            smpb_delay   = (uint32_t)(((uint64_t)smpb_delay * (uint64_t)out->sample_rate) / (uint64_t)eff_sbr_sr);
+            smpb_samples = (smpb_samples * (uint64_t)out->sample_rate) / (uint64_t)eff_sbr_sr;
+        }
+    }
+    if (smpb_valid && smpb_samples > 0ull && smpb_delay <= 32768u && (uint64_t)smpb_delay < raw_samples) {
         lead_skip   = (uint16_t)smpb_delay;
         net_samples = smpb_samples;
         if (net_samples > raw_samples - (uint64_t)lead_skip) {
@@ -1118,9 +1184,9 @@ int m4a_probe_stream(m4a_read_fn_t read_cb, void *user, uint64_t file_size,
     out->duration_ms   = (dur_ms > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)dur_ms;
 
     /* Bind embedded chapter source (QuickTime tref/chap track preferred, else Nero chpl) */
-    if (chap_ref_id != 0u) {
+    for (uint32_t ri = 0u; ri < chap_ref_cnt && out->chap_kind == M4A_CHAP_NONE; ri++) {
         for (uint32_t i = 0u; i < chap_cand_cnt; i++) {
-            if (chap_cands[i].track_id == chap_ref_id) {
+            if (chap_cands[i].track_id == chap_ref_ids[ri]) {
                 out->chap_kind      = M4A_CHAP_QT_STTS;
                 out->chap_off       = chap_cands[i].stts_off;
                 out->chap_len       = chap_cands[i].stts_count;
@@ -2655,26 +2721,26 @@ int m4a_aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
     }
 
     if (dec->out_channels == 1u) {
-        aac_filterbank_to_pcm(ws->spec0, dec, 0u, wseq[0], wshape[0], &ws->dec_pcm[0], 1u);
+        aac_filterbank_to_pcm(ws->fb_work, dec, 0u, wseq[0], wshape[0], &ws->dec_pcm[0], 1u);
         if (ch_decoded >= 2u) {
             /* Downmix unexpected stereo CPE into mono output cleanly */
-            m4a_copy(ws->spec0, ws->spec1, 1024u * sizeof(float));
+            m4a_copy(ws->fb_work, ws->spec1, 1024u * sizeof(float));
             int16_t r_tmp;
             for (uint32_t i = 0u; i < 1024u; i++) {
-                ws->mid.fb_hi[i] = 0.0f;
+                ws->fb_work[1024u + i] = 0.0f;
             }
             /* Run ch1 filterbank into dec_pcm[1024..2047] scratch tail then average */
-            aac_filterbank_to_pcm(ws->spec0, dec, 1u, wseq[1], wshape[1], &ws->dec_pcm[1024], 1u);
+            aac_filterbank_to_pcm(ws->fb_work, dec, 1u, wseq[1], wshape[1], &ws->dec_pcm[1024], 1u);
             for (uint32_t i = 0u; i < 1024u; i++) {
                 r_tmp = ws->dec_pcm[1024u + i];
                 ws->dec_pcm[i] = (int16_t)(((int32_t)ws->dec_pcm[i] + (int32_t)r_tmp) / 2);
             }
         }
     } else {
-        aac_filterbank_to_pcm(ws->spec0, dec, 0u, wseq[0], wshape[0], &ws->dec_pcm[0], 2u);
+        aac_filterbank_to_pcm(ws->fb_work, dec, 0u, wseq[0], wshape[0], &ws->dec_pcm[0], 2u);
         if (ch_decoded >= 2u) {
-            m4a_copy(ws->spec0, ws->spec1, 1024u * sizeof(float));
-            aac_filterbank_to_pcm(ws->spec0, dec, 1u, wseq[1], wshape[1], &ws->dec_pcm[1], 2u);
+            m4a_copy(ws->fb_work, ws->spec1, 1024u * sizeof(float));
+            aac_filterbank_to_pcm(ws->fb_work, dec, 1u, wseq[1], wshape[1], &ws->dec_pcm[1], 2u);
         } else {
             /* Mono SCE inside stereo track: duplicate channel 0 to Right */
             for (uint32_t i = 0u; i < 1024u; i++) {

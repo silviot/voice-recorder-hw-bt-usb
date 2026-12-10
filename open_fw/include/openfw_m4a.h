@@ -164,17 +164,22 @@ typedef struct {
  * WSOLA spans phases: a grain must survive a decode to fetch the next block or overlap tail.
  */
 typedef struct {
-    float spec0[1024] __attribute__((aligned(4)));
     union {
-        float fb_hi[1024] __attribute__((aligned(4)));
+        float fb_work[2048] __attribute__((aligned(4)));
         struct {
-            uint8_t in_buf[M4A_MAX_FRAME_BYTES] __attribute__((aligned(4)));
+            float spec0[1024] __attribute__((aligned(4)));
             union {
-                int16_t        mono_tx[1024] __attribute__((aligned(4)));
-                m4a_aac_work_t work          __attribute__((aligned(4)));
-            } u;
-        } io;
-    } mid;
+                float fb_hi[1024] __attribute__((aligned(4)));
+                struct {
+                    uint8_t in_buf[M4A_MAX_FRAME_BYTES] __attribute__((aligned(4)));
+                    union {
+                        int16_t        mono_tx[1024] __attribute__((aligned(4)));
+                        m4a_aac_work_t work          __attribute__((aligned(4)));
+                    } u;
+                } io;
+            } mid;
+        };
+    };
     float             spec1[1024]                   __attribute__((aligned(4)));
     int16_t           dec_pcm[M4A_MAX_SAMPLES_PER_FRAME] __attribute__((aligned(4)));
     m4a_aac_dec_t     dec                           __attribute__((aligned(4)));
@@ -183,6 +188,9 @@ typedef struct {
 } openfw_m4a_scratch_t;
 
 _Static_assert(sizeof(m4a_aac_work_t) <= 2048u, "m4a_aac_work_t must fit inside 2048 B mono_tx union");
+_Static_assert(sizeof(((openfw_m4a_scratch_t *)0)->fb_work) ==
+               sizeof(((openfw_m4a_scratch_t *)0)->spec0) + sizeof(((openfw_m4a_scratch_t *)0)->mid.fb_hi),
+               "fb_work must overlay spec0 + mid.fb_hi without changing scratch size");
 _Static_assert((sizeof(openfw_m4a_scratch_t) % 4u) == 0u, "openfw_m4a_scratch_t must be 4-byte aligned");
 
 /*

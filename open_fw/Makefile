@@ -599,7 +599,7 @@ test-browser: $(LVGL_DIR)/lvgl.h
 # Track completion, failed start, and pause -> USB remount on real exFAT images.
 .PHONY: test-resume
 test-resume: test-checkpoint $(LVGL_DIR)/lvgl.h
-	python3 tests/e2e/run_e2e.py --case T3-16 T3-24 T3-25 T4-09 --verbose
+	python3 tests/e2e/run_e2e.py --case T3-16 T3-24 T3-25 T3-26 T4-09 --verbose
 
 test-host-san:
 	$(MAKE) test-host HOST_CFLAGS="$(HOST_CFLAGS) -fsanitize=undefined,address -fno-omit-frame-pointer" LVGL_HOST_CFLAGS="$(LVGL_HOST_CFLAGS) -fsanitize=undefined,address -fno-omit-frame-pointer" BUILD_DIR="$(BUILD_DIR)_san"

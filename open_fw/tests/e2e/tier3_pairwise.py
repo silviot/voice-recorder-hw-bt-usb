@@ -905,6 +905,99 @@ def t3_25(w: Path) -> Tuple[bool, str]:
     return True, "chapter slot and summary deferred until recording closed"
 
 
+def t3_26(w: Path) -> Tuple[bool, str]:
+    """Playback sweep regressions: tail power-off snap (#5), DONE replay 0:00 pause (#7), replaced chapter size_tag reset (#8), & inactive Files cursor delete (#16)."""
+    ap = str(ec.PROBES.get_apmem_probe())
+    p_ex = str(ec.PROBES.get_exfat_probe())
+
+    # Sub-case A (#5): Clean power-off inside last APMEM_TAIL_SEC of a /record track snaps last_loc.bin resume_sec to 0.
+    img_a = w / "t3_26a.img"
+    out_a = w / "t3_26a_out.img"
+    ba = ec.ExfatImageBuilder(img_a, size_mb=8)
+    ba.write_bytes("/record", "REC_0001.wav", ec.build_ima_adpcm_wav(120.0))
+    ba.write_bytes("/cassini", "last_loc.bin", ec.build_ofl2(
+        0, [("/record", "REC_0001.wav", 114, 1, 1, 1, 0), ("", "", 0, 0, 0, 0, 0), ("", "", 0, 0, 0, 0, 0)]
+    ))
+    # Boot -> LEFT (Home "Last") -> ENTER (play at 114s) -> at t=3.8s (~115s, inside 120-10=110s tail!) hold power off
+    evs_a = _press_seq("LEFT", 2300) + _press_seq("ENTER", 2500) + ["pwr:long@3800"]
+    ec.run_fw_sim(img_a, events=evs_a, end_ms=5000, out_img=out_a)
+    ec.run_json_cmd([p_ex, "read", str(out_a), "/cassini/last_loc.bin", str(w / "loc_26a.bin")])
+    loc_a = ec.parse_ofl2((w / "loc_26a.bin").read_bytes())
+    ok_a = loc_a.get("crc_ok") is True and loc_a["libs"][0]["resume_sec"] == 0
+
+    # Sub-case B (#7): Replaying a DONE chapter and pausing immediately at 0:00 clears DONE and decrements done_chapters.
+    img_b = w / "t3_26b.img"
+    out_b = w / "t3_26b_out.img"
+    book_b = "/audiobooks/Author/Book"
+    wav_b = ec.build_ima_adpcm_wav(60.0)
+    bb = ec.ExfatImageBuilder(img_b, size_mb=8)
+    bb.write_bytes(book_b, "01.wav", wav_b)
+    ec.run_json_cmd([ap, "save_load_pos", str(img_b), book_b, "01.wav", str(len(wav_b)), str(ec.APMEM_POS_DONE)])
+    ec.run_json_cmd([ap, "save_summary", str(img_b), book_b, "1", "1", "1"])
+    evs_b = (
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
+        + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
+        + _press_seq("ENTER", 3150) + ["snap:paused0@3350"]
+    )
+    sim_b = ec.run_fw_sim(img_b, events=evs_b, end_ms=3600, out_img=out_b)
+    slot_b = ec.run_json_cmd([ap, "load_pos", str(out_b), book_b, "01.wav", str(len(wav_b))])
+    sum_b = ec.run_json_cmd([ap, "load_summary", str(out_b), book_b])
+    ok_b = (
+        sim_b["snaps"][0]["scr"] == 4
+        and sim_b["snaps"][0]["pos"] == 0
+        and slot_b["rc_load"] == -1  # pos 0 clears APMEM_POS_DONE slot!
+        and sum_b["rc_load"] == 0
+        and sum_b["got"] == [1, 0, 1]
+    )
+
+    # Sub-case C (#8): Replacing a book chapter file on SD (changing size_tag while .autoplay.state exists) resets stale last_loc.bin resume_sec -> 0.
+    img_c = w / "t3_26c.img"
+    bc = ec.ExfatImageBuilder(img_c, size_mb=8)
+    old_wav = ec.build_ima_adpcm_wav(60.0)
+    new_wav = ec.build_ima_adpcm_wav(90.0)
+    bc.write_bytes(book_b, "01.wav", new_wav)
+    ec.run_json_cmd([ap, "save_load_pos", str(img_c), book_b, "01.wav", str(len(old_wav)), "42"])
+    bc.write_bytes("/cassini", "last_loc.bin", ec.build_ofl2(
+        1, [("", "", 0, 0, 0, 0, 0), (book_b, "01.wav", 42, 1, 1, 1, 0), ("", "", 0, 0, 0, 0, 0)]
+    ))
+    evs_c = _press_seq("LEFT", 2300) + _press_seq("ENTER", 2500) + ["snap:play_c@2750"]
+    sim_c = ec.run_fw_sim(img_c, events=evs_c, end_ms=3000)
+    ok_c = sim_c["snaps"][0]["scr"] == 4 and sim_c["snaps"][0]["pos"] <= 1
+
+    # Sub-case D (#16): Deleting the recording stored in inactive lib[0] while active_lib=1 (Books) clears lib[0] in last_loc.bin.
+    img_d = w / "t3_26d.img"
+    out_d = w / "t3_26d_out.img"
+    bd = ec.ExfatImageBuilder(img_d, size_mb=8)
+    bd.write_bytes("/record", "REC_0001.wav", ec.build_pcm_wav(3.0))
+    bd.write_bytes(book_b, "01.wav", ec.build_pcm_wav(10.0))
+    bd.write_bytes("/cassini", "last_loc.bin", ec.build_ofl2(
+        1, [("/record", "REC_0001.wav", 2, 1, 1, 1, 0), (book_b, "01.wav", 5, 1, 1, 1, 0), ("", "", 0, 0, 0, 0, 0)]
+    ))
+    # Boot on Home (tile 0 = Recordings) -> ENTER (open Recordings) -> Hold ENTER >=700 ms (open Delete modal) -> Hold ENTER >=1200 ms (confirm delete)
+    evs_d = (
+        _press_seq("ENTER", 2300)
+        + _press_seq("ENTER", 2600, 800)
+        + _press_seq("ENTER", 3600, 1350)
+    )
+    ec.run_fw_sim(img_d, events=evs_d, end_ms=5300, out_img=out_d)
+    ec.run_json_cmd([p_ex, "read", str(out_d), "/cassini/last_loc.bin", str(w / "loc_26d.bin")])
+    loc_d = ec.parse_ofl2((w / "loc_26d.bin").read_bytes())
+    ok_d = (
+        loc_d.get("crc_ok") is True
+        and loc_d["active_lib"] == 1
+        and loc_d["libs"][0]["valid"] == 0
+        and loc_d["libs"][0]["filename"] == ""
+        and loc_d["libs"][1]["valid"] == 1
+        and loc_d["libs"][1]["filename"] == "01.wav"
+        and loc_d["libs"][1]["resume_sec"] == 5
+    )
+
+    return (
+        ok_a and ok_b and ok_c and ok_d,
+        f"ok_a={ok_a} ({loc_a.get('libs',[{}])[0].get('resume_sec')}), ok_b={ok_b} (slot={slot_b}, sum={sum_b}), ok_c={ok_c} (pos={sim_c['snaps'][0]['pos']}), ok_d={ok_d} (libs={loc_d.get('libs')})",
+    )
+
+
 TIER3_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T3-01", "Pairwise", t3_01), ("T3-02", "Pairwise", t3_02), ("T3-03", "Pairwise", t3_03),
     ("T3-04", "Pairwise", t3_04), ("T3-05", "Pairwise", t3_05), ("T3-06", "Pairwise", t3_06),
@@ -914,5 +1007,5 @@ TIER3_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T3-16", "Pairwise", t3_16), ("T3-17", "Pairwise", t3_17), ("T3-18", "Pairwise", t3_18),
     ("T3-19", "Pairwise", t3_19), ("T3-20", "Pairwise", t3_20), ("T3-21", "Pairwise", t3_21),
     ("T3-22", "Pairwise", t3_22), ("T3-23", "Pairwise", t3_23), ("T3-24", "Pairwise", t3_24),
-    ("T3-25", "Pairwise", t3_25),
+    ("T3-25", "Pairwise", t3_25), ("T3-26", "Pairwise", t3_26),
 ]

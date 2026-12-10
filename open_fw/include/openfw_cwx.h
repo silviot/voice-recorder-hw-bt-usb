@@ -131,6 +131,7 @@ typedef struct {
     uint8_t       at_eof;
     int32_t       next_line_id;
     uint32_t      anchor_prev_end_ms;
+    uint32_t      last_pos_ms;
     int           has_pending;
     cwx_word_t    pending_word;
     uint8_t       has_prev_word;

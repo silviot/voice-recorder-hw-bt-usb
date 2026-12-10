@@ -577,7 +577,8 @@ static int openfw_collect_root_loose_cb(const exfat_entry_t *entry, void *user)
             for (int k = 0; k < ctx->count; k++) {
                 if (!ctx->items[k].is_dir && !ctx->items[k].is_header && ctx->items[k].loose_root &&
                     openfw_is_playable_audio_name(ctx->items[k].filename) &&
-                    openfw_stem_eq_ci(ctx->items[k].filename, entry->name)) {
+                    (openfw_browse_eq_ci(ctx->items[k].filename, entry->name) ||
+                     openfw_is_wav_mp3_pair(ctx->items[k].filename, entry->name))) {
                     if (!is_mp3 && openfw_browse_ends_with_ci(ctx->items[k].filename, ".mp3") &&
                         openfw_wav_loc_can_pack(entry)) {
                         ui_file_entry_t *dst = &ctx->items[k];

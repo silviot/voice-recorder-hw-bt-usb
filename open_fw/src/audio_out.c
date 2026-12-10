@@ -556,9 +556,16 @@ uint32_t aout_queued_frames(void)
 int aout_has_read_slack(uint32_t dac_frames, uint32_t bt_frames)
 {
     switch (g_ao.route) {
-    case AOUT_ROUTE_BOTH:
+    case AOUT_ROUTE_BOTH: {
         pump_dac();
-        return audio_dac_queued_frames() >= dac_frames && hp_sink_queued(g_ao.sink) >= bt_frames;
+        /* Lockstep (!early_on) holds the DAC queue at <= 2 x AOUT_TAP_FRAMES (1024 frames) for alignment;
+         * cap dac_frames to 7/4 x AOUT_TAP_FRAMES (896 frames) so 32/44.1/48 kHz lockstep tracks can run
+         * background I/O right after slot 1 refills while still preserving ~19-21 ms of DMA runway. */
+        uint32_t lockstep_cap = (7u * AOUT_TAP_FRAMES) / 4u;
+        uint32_t dac_need = (!g_ao.early_on && dac_frames > lockstep_cap)
+                          ? lockstep_cap : dac_frames;
+        return audio_dac_queued_frames() >= dac_need && hp_sink_queued(g_ao.sink) >= bt_frames;
+    }
     case AOUT_ROUTE_BT:
         return hp_sink_queued(g_ao.sink) >= bt_frames;
     case AOUT_ROUTE_DAC:

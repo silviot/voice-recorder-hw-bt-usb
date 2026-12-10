@@ -158,7 +158,8 @@ static int openfw_merged_files_cb(const exfat_entry_t *entry, void *user)
             ctx->items[k].in_record_dir == ctx->in_record_dir &&
             ctx->items[k].in_record_ns == ctx->in_record_ns &&
             openfw_is_playable_audio_name(ctx->items[k].filename) &&
-            openfw_stem_eq_ci(ctx->items[k].filename, entry->name)) {
+            (openfw_browse_eq_ci(ctx->items[k].filename, entry->name) ||
+             openfw_is_wav_mp3_pair(ctx->items[k].filename, entry->name))) {
             if (!cand_is_mp3 && openfw_browse_ends_with_ci(ctx->items[k].filename, ".mp3")) {
                 ctx->items[k] = cand;
                 openfw_wav_loc_pack(&ctx->locs[k], entry);

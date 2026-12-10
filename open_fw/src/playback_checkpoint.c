@@ -43,7 +43,7 @@ void playback_checkpoint_result(playback_checkpoint_t *s, const playback_progres
     s->last_attempt_ms = p->now_ms;
     s->retry = !success;
     if (success) {
-        s->saved_pos = p->pos_sec;
+        s->saved_pos = (p->state == 2u) ? UINT32_MAX : p->pos_sec;
         s->seek_pending = 0u;
         s->eof_saved = p->state == 2u;
     }

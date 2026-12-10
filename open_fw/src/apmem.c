@@ -564,6 +564,12 @@ static int state_open_tri(exfat_vol_t *vol, const char *dir, exfat_entry_t *ent)
     return 0;
 }
 
+int apmem_has_state(exfat_vol_t *vol, const char *dir)
+{
+    exfat_entry_t ent;
+    return (state_open_tri(vol, dir, &ent) == 0) ? 1 : 0;
+}
+
 /* Find (and with create != 0, create once) the folder's state file. */
 static int state_open(exfat_vol_t *vol, const char *dir, int create, exfat_entry_t *ent)
 {

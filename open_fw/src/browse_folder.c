@@ -95,17 +95,18 @@ static int collect_folder_track(const exfat_entry_t *entry, void *user)
         return 0;
     }
     int is_mp3 = openfw_browse_ends_with_ci(entry->name, ".mp3");
+    if (is_mp3 && ctx->vol && ctx->dir_ent &&
+        openfw_dir_has_wav_sibling(ctx->vol, ctx->dir_ent, entry->name)) {
+        return 0;
+    }
     for (int k = 0; k < ctx->count; k++) {
-        if (openfw_stem_eq_ci(ctx->items[k].filename, entry->name)) {
+        if (openfw_browse_eq_ci(ctx->items[k].filename, entry->name) ||
+            openfw_is_wav_mp3_pair(ctx->items[k].filename, entry->name)) {
             if (!is_mp3 && openfw_browse_ends_with_ci(ctx->items[k].filename, ".mp3")) {
                 store_folder_track(ctx, k, entry);
             }
             return 0;
         }
-    }
-    if (is_mp3 && ctx->count >= ctx->max_items &&
-        openfw_dir_has_wav_sibling(ctx->vol, ctx->dir_ent, entry->name)) {
-        return 0;
     }
     /* When full, retain the naturally first N tracks regardless of disk order. */
     int idx;

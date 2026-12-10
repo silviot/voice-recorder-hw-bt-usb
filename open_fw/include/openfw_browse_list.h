@@ -18,6 +18,14 @@ void openfw_entry_dir(const ui_file_entry_t *items, int file_count,
 int openfw_files_entry_cmp_desc(const ui_file_entry_t *a, const ui_file_entry_t *b);
 uint64_t openfw_hash_dir_stem_ci(const char *dir, const char *name);
 int openfw_stem_eq_ci(const char *a, const char *b);
+static inline int openfw_is_wav_mp3_pair(const char *a, const char *b)
+{
+    if (!openfw_stem_eq_ci(a, b)) {
+        return 0;
+    }
+    return ((openfw_browse_ends_with_ci(a, ".wav") && openfw_browse_ends_with_ci(b, ".mp3")) ||
+            (openfw_browse_ends_with_ci(a, ".mp3") && openfw_browse_ends_with_ci(b, ".wav"))) ? 1 : 0;
+}
 rtc_datetime_t openfw_entry_datetime(const exfat_entry_t *entry);
 
 /* Selection, scrolling and book focus. */

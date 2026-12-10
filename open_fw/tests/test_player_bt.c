@@ -24,6 +24,7 @@
 #include "openfw_player.h"
 #include "openfw_wav.h"
 #include "mp3_test_vec.h"
+#include "m4a_test_vec.h"
 #include "openfw_i18n_bt.h"
 #include "audio_out.h"
 #include "hp_sink.h"
@@ -664,6 +665,55 @@ static void both_link_hook(const ui_model_t *m)
     case 2:
         assert(m->play_state == 0u && aout_route() == AOUT_ROUTE_BOTH && toast_connected);
         both_stage = 3;
+        break;
+    default:
+        break;
+    }
+}
+
+/* Disconnected-headset guard on multi-chapter .m4b: tapping NEXT (ch 1 -> ch 2) or PREV (< 3 s into ch 2 -> ch 1)
+ * while paused after BT link loss must refuse with "Headset not connected" and stay paused instead of unpausing
+ * onto a dead route as an in-file chapter seek. */
+static int m4b_disc_stage;
+static unsigned m4b_disc_pos_ms;
+static void m4b_disc_chap_hook(const ui_model_t *m)
+{
+    switch (m4b_disc_stage) {
+    case 0:
+        if (m->play_state == 0u && m->play_pos_ms >= 3700u) { /* inside chapter 2 (~3.5 s..4.2 s), < 3 s into ch 2 */
+            assert(strcmp(m->play_ctx_tag, "2/3") == 0);
+            bt_ready = 0;
+            pending_bt_pev = BT_HP_PEV_LINK_LOST;
+            m4b_disc_stage = 1;
+        }
+        break;
+    case 1:
+        assert(m->play_state == 1u);
+        m4b_disc_pos_ms = m->play_pos_ms;
+        bt_push_dev_key(KEY_RIGHT, 1u); /* TRACK_NEXT: ch 2 -> ch 3 (in-file chapter skip!) */
+        bt_push_dev_key(KEY_RIGHT, 0u);
+        m4b_disc_stage = 2;
+        break;
+    case 2:
+        if (!keys_event_pending()) {
+            assert(m->play_state == 1u && dac_starts == 0u);
+            assert(strcmp(m->play_ctx_tag, "2/3") == 0);
+            assert(m->play_pos_ms == m4b_disc_pos_ms);
+            assert(strcmp(m->toast_msg, ui_tr_bt(UI_BT_STR_HP_NOT_CONNECTED)) == 0);
+            bt_push_dev_key(KEY_LEFT, 1u); /* TRACK_PREV (< 3 s into ch 2 -> ch 1 in-file chapter skip!) */
+            bt_push_dev_key(KEY_LEFT, 0u);
+            m4b_disc_stage = 3;
+        }
+        break;
+    case 3:
+        if (!keys_event_pending()) {
+            assert(m->play_state == 1u && dac_starts == 0u);
+            assert(strcmp(m->play_ctx_tag, "2/3") == 0);
+            assert(m->play_pos_ms == m4b_disc_pos_ms);
+            bt_push_dev_key(KEY_BACK, 1u);
+            bt_push_dev_key(KEY_BACK, 0u);
+            m4b_disc_stage = 4;
+        }
         break;
     default:
         break;
@@ -2322,6 +2372,56 @@ int main(void)
         s_bt_test_path = "/record/test.wav";
         aout_set_src_channels(2u);
         puts("[OK] 48 kHz stereo MP3 across Bluetooth HEADPHONES, BOTH, and SPEAKER (0 starved packets, balanced 512/576-frame DAC slots)");
+    }
+    /* Disconnected-headset dead-route guard on 3-chapter .m4b in-file chapter NEXT/PREV skips */
+    {
+        static ui_model_t m;
+        exfat_vol_t vol = {0};
+        assert(sizeof(g_test_m4b_16k_3chap) <= sizeof(recording));
+        memcpy(recording, g_test_m4b_16k_3chap, sizeof(g_test_m4b_16k_3chap));
+        file_size = (unsigned)sizeof(g_test_m4b_16k_3chap);
+        channels = 1u;
+        s_cur_rate = 16000u;
+        s_cur_frames = 77000u;
+        s_skip_sample_check = 1;
+        s_bt_test_path = "/audiobooks/book.m4b";
+        memset(&m, 0, sizeof(m));
+        m.cfg.spk_vol = 10u;
+        m.player_track_first = 1u;
+        m.play_has_prev = 1u;
+        m.play_has_next = 1u;
+        m.play_item_idx = 1u;
+        m.play_item_total = 1u;
+        bt_ready = 1;
+        jack_raw = 0;
+        jack_on_at = jack_off_at = ~0u;
+        jack_glitch_until = jack_on_queued = 0u;
+        exit_on_eof = 0;
+        m4b_disc_stage = 0;
+        bt_tick_hook = m4b_disc_chap_hook;
+        bt_reset_dev_keys();
+        pending_bt_key = BT_HP_KEY_NONE;
+        pending_bt_pev = 0u;
+        now_ms = 0;
+        time_limit_ms = 60000u;
+        ended = 0;
+        stall_on = 0;
+        dac_starts = dac_head = dac_count = dac_submitted = dac_consumed = 0;
+        pkts = src_consumed = pkt_credit = 0;
+        hp_sink_init(&sink, ring, sizeof(ring));
+        hp_sink_set_out_rate(&sink, CONN_RATE);
+        aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+        aout_set_mode(AOUT_MODE_HEADPHONES);
+        assert(openfw_play_file_ui(&vol, "/audiobooks", "book.m4b", &m) == 0);
+        assert(m4b_disc_stage == 4 && m.play_state == 1u && dac_starts == 0u);
+        bt_tick_hook = NULL;
+        exit_on_eof = 1;
+        bt_ready = 1;
+        s_skip_sample_check = 0;
+        s_cur_frames = FRAMES;
+        s_bt_test_path = "/record/test.wav";
+        aout_set_src_channels(2u);
+        puts("[OK] Disconnected headset refuses in-file M4B chapter NEXT/PREV skips and stays paused");
     }
     /* every play / pause the player made reached the HH log hook (main.c bt_hp_health) */
     assert(s_health_pause > 0u && s_health_play > 0u && s_health_play_hs <= s_health_play);

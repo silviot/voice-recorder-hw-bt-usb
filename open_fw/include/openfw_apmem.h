@@ -81,6 +81,8 @@ uint32_t apmem_store_pos(uint32_t pos_sec, uint32_t dur_sec, int ended);
 /* ---- Storage (exFAT) ---- */
 /* Size tag of dir/name (low 32 bits of the file size); -1 if missing. */
 int apmem_file_tag(exfat_vol_t *vol, const char *dir, const char *name, uint32_t *tag);
+/* 1 when a usable 16 KiB .autoplay.state file exists in dir, else 0. */
+int apmem_has_state(exfat_vol_t *vol, const char *dir);
 /* 0 and *pos when a saved position exists, -1 when missing/invalid state, -2 on I/O error. */
 int apmem_load_pos(exfat_vol_t *vol, const char *dir, const char *name, uint32_t size_tag,
                    uint32_t *pos);
