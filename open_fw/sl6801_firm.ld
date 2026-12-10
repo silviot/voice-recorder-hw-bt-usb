@@ -66,6 +66,7 @@ SECTIONS
             *libbluedroid.a:sbc_encoder.o
             *libbluedroid.a:sbc_packing.o
         ) .text .text.*)
+        *(.cold.text .cold.text.*)
         *(EXCLUDE_FILE(*ui_spectrogram.o) .rodata .rodata.*)
         . = ALIGN(4);
         KEEP(*(.bt_link_roots))   /* BT=1 only: roots Bluedroid entry points against --gc-sections */

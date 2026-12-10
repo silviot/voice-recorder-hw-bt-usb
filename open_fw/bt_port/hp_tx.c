@@ -13,7 +13,7 @@ static inline uint32_t pos_diff(uint32_t a, uint32_t b) { return (int32_t)(a - b
 /* audio_mtu is ESP_A2D_CONNECTION_STATE_EVT's: the peer L2CAP MTU less the 12-byte RTP header (bta_av_aact.c) and
  * less the 1-byte SBC media payload header (btc_av.c BTC_AV_AUDIO_MTU_RESERVE), the bound the send path checks
  * (btc_a2d_src_audio_mtu_check: data_len <= mtu). So the SBC frames may fill it exactly. */
-uint32_t hp_tx_fpp(uint32_t audio_mtu, uint32_t frame_len)
+HP_COLD uint32_t hp_tx_fpp(uint32_t audio_mtu, uint32_t frame_len)
 {
     if (frame_len == 0u || audio_mtu < frame_len) {
         return 0u;
@@ -21,7 +21,7 @@ uint32_t hp_tx_fpp(uint32_t audio_mtu, uint32_t frame_len)
     return umin32(HP_FPP_MAX, audio_mtu / frame_len);
 }
 
-uint64_t hp_tx_credit_max(uint32_t tick_ms, uint32_t credit_ticks, uint32_t rate, uint32_t max_pkt, uint32_t fpp,
+HP_COLD uint64_t hp_tx_credit_max(uint32_t tick_ms, uint32_t credit_ticks, uint32_t rate, uint32_t max_pkt, uint32_t fpp,
                           uint32_t spf)
 {
     uint64_t a = (uint64_t)credit_ticks * tick_ms * rate / 1000u;
@@ -29,7 +29,7 @@ uint64_t hp_tx_credit_max(uint32_t tick_ms, uint32_t credit_ticks, uint32_t rate
     return a > b ? a : b;
 }
 
-uint32_t hp_tx_tick_for_headroom(uint32_t tick_ms, uint32_t max_pkt, uint32_t fpp, uint32_t spf, uint32_t rate)
+HP_COLD uint32_t hp_tx_tick_for_headroom(uint32_t tick_ms, uint32_t max_pkt, uint32_t fpp, uint32_t spf, uint32_t rate)
 {
     /* max_pkt * fpp * spf * 1000 / tick >= 1.2 * rate  <=>  max_pkt * fpp * spf * 10000 >= 12 * rate * tick */
     while (tick_ms > 1u && (uint64_t)max_pkt * fpp * spf * 10000u < 12ull * rate * tick_ms) {
@@ -38,7 +38,7 @@ uint32_t hp_tx_tick_for_headroom(uint32_t tick_ms, uint32_t max_pkt, uint32_t fp
     return tick_ms;
 }
 
-static void apply_tun(hp_tx_tun_t *o, const hp_tx_tun_t *in)
+static HP_COLD void apply_tun(hp_tx_tun_t *o, const hp_tx_tun_t *in)
 {
     o->tick_ms = (in && in->tick_ms) ? in->tick_ms : HP_TICK_MS;
     o->txq_cap = (in && in->txq_cap) ? in->txq_cap : HP_TXQ_PKT_CAP;
@@ -50,7 +50,7 @@ static void apply_tun(hp_tx_tun_t *o, const hp_tx_tun_t *in)
     o->flush_drops_txq = (in && in->flush_drops_txq != 0xFFu) ? in->flush_drops_txq : 1u;
 }
 
-void hp_tx_init(hp_tx_t *t, const hp_tx_ops_t *ops, hp_sink_t *sink, const hp_tx_tun_t *tun)
+HP_COLD void hp_tx_init(hp_tx_t *t, const hp_tx_ops_t *ops, hp_sink_t *sink, const hp_tx_tun_t *tun)
 {
     memset(t, 0, sizeof(*t));
     t->ops = *ops;
@@ -61,7 +61,7 @@ void hp_tx_init(hp_tx_t *t, const hp_tx_ops_t *ops, hp_sink_t *sink, const hp_tx
     }
 }
 
-int hp_tx_set_cfg(hp_tx_t *t, const hp_sbc_cfg_t *cfg, uint32_t audio_mtu)
+HP_COLD int hp_tx_set_cfg(hp_tx_t *t, const hp_sbc_cfg_t *cfg, uint32_t audio_mtu)
 {
     if (cfg == NULL || hp_sbc_frame_len(cfg, cfg->max_bp) == 0u || hp_sbc_frame_len(cfg, cfg->max_bp) > audio_mtu) {
         return -1;
@@ -272,7 +272,7 @@ static void rebase(hp_tx_t *t, uint32_t cur)
     t->nocp_seen = HP_LD(&t->nocp_pkts);
 }
 
-uint32_t hp_tx_start(hp_tx_t *t)
+HP_COLD uint32_t hp_tx_start(hp_tx_t *t)
 {
     int64_t now = t->ops.now_us(t->ops.ctx);
     if (t->cfg_pending) {
@@ -313,7 +313,7 @@ uint32_t hp_tx_start(hp_tx_t *t)
     return t->tick_ms_eff;
 }
 
-void hp_tx_stop(hp_tx_t *t, int reason)
+HP_COLD void hp_tx_stop(hp_tx_t *t, int reason)
 {
     int64_t now = t->ops.now_us(t->ops.ctx);
     uint32_t cur = hp_sink_sync(t->sink);
@@ -373,19 +373,14 @@ void hp_tx_tick(hp_tx_t *t)
     t->credit += (uint64_t)el * t->conn_rate;
     uint64_t cmax = t->credit_max;
     int real_waiting = !HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u;
-    if (real_waiting && t->bp_blocked) {
+    int bp_mode = real_waiting && t->bp_blocked;
+    if (bp_mode) {
         uint64_t bp_max = (uint64_t)HP_BP_CREDIT_MS * t->conn_rate * 1000ull;
         if (bp_max > cmax) {
             cmax = bp_max;
         }
-    }
-    if (t->credit > cmax) {
-        if (real_waiting && t->bp_blocked) {
-            uint64_t need0 = (uint64_t)t->fpp * t->spf * US_PER_S;
-            uint64_t lost_pk = need0 ? (t->credit - cmax + need0 - 1ull) / need0 : 1ull;
-            HP_ST(&t->clip_pkts, (uint16_t)(HP_LD(&t->clip_pkts) + (uint16_t)(lost_pk > 0xFFu ? 0xFFu : lost_pk)));
-        }
-        t->credit = cmax;   /* credit clamp (step 2; extended under back-pressure while real audio waits) */
+    } else if (t->credit > cmax) {
+        t->credit = cmax;   /* credit clamp (§4.3 step 2; back-pressure mode clamps after draining available room) */
     }
 
     /* Seek (flush) or end of file (drop) from the app: the ring is already dropped; audio_tx_q too if asked (§4.5). */
@@ -395,6 +390,8 @@ void hp_tx_tick(hp_tx_t *t)
         t->seen_flush_req = fr;
         t->seen_drop_req = dr;
         t->bp_blocked = 0u;
+        bp_mode = 0;
+        cmax = t->credit_max;
         if (t->credit > t->credit_max) {
             t->credit = t->credit_max;   /* never burst pre-flush back-pressure credit into post-seek audio */
         }
@@ -474,6 +471,13 @@ void hp_tx_tick(hp_tx_t *t)
     }
     if (n > t->st.max_burst) {
         t->st.max_burst = n;
+    }
+    if (t->credit > cmax) {
+        if (bp_mode) {
+            uint64_t lost_pk = need ? (t->credit - cmax + need - 1ull) / need : 1ull;
+            HP_ST(&t->clip_pkts, (uint16_t)(HP_LD(&t->clip_pkts) + (uint16_t)(lost_pk > 0xFFu ? 0xFFu : lost_pk)));
+        }
+        t->credit = cmax;   /* post-send back-pressure clamp: ticks that drained room never falsely clip credit */
     }
     t->bp_blocked = (real_waiting && !HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u && t->credit >= need)
                         ? 1u : 0u;

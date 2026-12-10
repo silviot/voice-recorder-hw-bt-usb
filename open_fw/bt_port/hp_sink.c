@@ -212,7 +212,7 @@ uint32_t hp_rs_process(hp_rs_t *rs, const int16_t *in, uint32_t n_in, uint32_t *
 
 /* ------------------------------------------------------------------------------------------------ ring */
 
-void hp_sink_init(hp_sink_t *s, int16_t *buf, uint32_t buf_bytes)
+HP_COLD void hp_sink_init(hp_sink_t *s, int16_t *buf, uint32_t buf_bytes)
 {
     memset(s, 0, sizeof(*s));
     uint32_t samples = buf_bytes / 2u, n = 1u;
@@ -264,7 +264,7 @@ static void publish_flush(hp_sink_t *s)
     HP_FENCE();                                          /* ... and before any post-flush slot write (seqlock) */
 }
 
-void hp_sink_set_format(hp_sink_t *s, uint32_t src_rate, uint8_t ch)
+HP_COLD void hp_sink_set_format(hp_sink_t *s, uint32_t src_rate, uint8_t ch)
 {
     s->p_rate = src_rate;
     s->p_ch = (ch == 1u) ? 1u : 2u;

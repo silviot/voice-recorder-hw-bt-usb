@@ -29,7 +29,7 @@ static int rate_code(uint32_t rate)
     }
 }
 
-static int cfg_valid(const hp_sbc_cfg_t *c)
+static HP_COLD int cfg_valid(const hp_sbc_cfg_t *c)
 {
     if (c == NULL || rate_code(c->rate) < 0 || c->ch_mode > HP_SBC_JOINT_STEREO || c->alloc > HP_SBC_SNR) {
         return 0;
@@ -43,7 +43,7 @@ static int cfg_valid(const hp_sbc_cfg_t *c)
     return c->min_bp >= 2 && c->min_bp <= c->max_bp && c->max_bp <= bp_cap;
 }
 
-int hp_sbc_cfg_from_cie(const uint8_t cie[4], hp_sbc_cfg_t *out)
+HP_COLD int hp_sbc_cfg_from_cie(const uint8_t cie[4], hp_sbc_cfg_t *out)
 {
     if (cie == NULL || out == NULL) {
         return -1;
@@ -117,7 +117,7 @@ uint8_t hp_sbc_channels(const hp_sbc_cfg_t *c)
     return (c && c->ch_mode == HP_SBC_MONO) ? 1u : 2u;
 }
 
-int hp_sbc_init(const hp_sbc_cfg_t *c)
+HP_COLD int hp_sbc_init(const hp_sbc_cfg_t *c)
 {
     s_ready = 0;
     if (!cfg_valid(c)) {

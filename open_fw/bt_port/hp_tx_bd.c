@@ -134,7 +134,7 @@ static void bd_tick(void *arg)
     }
 }
 
-int hp_tx_bd_init(hp_sink_t *sink, const hp_tx_tun_t *tun, void (*on_event)(int evt))
+HP_COLD int hp_tx_bd_init(hp_sink_t *sink, const hp_tx_tun_t *tun, void (*on_event)(int evt))
 {
     if (s_bd.inited) {
         return 0;
@@ -158,7 +158,7 @@ int hp_tx_bd_init(hp_sink_t *sink, const hp_tx_tun_t *tun, void (*on_event)(int 
     return 0;
 }
 
-int hp_tx_bd_stop_wait(uint32_t timeout_ms, void (*sleep_ms)(uint32_t))
+HP_COLD int hp_tx_bd_stop_wait(uint32_t timeout_ms, void (*sleep_ms)(uint32_t))
 {
     if (!s_bd.inited || HP_LDA(&s_bd.tick_stopped)) {
         return 0;
@@ -173,7 +173,7 @@ int hp_tx_bd_stop_wait(uint32_t timeout_ms, void (*sleep_ms)(uint32_t))
     return HP_LDA(&s_bd.tick_stopped) ? 0 : -1;
 }
 
-void hp_tx_bd_deinit(void)
+HP_COLD void hp_tx_bd_deinit(void)
 {
     if (!s_bd.inited) {
         return;
@@ -195,7 +195,7 @@ void hp_tx_bd_set_acl_handle(uint16_t acl_handle)
     HP_ST(&s_bd.acl_handle, (uint32_t)acl_handle);
 }
 
-int hp_tx_bd_on_audio_cfg(const uint8_t sbc_cie[4])
+HP_COLD int hp_tx_bd_on_audio_cfg(const uint8_t sbc_cie[4])
 {
     hp_sbc_cfg_t cfg;
     if (hp_sbc_cfg_from_cie(sbc_cie, &cfg) != 0) {
@@ -204,7 +204,7 @@ int hp_tx_bd_on_audio_cfg(const uint8_t sbc_cie[4])
     return hp_tx_set_cfg(&s_bd.tx, &cfg, s_bd.audio_mtu);
 }
 
-int hp_tx_bd_started(void)
+HP_COLD int hp_tx_bd_started(void)
 {
     if (!s_bd.inited) {
         return -1;
@@ -218,7 +218,7 @@ int hp_tx_bd_started(void)
     return osi_alarm_set_periodic(s_bd.alarm, tick_ms) == OSI_ALARM_ERR_PASS ? 0 : -1;
 }
 
-void hp_tx_bd_stopped(int reason)
+HP_COLD void hp_tx_bd_stopped(int reason)
 {
     if (!s_bd.inited) {
         return;

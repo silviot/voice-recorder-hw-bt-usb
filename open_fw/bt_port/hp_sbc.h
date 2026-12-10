@@ -7,6 +7,14 @@
 #define HP_SBC_H
 #include <stdint.h>
 
+#ifndef HP_COLD
+#if defined(__arm__)
+#define HP_COLD __attribute__((section(".cold.text")))
+#else
+#define HP_COLD
+#endif
+#endif
+
 /* Channel modes and allocation methods use the encoder's values (SBC_MONO .. SBC_JOINT_STEREO, SBC_LOUDNESS/SNR). */
 #define HP_SBC_MONO         0u
 #define HP_SBC_DUAL         1u

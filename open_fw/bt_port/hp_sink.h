@@ -14,6 +14,14 @@
 #define HP_SINK_H
 #include <stdint.h>
 
+#ifndef HP_COLD
+#if defined(__arm__)
+#define HP_COLD __attribute__((section(".cold.text")))
+#else
+#define HP_COLD
+#endif
+#endif
+
 /* Shared-field access: __atomic builtins (Cortex-M4: LDR/STR, DMB for acquire/release/fence; no libcalls for
  * <= 32-bit objects). HP_SINK_DMB is kept as the full barrier name used by hp_tx.c. */
 #define HP_LD(p)      __atomic_load_n((p), __ATOMIC_RELAXED)

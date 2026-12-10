@@ -29,6 +29,9 @@ static struct {
 static void (*g_dac_start_hook)(void);
 static void (*g_dac_stop_hook)(void);
 static uint32_t g_dac_bad_rate;
+static int g_dac_seq_check, g_dac_seq_primed;
+static int16_t g_dac_seq_exp;
+static uint32_t g_dac_seq_gaps;
 int audio_dac_start(uint32_t r, uint8_t v)
 {
     if (g_dac_bad_rate && r == g_dac_bad_rate) return -1;
@@ -41,6 +44,20 @@ int audio_dac_write_stereo(const int16_t *p, uint32_t n)
     if (!D.running || D.n == 4 || !n) return 0;
     if (n > 1024) n = 1024;
     if (!D.first_set) { D.first_set = 1; D.first_val = p[0]; }
+    if (g_dac_seq_check) {
+        for (uint32_t k = 0; k < n; k++) {
+            int16_t l = p[2u * k], r = p[2u * k + 1u];
+            if (!g_dac_seq_primed) {
+                g_dac_seq_primed = 1;
+                g_dac_seq_exp = l;
+            }
+            if (l != g_dac_seq_exp || r != l) {
+                g_dac_seq_gaps++;
+                g_dac_seq_exp = l;
+            }
+            g_dac_seq_exp = (int16_t)((g_dac_seq_exp + 1) & 0x7FFF);
+        }
+    }
     uint32_t i = (D.h + D.n) % 4;
     D.slots[i] = n; D.first_l[i] = p[0]; D.first_idx[i] = D.written;
     D.n++; D.written += n;
@@ -941,6 +958,74 @@ static void test_rf_jitter_case(int64_t delay_us, int hold_ms, int down_cap)
     g_down_cap = 0;
 }
 
+static void test_rf_deep_multifade_no_fastforward(void)
+{
+    /* Field bt.log 2026-12-10 t=1048..1056 (16 kHz mono audiobook in route BOTH = Jabra + wired, 16 KiB ring):
+     * ~9 s episode of deep RF fades + intermittent 1-packet trickle completions (pk=268, cl=61, nocp=319 ms).
+     * Old 1000 ms / 4-pkt burst dropped rs=2475 frames on the wired DAC ("choppy fast-forward") and sputtered dry=8.
+     * With bounded back-pressure credit (320 ms) and dry-restart coalescing, the wired DAC must drop ZERO samples
+     * (dac_resync_frames == 0, g_dac_seq_gaps == 0) and avoid single-packet dry chatter. */
+    g_delay_us = 15000;
+    g_down_cap = 6;
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_BOTH);
+    aout_set_fallback_ok(0);
+    aout_set_jack(1);
+    aout_set_src_channels(1);
+    g_jch = 1;
+    g_ready = 1;
+    memset(&D, 0, sizeof(D));
+    g_src_idx = 0;
+    g_dac_seq_check = 1;
+    g_dac_seq_primed = 0;
+    g_dac_seq_gaps = 0;
+    CHECK(aout_start(16000, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "deep RF BOTH start");
+    write_some(1);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    aout_stats_t s0, s1;
+    aout_get_stats(&s0);
+    uint32_t pad0 = T.st.pad_pcm;
+    for (int k = 0; k < 4; k++) {
+        g_nocp_hold = 1;
+        run_ms(900, 1);     /* deep fade > ring + DAC: clips credit, pauses both outputs cleanly */
+        /* 3 x 1-packet trickle completions separated by 180 ms stalls (nocp ~180-320 ms) */
+        for (int tr = 0; tr < 3; tr++) {
+            if (g_in > 0) {
+                g_acked_sbc += g_inflight[g_ih].nf;
+                hp_tx_on_nocp(&T, 1);
+                g_ih = (g_ih + 1) % 256;
+                g_in--;
+                stack_deq_to_down();
+            }
+            run_ms(180, 1);
+        }
+        g_nocp_hold = 0;
+        run_ms(400, 1);     /* brief clear window: catch-up refills buffer without fast-forward skipping */
+    }
+    aout_get_stats(&s1);
+    uint32_t d_rs = s1.dac_resync_frames - s0.dac_resync_frames;
+    uint32_t d_dry = s1.dac_dry - s0.dac_dry;
+    uint32_t d_fl = s1.early_flips - s0.early_flips;
+    printf("  deep RF multi-fade + trickle (route BOTH, 16 kHz mono): clip %u, dac_dry %u, resync %u, seq_gaps %u, pads %u\n",
+           HP_LD(&T.clip_pkts), d_dry, d_rs, g_dac_seq_gaps, T.st.pad_pcm - pad0);
+    CHECK(HP_LD(&T.clip_pkts) > 0u, "deep RF episode must exercise credit clipping");
+    CHECK(d_fl == 0u, "deep RF flipped early (%u)", d_fl);
+    CHECK(d_rs == 0u, "deep RF skipped %u frames on wired DAC (choppy fast-forward)", d_rs);
+    CHECK(g_dac_seq_gaps == 0u, "wired DAC PCM sample discontinuity (%u gaps)", g_dac_seq_gaps);
+    CHECK(T.st.pad_pcm == pad0, "deep RF starved headset (%u)", T.st.pad_pcm - pad0);
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    g_dac_seq_check = 0;
+    aout_set_jack(0);
+    aout_set_src_channels(2);
+    g_jch = 2;
+    g_delay_us = DELAY_US;
+    g_down_cap = 0;
+}
+
 static void test_rf_jitter_no_flip_or_dry(void)
 {
     test_rf_jitter_case(60000, 250, 0);   /* 60 ms link + 250 ms RF bursts */
@@ -948,6 +1033,7 @@ static void test_rf_jitter_no_flip_or_dry(void)
     /* Field bt.log 2026-12-08 t=1003..1013: bounded downstream (1 a2d_list + 5 L2CAP = 6) + 4-pkt audio_tx_q fills to
      * room == 0 during 480 ms NOCP stalls (bp_src > eff_after; old pump_dac hit bh=0 tr=171 and dry=39). */
     test_rf_jitter_case(15000, 480, 6);
+    test_rf_deep_multifade_no_fastforward();
 }
 
 int main(void)

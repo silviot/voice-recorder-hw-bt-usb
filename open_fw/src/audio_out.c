@@ -407,16 +407,23 @@ static void pump_dac(void)
         uint32_t want;
         if (lag > hold) {
             uint32_t n = lag - hold;
-            if (!early && q_dac == 0u && n > AOUT_RESYNC_FRAMES) {
+            if (!early && q_dac == 0u && trail > behind + AOUT_RESYNC_FRAMES) {
                 /* The DAC ran dry (the app task was out longer than its 4 slots last: silicon 300-480 ms) while the
                  * headset kept reading. Played now, the backlog would leave the speaker late for good and keep the
                  * ring occupied behind the tap, so the headset starves after a few such gaps: drop it (the speaker
-                 * already had its gap) and restart in step with the headset. */
-                hp_sink_tap_advance(s, n);
-                g_ao.st.dac_resync_frames += n;
+                 * already had its gap) and restart in step with the headset. Checked against real trail (rd - tap_rd)
+                 * so an RF stall where tap_rd already ran ahead of rd never falsely drops buffered PCM. */
+                uint32_t drop = trail - behind;
+                hp_sink_tap_advance(s, drop);
+                g_ao.st.dac_resync_frames += drop;
                 return;
             }
             if (!early && q_dac == 0u) {
+                if (bp_src > 0u && n < AOUT_TAP_FRAMES) {
+                    /* Still under RF back-pressure after a deep blackout ran the DAC dry: wait for a full chunk of
+                     * playable headroom above hold (or bp_src == 0) so 1-packet RF trickles do not sputter dry. */
+                    return;
+                }
                 /* Starting from dry in step (R1): feed up to a full chunk from v_trail (never past the virtual
                  * headset reader) instead of a tiny excess n, so slot 0 does not immediately underrun; the next pass
                  * then tops up slot 1 via the branch below. */

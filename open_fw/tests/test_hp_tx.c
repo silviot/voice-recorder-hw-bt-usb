@@ -622,40 +622,63 @@ static void test_rf_backpressure_and_watchdog(void)
     CHECK(HP_LD(&T.clip_pkts) == 0u, "unexpected clipped packets (%u)", HP_LD(&T.clip_pkts));
     CHECK(fabs(err) < 0.01, "RF fades lost %.2f %% of stream (sink buffer ratcheted down)", err * 100.0);
 
-    /* Field bt.log 2026-12-08 t=993..1013: deeper multi-fade RF episode (8 x 850 ms fades + rapid back-to-back 350 ms
-     * fades separated by only 120 ms, with 6 downstream slots = 1 a2d_list + 5 L2CAP): must neither fire a premature
-     * 800 ms 0406 stall disconnect nor clip pacing credit (old 240 ms / 2 pkt/tick lost 31 packets = 827 ms). */
+    /* Survivable multi-fade RF episode within the sink buffer + downstream pipeline (~587 ms = 267 ms queue + 320 ms
+     * credit): rapid back-to-back 500 ms + 320 ms fades must neither fire a premature 0406 stall nor clip credit. */
     setup(16000, 1, 48000, 10, 35, &tun, 1500, 6);
     run_ms(500, 1);
     s0 = T.sent_sbc;
     for (int k = 0; k < 6; k++) {
         F.nocp_stop = 1;
-        run_ms(850, 1);
+        run_ms(500, 1);
         F.nocp_stop = 0;
         run_ms(350, 1);
         F.nocp_stop = 1;
-        run_ms(350, 1);
+        run_ms(320, 1);
         F.nocp_stop = 0;
         run_ms(450, 1);
     }
     run_ms(500, 1);
     got = T.sent_sbc - s0;
-    want = expected_frames(12.5, 48000);
+    want = expected_frames(10.22, 48000);
     err = (got - want) / want;
-    printf("  RF multi-fade (6 x [850 ms + 350 ms] fades): %.0f / %.0f SBC frames (%+.2f %%), stalls %u, clip %u, pads %u\n",
+    printf("  RF multi-fade (6 x [500 ms + 320 ms] fades): %.0f / %.0f SBC frames (%+.2f %%), stalls %u, clip %u, pads %u\n",
            got, want, err * 100.0, T.st.stalls, HP_LD(&T.clip_pkts), T.st.pad_pcm);
-    CHECK(g_events == 0 && T.st.stalls == 0, "premature 0406 stall on 850 ms RF fade (%d)", g_events);
-    CHECK(HP_LD(&T.clip_pkts) == 0u, "multi-fade clipped %u packets", HP_LD(&T.clip_pkts));
+    CHECK(g_events == 0 && T.st.stalls == 0, "premature 0406 stall on 500 ms RF fade (%d)", g_events);
+    CHECK(HP_LD(&T.clip_pkts) == 0u, "survivable multi-fade clipped %u packets", HP_LD(&T.clip_pkts));
     CHECK(T.st.pad_pcm == 0, "multi-fade starved ring (%u)", T.st.pad_pcm);
     CHECK(fabs(err) < 0.01, "multi-fade lost %.2f %% of stream", err * 100.0);
 
-    /* An extreme stall beyond HP_BP_CREDIT_MS + queue (~1.5 s, still < HP_STALL_MS) counts clipped packets in clip_pkts. */
-    F.nocp_stop = 1;
-    run_ms(1600, 1);
-    CHECK(HP_LD(&T.clip_pkts) > 0u, "clip_pkts must record credit clipped past HP_BP_CREDIT_MS");
-    CHECK(g_events == 0 && !T.stalled, "1.6 s fade stayed below HP_STALL_MS (%u ms)", HP_STALL_MS);
-    F.nocp_stop = 0;
+    /* Field bt.log 2026-12-10 t=1048..1056 (Jabra + wired choppy fast-forward): deep 900 ms multi-fades where the
+     * headset's ~300-350 ms internal jitter buffer empties (< HP_STALL_MS = 2500 ms). When RF opens for 200 ms, catch-up
+     * excess above real-time must stay bounded by HP_BP_CREDIT_MS (~320 ms, <= 160 SBC frames) instead of blasting a
+     * 1000 ms burst that overflows the headset buffer and chops speech, while dropping 0 PCM frames from hp_sink. */
+    setup(16000, 1, 48000, 10, 35, &tun, 1500, 6);
     run_ms(500, 1);
+    uint32_t max_excess_200ms = 0;
+    for (int k = 0; k < 6; k++) {
+        F.nocp_stop = 1;
+        run_ms(900, 1);
+        F.nocp_stop = 0;
+        uint32_t sb0 = T.sent_sbc;
+        run_ms(200, 1);
+        uint32_t sent_200 = T.sent_sbc - sb0;
+        uint32_t nom_200 = (uint32_t)expected_frames(0.20, 48000);   /* 75 SBC frames */
+        uint32_t ex = sent_200 > nom_200 ? sent_200 - nom_200 : 0u;
+        if (ex > max_excess_200ms) max_excess_200ms = ex;
+        run_ms(200, 1);
+    }
+    printf("  deep multi-fade (6 x 900 ms): max 200 ms catch-up excess %u SBC frames (%.0f ms), clip %u, pads %u\n",
+           max_excess_200ms, max_excess_200ms * 128.0 * 1000.0 / 48000.0, HP_LD(&T.clip_pkts), T.st.pad_pcm);
+    CHECK(g_events == 0 && T.st.stalls == 0, "premature 0406 stall on 900 ms fade (%d)", g_events);
+    CHECK(HP_LD(&T.clip_pkts) > 0u, "clip_pkts must record credit clipped past HP_BP_CREDIT_MS");
+    /* 320 ms = 120 SBC frames (+ up to 1 packet rounding = 130 SBC frames = 347 ms); old 1000 ms blasted 300+ frames */
+    CHECK(max_excess_200ms <= 135u, "catch-up burst overflowed headset jitter buffer (%u SBC frames)", max_excess_200ms);
+    CHECK(T.st.pad_pcm == 0, "deep multi-fade injected silence pads (%u)", T.st.pad_pcm);
+    g_feed = 0;
+    run_ms(3000, 1);
+    CHECK(T.st.real_pcm == g_written * 3u, "deep multi-fade dropped PCM frames (%u vs %u)", T.st.real_pcm, g_written * 3u);
+    g_feed = 1;
+    run_ms(200, 1);
 
     /* Seek / flush while holding elevated back-pressure credit must clamp credit back to credit_max. */
     F.nocp_stop = 1;
