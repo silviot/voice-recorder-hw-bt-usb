@@ -20,23 +20,23 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 </head>
 <body>
 <h1>Cassini OpenFW — microSD Card Layout</h1>
-<p>In Cassini OpenFW, <strong>the top-level folder decides how audio behaves</strong>. Books remember each chapter automatically. Recordings remember the Home bookmark; an optional <code>.autoplay</code> file in the recording folder enables per-file memory and same-folder advance. Music remembers the track or shuffle cursor, not elapsed time.</p>
+<p>In Cassini OpenFW, <strong>the top-level folder decides how audio behaves</strong>. Books remember each chapter; Recordings use the Home bookmark (an optional <code>.autoplay</code> file enables per-file memory and folder advance); Music remembers the track or shuffle cursor, not elapsed time.</p>
 <table>
-<thead><tr><th>Folder</th><th>Home Tile</th><th>Playback &amp; Resume</th><th>Delete (Hold OK)</th><th>Phone +XREC Sync</th></tr></thead>
+<thead><tr><th>Folder</th><th>Home Tile</th><th>Playback &amp; Resume</th><th>Delete (Hold OK)</th><th>Phone +XREC</th></tr></thead>
 <tbody>
-<tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Recordings</td><td>Device <code>REC_*.wav</code> / synced <code>.mp3</code> + transcripts; newest-first; Home bookmark by default</td><td>Yes (.wav/.mp3 + .cwx)</td><td>Yes</td></tr>
-<tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Recordings</td><td>External/no-sync recordings (<code>.wav</code>/<code>.mp3</code>); newest-first; Home bookmark by default</td><td>Yes (.wav/.mp3 + .cwx)</td><td>No</td></tr>
-<tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td>2-level <code>Author/Book/Chapter.{wav,mp3,m4b}</code>; embedded <code>.m4b</code> chapters, auto-continue + <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
-<tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td>2-level <code>Artist/Album/Track.{wav,mp3,m4a}</code>; continuous album + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
-<tr><td><a href="cassini/README.html"><code>/cassini/</code></a></td><td><em>Internal</em></td><td>Device state only (<code>settings.bin</code>, <code>last_loc.bin</code>, <code>crash.log</code>); never scanned for audio</td><td>—</td><td>Internal</td></tr>
+<tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Recordings</td><td>Device <code>REC_*.wav</code> / <code>.mp3</code> + transcripts; newest-first; Home bookmark</td><td>Yes (.wav/.mp3 + .cwx)</td><td>Yes</td></tr>
+<tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Recordings</td><td>No-sync recordings (<code>.wav</code>/<code>.mp3</code>); newest-first; Home bookmark</td><td>Yes (.wav/.mp3 + .cwx)</td><td>No</td></tr>
+<tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td><code>Author/Book/Chapter.{wav,mp3,m4b}</code>; <code>.m4b</code> chapters, auto-continue + <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
+<tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td><code>Artist/Album/Track.{wav,mp3,m4a}</code>; album play + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
+<tr><td><a href="cassini/README.html"><code>/cassini/</code></a></td><td><em>Internal</em></td><td>Device state (<code>settings.bin</code>, <code>last_loc.bin</code>, <code>crash.log</code>); not scanned</td><td>—</td><td>Internal</td></tr>
 </tbody>
 </table>
-<p>* <strong>Books</strong> and <strong>Music</strong> tiles stay hidden until at least one playable <code>.wav</code>, <code>.mp3</code>, <code>.m4a</code>, or <code>.m4b</code> exists (<code>README.html</code> is ignored).</p>
-<div class="note"><strong>Root files:</strong> <code>cassini.key</code>, <code>bt_*.bin</code>, and firmware <code>update.up</code> stay at card root (<code>/</code>).</div>
+<p>* <strong>Books</strong> and <strong>Music</strong> tiles stay hidden until a playable <code>.wav</code>, <code>.mp3</code>, <code>.m4a</code>, or <code>.m4b</code> exists (<code>README.html</code> ignored).</p>
+<div class="note"><strong>Root files:</strong> <code>cassini.key</code>, <code>bt_*.bin</code>, and <code>update.up</code> stay at card root (<code>/</code>).</div>
 <h2>Formats &amp; Path Limits</h2>
 <ul>
-<li><strong>Audio:</strong> <code>.wav</code> (16-bit PCM or IMA-ADPCM <code>0x0011</code>), <code>.mp3</code> (MPEG Layer I/II/III, 8&ndash;48 kHz, Xing/LAME/VBRI gapless), or <code>.m4a</code>/<code>.m4b</code> (MPEG-4 AAC-LC, 8&ndash;48 kHz, embedded chapters) + optional <code>.cwx</code> timed-text sidecar.</li>
-<li><strong>Limits:</strong> Filenames &le; 63 UTF-8 B (BMP); full SD path &le; 159 UTF-8 B; avoid <code>/\:*?"&lt;&gt;|</code> and leading dots.</li>
+<li><strong>Audio:</strong> <code>.wav</code> (PCM / IMA-ADPCM <code>0x0011</code>), <code>.mp3</code> (8&ndash;48 kHz, Xing/LAME/VBRI), or <code>.m4a</code>/<code>.m4b</code> (AAC-LC, 8&ndash;48 kHz, chapters) + optional <code>.cwx</code> timed-text sidecar.</li>
+<li><strong>Limits:</strong> Filenames &le; 63 UTF-8 B (BMP); path &le; 159 UTF-8 B; avoid <code>/\:*?"&lt;&gt;|</code> and leading dots.</li>
 </ul>
 <h2>Host Conversion Tools</h2>
 <pre>python3 tools/media_to_device.py --mode books --mp3 --mount /media/USER/OPENFW book.m4b

@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import shutil
@@ -36,6 +37,7 @@ import fix_exfat_boundary  # noqa: E402
 import flash_ranges  # noqa: E402
 import media_to_device  # noqa: E402
 import openfw_usb  # noqa: E402
+import openfw_wav  # noqa: E402
 import sd_provision  # noqa: E402
 import usb_rtc_sync  # noqa: E402
 import usb_sync  # noqa: E402
@@ -1458,15 +1460,15 @@ def test_cassini_to_device_mount_record_ns() -> None:
             zero_rejected = True
         assert zero_rejected
 
-        orig_cas_max = cassini_to_device.MAX_WAV_FILE_BYTES
-        cassini_to_device.MAX_WAV_FILE_BYTES = 100
+        orig_cas_max = openfw_wav.MAX_WAV_FILE_BYTES
+        openfw_wav.MAX_WAV_FILE_BYTES = 100
         oversize_cas = False
         try:
             cassini_to_device.build_ima_adpcm_wav_bytes([0] * 600)
         except ValueError:
             oversize_cas = True
         finally:
-            cassini_to_device.MAX_WAV_FILE_BYTES = orig_cas_max
+            openfw_wav.MAX_WAV_FILE_BYTES = orig_cas_max
         assert oversize_cas
 
         # Reject declared rawBytes > MAX_PAYLOAD_RAW_BYTES before decompressing
@@ -1501,6 +1503,34 @@ def test_cassini_to_device_mount_record_ns() -> None:
         assert sorted(conc_results) == ["exists", "ok"], conc_results
 
     print("[PASS] cassini_to_device.py --mount, collision/rollback & overlong bounds")
+
+
+def test_converter_format_parity() -> None:
+    """The two import paths produced these exact device files before sharing writers."""
+    # One full IMA block and a partial one: exercise step carry, padding, and fact count.
+    samples = [(i * 331) % 65536 - 32768 for i in range(508)]
+    with tempfile.TemporaryDirectory() as td:
+        wav = Path(td) / "fixture.wav"
+        for pcm, cassini_encode, expected in (
+            (False, cassini_to_device.build_ima_adpcm_wav_bytes, "a1f705a602d286d9a7d06215ee543ed6fdda510efe154064f856f287bf8777dd"),
+            (True, cassini_to_device.build_pcm_wav_bytes, "d371505eb9ba03946ec597ed3cf3ffa661208c812d9a07b77ba8944fe6954883"),
+        ):
+            media_to_device.write_ima_adpcm_wav_from_pcm_samples(wav, samples, 16000, 1, pcm=pcm)
+            payload = cassini_encode(samples)
+            assert wav.read_bytes() == payload
+            assert hashlib.sha256(payload).hexdigest() == expected
+
+    # Non-ASCII word ending *on* a seek boundary, and a final second with no words.
+    cues = [media_to_device.TimedCue(250, 1000, "hé"), media_to_device.TimedCue(1250, 1700, "end")]
+    subtitle_cwx = media_to_device.cues_to_cwx_bytes(cues, "Q&A", duration_ms=3000)
+    meeting_cwx = cassini_to_device.build_cwx_bytes(
+        {"title": "Q&A", "durationMs": 3000, "speakers": [{"id": "s", "label": "Text"}]},
+        {"items": [{"text": cue.text, "speaker": "s", "turnStart": True,
+                    "startMs": cue.start_ms, "endMs": cue.end_ms} for cue in cues]},
+    )
+    assert subtitle_cwx == meeting_cwx
+    assert hashlib.sha256(meeting_cwx).hexdigest() == "6a81c74f821c43205c5fe0599409db2928abbfb091b85d56c0428faeadf9d8bd"
+    print("[PASS] Cassini and media converter WAV/CWX byte compatibility")
 
 
 def test_media_to_device() -> None:
@@ -2689,15 +2719,15 @@ def test_media_to_device() -> None:
             _builtins.open = orig_builtins_open  # type: ignore[assignment]
         assert saw_short_eof and norm_dst.read_bytes() == b"KEEP_PRIOR_WAV"
 
-        orig_m2d_max = media_to_device.MAX_WAV_FILE_BYTES
-        media_to_device.MAX_WAV_FILE_BYTES = 100
+        orig_m2d_max = openfw_wav.MAX_WAV_FILE_BYTES
+        openfw_wav.MAX_WAV_FILE_BYTES = 100
         saw_oversize_m2d = False
         try:
             media_to_device.normalize_ffmpeg_wav_to_dst(valid_norm_src, norm_dst, pcm=False)
         except ValueError:
             saw_oversize_m2d = True
         finally:
-            media_to_device.MAX_WAV_FILE_BYTES = orig_m2d_max
+            openfw_wav.MAX_WAV_FILE_BYTES = orig_m2d_max
         assert saw_oversize_m2d and norm_dst.read_bytes() == b"KEEP_PRIOR_WAV"
 
         # 11b. _convert_pcm_wav_streaming rejects incomplete trailing PCM frames without touching dst_wav
@@ -3232,6 +3262,7 @@ def main() -> int:
     test_bootrom_pid_guard_and_selftests()
     test_sdcard_skeleton_and_provisioning()
     test_cassini_to_device_mount_record_ns()
+    test_converter_format_parity()
     test_media_to_device()
     test_qemu_tools_offline()
     print("ALL HOST TOOL SAFETY TESTS PASSED")

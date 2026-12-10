@@ -36,7 +36,18 @@ Install `ffmpeg` (including `ffprobe`) for compressed inputs, transcoding and ch
 python3 tools/media_to_device.py ./Book --mode books --author "Example Author" --book "Example Book" --dest ./staging --dry-run
 ```
 
-Each importer accepts `--self-test` for an offline check.
+The entry points handle source-specific decisions: for example, the media importer
+splits subtitle cues at chapter boundaries, while the meeting importer preserves
+speaker-turn order. For changes to the **output bytes**, start with these pairs:
+
+| Format | Host writer | Firmware reader |
+| :--- | :--- | :--- |
+| PCM / IMA-ADPCM WAV headers and encoded blocks | [`openfw_wav.py`](openfw_wav.py) | [`wav.c`](../open_fw/src/wav.c) |
+| CWX1 words, speaker records, and 1 Hz seek table | [`openfw_cwx.py`](openfw_cwx.py) | [`cwx.c`](../open_fw/src/cwx.c) |
+
+Run `python3 tools/test_tools.py` from the repository root to exercise both import
+paths, including byte-for-byte WAV and CWX regression fixtures. Each importer
+also accepts `--self-test` for a narrower check.
 
 ## Bluetooth Sync Tools
 

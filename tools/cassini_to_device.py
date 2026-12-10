@@ -50,45 +50,23 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import media_to_device  # noqa: E402
+import openfw_wav  # noqa: E402
+from openfw_wav import encode_ima_adpcm_mono  # noqa: E402
+from openfw_cwx import (  # noqa: E402
+    CWX_MAGIC, CWX_FLAG_LOW_CONF, CWX_FLAG_TURN_START, CWX_MAX_LABEL_BYTES,
+    CWX_MAX_SPEAKERS, CWX_MAX_TITLE_BYTES, CWX_MAX_WORD_BYTES,
+    CwxWriter, rgb565, sanitize_display_text,
+)
 import sd_provision  # noqa: E402
 import usb_sync  # noqa: E402
 
 
-CWX_MAGIC = b"CWX1"
-CWX_VERSION = 1
-CWX_MAX_SPEAKERS = 16
-CWX_MAX_TITLE_BYTES = 31
-CWX_MAX_LABEL_BYTES = 19
-CWX_MAX_WORD_BYTES = 47
-CWX_FLAG_TURN_START = 0x01
-CWX_FLAG_LOW_CONF = 0x02
-
 SAMPLE_RATE_HZ = 16000
 VALID_MP3_KBPS_16K: Tuple[int, ...] = (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
-IMA_BLOCK_ALIGN = 256
-IMA_SAMPLES_PER_BLOCK = 505  # 1 sample in 4-byte block header + 252 bytes * 2 nibbles
-MAX_WAV_FILE_BYTES = 0x7FFFFFFF  # < 2 GiB (REC_MAX_PCM_BYTES / AGENTS.md)
 MAX_PAYLOAD_RAW_BYTES = 64 * 1024 * 1024  # 64 MiB cap on manifest/transcript JSON
 
 _CAS_PUBLISH_LOCKS_MUTEX = threading.Lock()
 _CAS_PUBLISH_LOCAL_LOCKS: Dict[str, threading.Lock] = {}
-
-IMA_STEP_TABLE: Tuple[int, ...] = (
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
-    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
-    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
-    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
-    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
-    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
-    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-)
-
-IMA_INDEX_TABLE: Tuple[int, ...] = (
-    -1, -1, -1, -1, 2, 4, 6, 8,
-    -1, -1, -1, -1, 2, 4, 6, 8,
-)
 
 DEFAULT_SPEAKER_PALETTE_RGB: Tuple[Tuple[int, int, int], ...] = (
     (80, 225, 255),   # cyan
@@ -109,25 +87,7 @@ DEFAULT_SPEAKER_PALETTE_RGB: Tuple[Tuple[int, int, int], ...] = (
     (210, 210, 210),  # silver (also Unknown/Other fallback)
 )
 
-_TYPO_TRANSLATION = str.maketrans({
-    "\u2018": "'",
-    "\u2019": "'",
-    "\u201a": "'",
-    "\u201c": '"',
-    "\u201d": '"',
-    "\u201e": '"',
-    "\u2013": "-",
-    "\u2014": "-",
-    "\u2212": "-",
-    "\u2026": "...",
-    "\u00a0": " ",
-})
-
 _B64URL_RE = re.compile(rb"^[A-Za-z0-9_-]*={0,2}$")
-
-
-def rgb565(r: int, g: int, b: int) -> int:
-    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xF8) >> 3)
 
 
 def _ogg_crc_table() -> Tuple[int, ...]:
@@ -454,20 +414,6 @@ def load_cassini_document(
     return manifest, tx_body, tags
 
 
-def sanitize_display_text(text: str, max_bytes: int) -> bytes:
-    """Normalize punctuation for clean 6x8 LCD display and clamp UTF-8 byte length."""
-    norm = text.translate(_TYPO_TRANSLATION)
-    norm = re.sub(r"[\x00-\x1F\x7F]+", " ", norm).strip()
-    raw = norm.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return raw
-    # Back off to avoid splitting a multi-byte UTF-8 character.
-    cut = max_bytes
-    while cut > 0 and (raw[cut] & 0xC0) == 0x80:
-        cut -= 1
-    return raw[:cut]
-
-
 def _parse_hex_rgb(val: Any) -> Optional[Tuple[int, int, int]]:
     if not isinstance(val, str):
         return None
@@ -537,10 +483,7 @@ def build_cwx_bytes(
         return unknown_idx
 
     items = transcript.get("items") or []
-    words_buf = bytearray()
-    word_offsets: List[int] = []
-    word_ends: List[int] = []
-    max_end_ms = 0
+    writer = CwxWriter()
     prev_spk: Optional[int] = None
 
     for item in items:
@@ -551,9 +494,6 @@ def build_cwx_bytes(
 
         start_ms = max(0, int(round(float(item.get("startMs", 0)))))
         end_ms = max(start_ms, int(round(float(item.get("endMs", start_ms)))))
-        if end_ms > max_end_ms:
-            max_end_ms = end_ms
-
         spk_idx = resolve_speaker(item.get("speaker"))
         flags = 0
         if prev_spk is None or spk_idx != prev_spk or item.get("turnStart"):
@@ -562,12 +502,7 @@ def build_cwx_bytes(
             flags |= CWX_FLAG_LOW_CONF
         prev_spk = spk_idx
 
-        word_offsets.append(len(words_buf))
-        word_ends.append(end_ms)
-        words_buf.extend(
-            struct.pack("<IIBBB", start_ms, end_ms, spk_idx & 0xFF, flags & 0xFF, len(text_bytes))
-        )
-        words_buf.extend(text_bytes)
+        writer.add_word(start_ms, end_ms, spk_idx, flags, text_bytes)
 
     if not speaker_defs:
         add_speaker(None, "Speaker 1")
@@ -576,137 +511,10 @@ def build_cwx_bytes(
         (manifest.get("meeting") or {}).get("durationMs")
         or (manifest.get("audio") or {}).get("durationMs")
         or manifest.get("durationMs")
-        or max_end_ms
         or 0
     )
     duration_ms = int(round(float(dur_val)))
-    if max_end_ms > duration_ms:
-        duration_ms = max_end_ms
-
-    word_count = len(word_offsets)
-    speaker_count = len(speaker_defs)
-    seek_count = max(1, (duration_ms // 1000) + 1)
-
-    speakers_off = 64
-    seek_off = speakers_off + speaker_count * 24
-    words_off = seek_off + seek_count * 8
-
-    # Build monotonic 1 Hz seek table tracking earliest non-finished word at sec*1000.
-    seek_bytes = bytearray()
-    scan_idx = 0
-    total_words_size = len(words_buf)
-    for sec in range(seek_count):
-        target_ms = sec * 1000
-        while scan_idx < word_count and word_ends[scan_idx] < target_ms:
-            scan_idx += 1
-        rel_off = word_offsets[scan_idx] if scan_idx < word_count else total_words_size
-        seek_bytes.extend(struct.pack("<II", rel_off, scan_idx))
-
-    speakers_bytes = bytearray()
-    for col565, lbl in speaker_defs:
-        lbl_padded = lbl.ljust(20, b"\x00")[:20]
-        speakers_bytes.extend(struct.pack("<HBB20s", col565, 0, 0, lbl_padded))
-
-    title_padded = title_bytes.ljust(32, b"\x00")[:32]
-    hdr = struct.pack(
-        "<4sHHIIIIII32s",
-        CWX_MAGIC,
-        CWX_VERSION,
-        speaker_count,
-        duration_ms,
-        word_count,
-        speakers_off,
-        seek_off,
-        seek_count,
-        words_off,
-        title_padded,
-    )
-    assert len(hdr) == 64
-    return hdr + bytes(speakers_bytes) + bytes(seek_bytes) + bytes(words_buf)
-
-
-def encode_ima_adpcm_mono(samples: Sequence[int]) -> Tuple[bytes, int]:
-    """Encode 16-bit mono PCM samples into Microsoft IMA-ADPCM 256-byte blocks.
-
-    Returns ``(adpcm_bytes, padded_or_original_sample_count)`` where the caller writes
-    ``fact`` with the true unpadded sample count ``len(samples)``.
-    """
-    n_samples = len(samples)
-    if n_samples == 0:
-        samples = [0]
-        n_samples = 1
-
-    out = bytearray()
-    step_idx = 0
-    if n_samples >= 2:
-        init_delta = abs(int(samples[1]) - int(samples[0]))
-        while step_idx < 88 and IMA_STEP_TABLE[step_idx] < init_delta:
-            step_idx += 1
-    pos = 0
-
-    def encode_nibble(target: int, predictor: int, sidx: int) -> Tuple[int, int, int]:
-        step = IMA_STEP_TABLE[sidx]
-        diff = target - predictor
-        code = 0
-        if diff < 0:
-            code = 8
-            diff = -diff
-        if diff >= step:
-            code |= 4
-            diff -= step
-        if diff >= (step >> 1):
-            code |= 2
-            diff -= (step >> 1)
-        if diff >= (step >> 2):
-            code |= 1
-
-        # Exact decoder reconstruction keeps predictor in sync.
-        diffq = step >> 3
-        if code & 4:
-            diffq += step
-        if code & 2:
-            diffq += step >> 1
-        if code & 1:
-            diffq += step >> 2
-        if code & 8:
-            predictor -= diffq
-        else:
-            predictor += diffq
-        if predictor > 32767:
-            predictor = 32767
-        elif predictor < -32768:
-            predictor = -32768
-
-        sidx += IMA_INDEX_TABLE[code]
-        if sidx < 0:
-            sidx = 0
-        elif sidx > 88:
-            sidx = 88
-        return code, predictor, sidx
-
-    while pos < n_samples:
-        samp0 = int(samples[pos])
-        if samp0 > 32767:
-            samp0 = 32767
-        elif samp0 < -32768:
-            samp0 = -32768
-        predictor = samp0
-        out.extend(struct.pack("<hBB", samp0, step_idx, 0))
-        pos += 1
-
-        # Remaining 504 samples pack into 252 bytes (2 nibbles/byte).
-        for byte_i in range(IMA_BLOCK_ALIGN - 4):
-            s_lo = int(samples[pos]) if pos < n_samples else samp0
-            pos += 1
-            c_lo, predictor, step_idx = encode_nibble(s_lo, predictor, step_idx)
-
-            s_hi = int(samples[pos]) if pos < n_samples else s_lo
-            pos += 1
-            c_hi, predictor, step_idx = encode_nibble(s_hi, predictor, step_idx)
-
-            out.append((c_lo & 0x0F) | ((c_hi & 0x0F) << 4))
-
-    return bytes(out), n_samples
+    return writer.to_bytes(title_bytes, speaker_defs, duration_ms)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -779,57 +587,18 @@ def build_pcm_wav_bytes(samples: Sequence[int], sample_rate: int = SAMPLE_RATE_H
     if sys.byteorder != "little":
         arr.byteswap()
     pcm_bytes = arr.tobytes()
-    data_size = len(pcm_bytes)
-    riff_size = 4 + 24 + 8 + data_size
-    total_size = 8 + riff_size
-    if total_size > MAX_WAV_FILE_BYTES:
-        raise ValueError(f"WAV file size {total_size} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
-    hdr = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        riff_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,              # PCM
-        1,              # mono
-        sample_rate,
-        sample_rate * 2,
-        2,              # blockAlign
-        16,             # bitsPerSample
-        b"data",
-        data_size,
-    )
-    return hdr + pcm_bytes
+    return openfw_wav.build_pcm_header_44(sample_rate, 1, len(pcm_bytes)) + pcm_bytes
 
 
 def build_ima_adpcm_wav_bytes(samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> bytes:
     if len(samples) == 0:
         raise ValueError("Audio contains zero samples")
     adpcm_bytes, true_samples = encode_ima_adpcm_mono(samples)
-    byte_rate = (sample_rate * IMA_BLOCK_ALIGN) // IMA_SAMPLES_PER_BLOCK
-    # RIFF(12) + fmt(28) + fact(12) + data_hdr(8) + adpcm_bytes
-    fmt_chunk = struct.pack(
-        "<4sIHHIIHHHH",
-        b"fmt ",
-        20,
-        0x0011,             # WAVE_FORMAT_DVI_ADPCM / IMA_ADPCM
-        1,                  # mono
-        sample_rate,
-        byte_rate,
-        IMA_BLOCK_ALIGN,    # 256
-        4,                  # bitsPerSample
-        2,                  # cbSize
-        IMA_SAMPLES_PER_BLOCK,  # 505
+    header = openfw_wav.build_ima_adpcm_header_60(
+        sample_rate, 1, openfw_wav.IMA_MONO_BLOCK_ALIGN, openfw_wav.IMA_SAMPLES_PER_BLOCK,
+        true_samples, len(adpcm_bytes),
     )
-    fact_chunk = struct.pack("<4sII", b"fact", 4, true_samples)
-    data_hdr = struct.pack("<4sI", b"data", len(adpcm_bytes))
-    riff_size = 4 + len(fmt_chunk) + len(fact_chunk) + len(data_hdr) + len(adpcm_bytes)
-    total_size = 8 + riff_size
-    if total_size > MAX_WAV_FILE_BYTES:
-        raise ValueError(f"WAV file size {total_size} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
-    riff_hdr = struct.pack("<4sI4s", b"RIFF", riff_size, b"WAVE")
-    return riff_hdr + fmt_chunk + fact_chunk + data_hdr + adpcm_bytes
+    return header + adpcm_bytes
 
 
 def write_pcm_wav(path: Path, samples: Sequence[int], sample_rate: int = SAMPLE_RATE_HZ) -> None:
@@ -941,7 +710,7 @@ def _validate_staged_cwx(path: Path, expected_bytes: bytes) -> None:
 def _validate_staged_wav(path: Path, *, pcm: bool, expected_len: int) -> None:
     st_size = path.stat().st_size
     min_hdr = 44 if pcm else 60
-    if st_size != expected_len or st_size <= min_hdr or st_size > MAX_WAV_FILE_BYTES:
+    if st_size != expected_len or st_size <= min_hdr or st_size > openfw_wav.MAX_WAV_FILE_BYTES:
         raise ValueError(f"Staged WAV size validation failed for {path} (got {st_size}, expected {expected_len})")
     with path.open("rb") as f:
         hdr = f.read(min_hdr)
@@ -1008,14 +777,14 @@ def encode_mp3_mono_16k_with_ffmpeg(samples: Sequence[int], bitrate: Optional[st
         ]
         subprocess.run(cmd, input=pcm_bytes, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         data = tmp_mp3.read_bytes()
-    if len(data) < 24 or len(data) > MAX_WAV_FILE_BYTES:
+    if len(data) < 24 or len(data) > openfw_wav.MAX_WAV_FILE_BYTES:
         raise RuntimeError(f"ffmpeg produced invalid MP3 byte length ({len(data)} bytes)")
     return data
 
 
 def _validate_staged_mp3(path: Path, expected_len: int) -> None:
     st_size = path.stat().st_size
-    if st_size != expected_len or st_size < 24 or st_size > MAX_WAV_FILE_BYTES:
+    if st_size != expected_len or st_size < 24 or st_size > openfw_wav.MAX_WAV_FILE_BYTES:
         raise ValueError(f"Staged MP3 size validation failed for {path} (got {st_size}, expected {expected_len})")
     media_to_device._probe_and_validate_staged_mp3(path, expected_sr=SAMPLE_RATE_HZ, expected_ch=1)
 

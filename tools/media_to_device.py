@@ -50,6 +50,16 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import openfw_wav  # noqa: E402
+from openfw_wav import (  # noqa: E402
+    IMA_MONO_BLOCK_ALIGN, IMA_STEREO_BLOCK_ALIGN, IMA_SAMPLES_PER_BLOCK,
+    build_ima_adpcm_header_60, build_pcm_header_44, encode_ima_adpcm_mono,
+    encode_ima_adpcm_mono_chunk, encode_ima_adpcm_stereo, encode_ima_adpcm_stereo_chunk,
+)
+from openfw_cwx import (  # noqa: E402
+    CWX_FLAG_TURN_START, CWX_MAX_LABEL_BYTES, CWX_MAX_TITLE_BYTES, CWX_MAX_WORD_BYTES,
+    CwxWriter, normalize_punctuation, rgb565, sanitize_display_text as sanitize_display_bytes,
+)
 import sd_provision  # noqa: E402
 
 
@@ -92,57 +102,14 @@ VALID_MP3_KBPS_MPEG2: Tuple[int, ...] = (
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".m4b", ".opus", ".ogg", ".wav"}
 SUBTITLE_EXTS = (".lrc", ".srt", ".vtt")
 
-# Firmware limits (openfw_fs.h / openfw_ui.h / openfw_cwx.h / AGENTS.md)
+# Firmware exFAT path limits
 EXFAT_MAX_NAME_BYTES = 63
 OPENFW_MAX_DIR_BYTES = 159  # max SD-relative path bytes (e.g. /audiobooks/Author/Book/File.wav)
-MAX_WAV_FILE_BYTES = 0x7FFFFFFF  # < 2 GiB (REC_MAX_PCM_BYTES / AGENTS.md)
-
-CWX_MAGIC = b"CWX1"
-CWX_VERSION = 1
-CWX_MAX_TITLE_BYTES = 31
-CWX_MAX_LABEL_BYTES = 19
-CWX_MAX_WORD_BYTES = 47
-CWX_FLAG_TURN_START = 0x01
-
-IMA_MONO_BLOCK_ALIGN = 256
-IMA_STEREO_BLOCK_ALIGN = 512
-IMA_SAMPLES_PER_BLOCK = 505
 
 # Microsoft WAVE_FORMAT_EXTENSIBLE (0xFFFE) SubFormat GUIDs (used by ffmpeg at >48 kHz)
 _WAVE_EXTENSIBLE_GUID_TAIL = b"\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
 _WAVE_SUBFORMAT_PCM = b"\x01\x00\x00\x00" + _WAVE_EXTENSIBLE_GUID_TAIL
 _WAVE_SUBFORMAT_IMA_ADPCM = b"\x11\x00\x00\x00" + _WAVE_EXTENSIBLE_GUID_TAIL
-
-IMA_STEP_TABLE: Tuple[int, ...] = (
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
-    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
-    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
-    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
-    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
-    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
-    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-)
-
-IMA_INDEX_TABLE: Tuple[int, ...] = (
-    -1, -1, -1, -1, 2, 4, 6, 8,
-    -1, -1, -1, -1, 2, 4, 6, 8,
-)
-
-_TYPO_TRANSLATION = str.maketrans({
-    "\u2018": "'",
-    "\u2019": "'",
-    "\u201a": "'",
-    "\u201c": '"',
-    "\u201d": '"',
-    "\u201e": '"',
-    "\u2013": "-",
-    "\u2014": "-",
-    "\u2212": "-",
-    "\u2026": "...",
-    "\u00a0": " ",
-})
 
 
 @dataclass
@@ -210,12 +177,6 @@ def truncate_utf8(text: str, max_bytes: int, strip_trailing_dots: bool = True) -
     return out
 
 
-def sanitize_display_bytes(text: str, max_bytes: int) -> bytes:
-    norm = text.translate(_TYPO_TRANSLATION)
-    norm = re.sub(r"[\x00-\x1F\x7F]+", " ", norm).strip()
-    return truncate_utf8(norm, max_bytes, strip_trailing_dots=False).encode("utf-8")
-
-
 def _exfat_ci_key(text: str) -> str:
     """ASCII-only case-fold matching OpenFW exfat.c 1:1 path/filename lookup."""
     return "".join((chr(ord(c) + 32) if "A" <= c <= "Z" else c) for c in text)
@@ -223,7 +184,7 @@ def _exfat_ci_key(text: str) -> str:
 
 def sanitize_exfat_component(text: str, fallback: str = "Untitled") -> str:
     """Sanitize a single path component for OpenFW exFAT (BMP UTF-8, no forbidden chars)."""
-    s = text.translate(_TYPO_TRANSLATION)
+    s = normalize_punctuation(text)
     cleaned_chars: List[str] = []
     for ch in s:
         cp = ord(ch)
@@ -669,7 +630,7 @@ def slice_cues_for_chapter(cues: Sequence[TimedCue], ch_start_ms: int, ch_end_ms
 
 
 def _split_word_utf8(word: str, max_bytes: int = CWX_MAX_WORD_BYTES) -> List[str]:
-    norm = word.translate(_TYPO_TRANSLATION)
+    norm = normalize_punctuation(word)
     norm = re.sub(r"[\x00-\x1F\x7F]+", "", norm).strip()
     if not norm:
         return []
@@ -737,13 +698,7 @@ def cues_to_cwx_bytes(
 
     title_bytes = sanitize_display_bytes(title, CWX_MAX_TITLE_BYTES)
     lbl_bytes = sanitize_display_bytes(speaker_label, CWX_MAX_LABEL_BYTES) or b"Text"
-    # Cyan RGB565 (80, 225, 255)
-    col565 = ((80 & 0xF8) << 8) | ((225 & 0xFC) << 3) | ((255 & 0xF8) >> 3)
-
-    words_buf = bytearray()
-    word_offsets: List[int] = []
-    word_ends: List[int] = []
-    max_end_ms = 0
+    writer = CwxWriter()
 
     for w in words:
         tb = w.text.encode("utf-8")
@@ -757,258 +712,10 @@ def cues_to_cwx_bytes(
             e_ms = min(e_ms, duration_ms)
             if e_ms < s_ms:
                 e_ms = s_ms
-        if e_ms > max_end_ms:
-            max_end_ms = e_ms
         flags = CWX_FLAG_TURN_START if w.turn_start else 0
-        word_offsets.append(len(words_buf))
-        word_ends.append(e_ms)
-        words_buf.extend(struct.pack("<IIBBB", s_ms, e_ms, 0, flags, len(tb)))
-        words_buf.extend(tb)
+        writer.add_word(s_ms, e_ms, 0, flags, tb)
 
-    final_dur_ms = duration_ms if duration_ms > 0 else max_end_ms
-    word_count = len(word_offsets)
-    speaker_count = 1
-    seek_count = max(1, (final_dur_ms // 1000) + 1)
-
-    speakers_off = 64
-    seek_off = speakers_off + speaker_count * 24
-    words_off = seek_off + seek_count * 8
-
-    seek_bytes = bytearray()
-    scan_idx = 0
-    total_words_size = len(words_buf)
-    for sec in range(seek_count):
-        target_ms = sec * 1000
-        while scan_idx < word_count and word_ends[scan_idx] < target_ms:
-            scan_idx += 1
-        rel_off = word_offsets[scan_idx] if scan_idx < word_count else total_words_size
-        seek_bytes.extend(struct.pack("<II", rel_off, scan_idx))
-
-    speakers_bytes = struct.pack("<HBB20s", col565, 0, 0, lbl_bytes.ljust(20, b"\x00")[:20])
-    hdr = struct.pack(
-        "<4sHHIIIIII32s",
-        CWX_MAGIC,
-        CWX_VERSION,
-        speaker_count,
-        final_dur_ms,
-        word_count,
-        speakers_off,
-        seek_off,
-        seek_count,
-        words_off,
-        title_bytes.ljust(32, b"\x00")[:32],
-    )
-    return hdr + speakers_bytes + bytes(seek_bytes) + bytes(words_buf)
-
-
-# ---------------------------------------------------------------------------
-# Cleanroom Audio / IMA-ADPCM Encoding & 60-Byte RIFF Header Normalization
-# ---------------------------------------------------------------------------
-
-def _encode_ima_nibble(target: int, predictor: int, sidx: int) -> Tuple[int, int, int]:
-    step = IMA_STEP_TABLE[sidx]
-    diff = target - predictor
-    code = 0
-    if diff < 0:
-        code = 8
-        diff = -diff
-    if diff >= step:
-        code |= 4
-        diff -= step
-    if diff >= (step >> 1):
-        code |= 2
-        diff -= (step >> 1)
-    if diff >= (step >> 2):
-        code |= 1
-
-    diffq = step >> 3
-    if code & 4:
-        diffq += step
-    if code & 2:
-        diffq += step >> 1
-    if code & 1:
-        diffq += step >> 2
-    if code & 8:
-        predictor -= diffq
-    else:
-        predictor += diffq
-    if predictor > 32767:
-        predictor = 32767
-    elif predictor < -32768:
-        predictor = -32768
-
-    sidx += IMA_INDEX_TABLE[code]
-    if sidx < 0:
-        sidx = 0
-    elif sidx > 88:
-        sidx = 88
-    return code, predictor, sidx
-
-
-def _encode_ima_adpcm_mono_chunk(
-    samples: Sequence[int], step_idx: int = 0, init_step: bool = True
-) -> Tuple[bytes, int]:
-    """Encode a chunk of mono int16 PCM samples, returning (adpcm_bytes, next_step_idx)."""
-    n_samples = len(samples)
-    out = bytearray()
-    if init_step and n_samples >= 2:
-        d0 = abs(int(samples[1]) - int(samples[0]))
-        while step_idx < 88 and IMA_STEP_TABLE[step_idx] < d0:
-            step_idx += 1
-    pos = 0
-    while pos < n_samples:
-        s0 = max(-32768, min(32767, int(samples[pos])))
-        pred = s0
-        out.extend(struct.pack("<hBB", s0, step_idx, 0))
-        pos += 1
-        for _ in range(IMA_MONO_BLOCK_ALIGN - 4):
-            s_lo = int(samples[pos]) if pos < n_samples else s0
-            pos += 1
-            c_lo, pred, step_idx = _encode_ima_nibble(s_lo, pred, step_idx)
-            s_hi = int(samples[pos]) if pos < n_samples else s_lo
-            pos += 1
-            c_hi, pred, step_idx = _encode_ima_nibble(s_hi, pred, step_idx)
-            out.append((c_lo & 0x0F) | ((c_hi & 0x0F) << 4))
-    return bytes(out), step_idx
-
-
-def encode_ima_adpcm_mono(samples: Sequence[int]) -> Tuple[bytes, int]:
-    """Encode mono int16 PCM samples into 256-byte IMA-ADPCM blocks (spb=505)."""
-    n_samples = len(samples)
-    if n_samples == 0:
-        samples = [0]
-        n_samples = 1
-    blk, _ = _encode_ima_adpcm_mono_chunk(samples, 0, init_step=True)
-    return blk, n_samples
-
-
-def _encode_ima_adpcm_stereo_chunk(
-    interleaved_samples: Sequence[int],
-    idx_l: int = 0,
-    idx_r: int = 0,
-    init_step: bool = True,
-) -> Tuple[bytes, int, int]:
-    """Encode a chunk of interleaved stereo int16 PCM, returning (adpcm_bytes, next_idx_l, next_idx_r)."""
-    n_frames = len(interleaved_samples) // 2
-    out = bytearray()
-    if init_step and n_frames >= 2:
-        dl = abs(int(interleaved_samples[2]) - int(interleaved_samples[0]))
-        dr = abs(int(interleaved_samples[3]) - int(interleaved_samples[1]))
-        while idx_l < 88 and IMA_STEP_TABLE[idx_l] < dl:
-            idx_l += 1
-        while idx_r < 88 and IMA_STEP_TABLE[idx_r] < dr:
-            idx_r += 1
-
-    fpos = 0
-    while fpos < n_frames:
-        l0 = max(-32768, min(32767, int(interleaved_samples[fpos * 2])))
-        r0 = max(-32768, min(32767, int(interleaved_samples[fpos * 2 + 1])))
-        pred_l = l0
-        pred_r = r0
-        out.extend(struct.pack("<hBBhBB", l0, idx_l, 0, r0, idx_r, 0))
-        fpos += 1
-
-        # 63 groups of (4B L + 4B R) = 504 body bytes = 504 stereo frames
-        for _ in range((IMA_STEREO_BLOCK_ALIGN - 8) // 8):
-            l_bytes = bytearray(4)
-            r_bytes = bytearray(4)
-            for b in range(4):
-                sl0 = int(interleaved_samples[fpos * 2]) if fpos < n_frames else pred_l
-                sr0 = int(interleaved_samples[fpos * 2 + 1]) if fpos < n_frames else pred_r
-                fpos += 1
-                cl0, pred_l, idx_l = _encode_ima_nibble(sl0, pred_l, idx_l)
-                cr0, pred_r, idx_r = _encode_ima_nibble(sr0, pred_r, idx_r)
-
-                sl1 = int(interleaved_samples[fpos * 2]) if fpos < n_frames else pred_l
-                sr1 = int(interleaved_samples[fpos * 2 + 1]) if fpos < n_frames else pred_r
-                fpos += 1
-                cl1, pred_l, idx_l = _encode_ima_nibble(sl1, pred_l, idx_l)
-                cr1, pred_r, idx_r = _encode_ima_nibble(sr1, pred_r, idx_r)
-
-                l_bytes[b] = (cl0 & 0x0F) | ((cl1 & 0x0F) << 4)
-                r_bytes[b] = (cr0 & 0x0F) | ((cr1 & 0x0F) << 4)
-            out.extend(l_bytes)
-            out.extend(r_bytes)
-
-    return bytes(out), idx_l, idx_r
-
-
-def encode_ima_adpcm_stereo(interleaved_samples: Sequence[int]) -> Tuple[bytes, int]:
-    """Encode interleaved L/R int16 PCM into 512-byte stereo IMA-ADPCM blocks (spb=505).
-
-    Matches `open_fw/src/wav.c:342-371`: 8-byte header (L `<hBB`, R `<hBB`)
-    followed by 63 groups of 8 bytes (4 bytes L nibbles + 4 bytes R nibbles).
-    """
-    n_frames = len(interleaved_samples) // 2
-    if n_frames == 0:
-        interleaved_samples = [0, 0]
-        n_frames = 1
-    blk, _, _ = _encode_ima_adpcm_stereo_chunk(interleaved_samples, 0, 0, init_step=True)
-    return blk, n_frames
-
-
-def build_ima_adpcm_header_60(
-    sample_rate: int,
-    channels: int,
-    block_align: int,
-    samples_per_block: int,
-    true_frames: int,
-    data_bytes_len: int,
-) -> bytes:
-    """Build canonical 60-byte Microsoft IMA-ADPCM RIFF header (`data_offset == 60`)."""
-    total_size = 60 + data_bytes_len
-    if total_size > MAX_WAV_FILE_BYTES:
-        raise ValueError(
-            f"Output WAV size ({total_size} B) exceeds 2 GiB safety limit ({MAX_WAV_FILE_BYTES} B); split input first"
-        )
-    byte_rate = (sample_rate * block_align) // samples_per_block
-    fmt_chunk = struct.pack(
-        "<4sIHHIIHHHH",
-        b"fmt ",
-        20,
-        0x0011,
-        channels,
-        sample_rate,
-        byte_rate,
-        block_align,
-        4,
-        2,
-        samples_per_block,
-    )
-    fact_chunk = struct.pack("<4sII", b"fact", 4, true_frames & 0xFFFFFFFF)
-    data_hdr = struct.pack("<4sI", b"data", data_bytes_len)
-    riff_size = 4 + len(fmt_chunk) + len(fact_chunk) + len(data_hdr) + data_bytes_len
-    riff_hdr = struct.pack("<4sI4s", b"RIFF", riff_size, b"WAVE")
-    hdr = riff_hdr + fmt_chunk + fact_chunk + data_hdr
-    assert len(hdr) == 60
-    return hdr
-
-
-def build_pcm_header_44(sample_rate: int, channels: int, data_bytes_len: int) -> bytes:
-    total_size = 44 + data_bytes_len
-    if total_size > MAX_WAV_FILE_BYTES:
-        raise ValueError(
-            f"Output WAV size ({total_size} B) exceeds 2 GiB safety limit ({MAX_WAV_FILE_BYTES} B)"
-        )
-    block_align = channels * 2
-    byte_rate = sample_rate * block_align
-    riff_size = 4 + 24 + 8 + data_bytes_len
-    return struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        riff_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,
-        channels,
-        sample_rate,
-        byte_rate,
-        block_align,
-        16,
-        b"data",
-        data_bytes_len,
-    )
+    return writer.to_bytes(title_bytes, [(rgb565(80, 225, 255), lbl_bytes)], duration_ms)
 
 
 def _atomic_write_bytes(dst: Path, payload: bytes) -> None:
@@ -2377,8 +2084,8 @@ def normalize_ffmpeg_wav_to_dst(src_wav: Path, dst_wav: Path, pcm: bool = False)
                 true_frames = full_blocks * spb
             hdr = build_ima_adpcm_header_60(sr, ch, ba, spb, true_frames, data_size)
 
-        if len(hdr) + data_size > MAX_WAV_FILE_BYTES:
-            raise ValueError(f"Normalized WAV size {len(hdr) + data_size} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
+        if len(hdr) + data_size > openfw_wav.MAX_WAV_FILE_BYTES:
+            raise ValueError(f"Normalized WAV size {len(hdr) + data_size} exceeds 2 GiB limit ({openfw_wav.MAX_WAV_FILE_BYTES})")
 
         dst_wav.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst_wav.parent / f".{dst_wav.name}.tmp.{os.getpid()}"
@@ -2623,15 +2330,15 @@ def _convert_pcm_wav_streaming(
         frames_out = frames_in if src_sr == dst_sr else max(1, int(round(frames_in * dst_sr / src_sr)))
         if pcm:
             out_data_sz = frames_out * dst_ch * 2
-            if 44 + out_data_sz > MAX_WAV_FILE_BYTES:
-                raise ValueError(f"Output WAV size {44 + out_data_sz} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
+            if 44 + out_data_sz > openfw_wav.MAX_WAV_FILE_BYTES:
+                raise ValueError(f"Output WAV size {44 + out_data_sz} exceeds 2 GiB limit ({openfw_wav.MAX_WAV_FILE_BYTES})")
             hdr_init = build_pcm_header_44(dst_sr, dst_ch, out_data_sz)
             ba = dst_ch * 2
         else:
             ba = IMA_MONO_BLOCK_ALIGN if dst_ch == 1 else IMA_STEREO_BLOCK_ALIGN
             total_blocks = (frames_out + IMA_SAMPLES_PER_BLOCK - 1) // IMA_SAMPLES_PER_BLOCK
-            if 60 + total_blocks * ba > MAX_WAV_FILE_BYTES:
-                raise ValueError(f"Output WAV size {60 + total_blocks * ba} exceeds 2 GiB limit ({MAX_WAV_FILE_BYTES})")
+            if 60 + total_blocks * ba > openfw_wav.MAX_WAV_FILE_BYTES:
+                raise ValueError(f"Output WAV size {60 + total_blocks * ba} exceeds 2 GiB limit ({openfw_wav.MAX_WAV_FILE_BYTES})")
             hdr_init = build_ima_adpcm_header_60(
                 dst_sr, dst_ch, ba, IMA_SAMPLES_PER_BLOCK, frames_out, total_blocks * ba
             )
@@ -2660,11 +2367,11 @@ def _convert_pcm_wav_streaming(
             chunk = adpcm_pending[:take]
             del adpcm_pending[:take]
             if dst_ch == 1:
-                blk, step_idx = _encode_ima_adpcm_mono_chunk(
+                blk, step_idx = encode_ima_adpcm_mono_chunk(
                     chunk, step_idx, init_step=is_first_adpcm_chunk
                 )
             else:
-                blk, idx_l, idx_r = _encode_ima_adpcm_stereo_chunk(
+                blk, idx_l, idx_r = encode_ima_adpcm_stereo_chunk(
                     chunk, idx_l, idx_r, init_step=is_first_adpcm_chunk
                 )
             is_first_adpcm_chunk = False

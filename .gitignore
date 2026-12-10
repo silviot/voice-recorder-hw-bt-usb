@@ -7,6 +7,7 @@ dumps/
 *.wav
 !web_emu/samples/cassini-final-moments.wav
 *.mp3
+/audiobooks/
 
 # Compiled binaries and build artifacts
 open_fw/third_party/lvgl/
