@@ -2,13 +2,13 @@
 
 Python host utilities for building, flashing, debugging, syncing, and testing the SL6801 voice recorder.
 
-Run examples from the repository root. Flashing is separate from SD card sync: BootROM tools require `301a:2800`, stock `301a:2801` is mass storage only, and OpenFW telemetry uses `1209:0001`. Follow the [developer flashing checklist](../README.md#flash-a-developer-device) before writing an image.
+Run examples from the repository root. Flashing is separate from SD card sync: BootROM tools require `301a:2800`, stock `301a:2801` is mass storage only, and OpenFW telemetry uses `1209:0001`. New device owners should start with the **[first-time install & microSD setup guide](../docs/INSTALL.md)** (or the [flashing summary](../README.md#flash-a-developer-device)) before writing an image.
 
 ## Active `open_fw` Tools
 
 | Script | Purpose | Self-Test / Example |
 | :--- | :--- | :--- |
-| **[`dev_cycle.py`](dev_cycle.py)** | Unattended dev loop: `status`, `dfu`, `boot`, safe `flash` (header last, bounded to partition table + FIRM, preserves `HLKJ` & `PSMP`), `log`, and SRAM `exp` runner | `python3 tools/dev_cycle.py --self-test` |
+| **[`dev_cycle.py`](dev_cycle.py)** | Onboarding & unattended dev loop: `status`, verified 2 MiB factory `backup`, safe header-last `flash` (`--provision-sd`), `provision-sd`, `restore-stock` (preserving `HLKJ` & `PSMP`), `dfu`, `boot`, `log`, and SRAM `exp` runner | `python3 tools/dev_cycle.py --self-test` |
 | **[`openfw_usb.py`](openfw_usb.py)** | Zero-dependency USB SCSI `0xE0` client for `open_fw` (`1209:0001`): device info, SRAM log, RTC get/set, memory read, SRAM experiment upload/run, reboot | `python3 tools/openfw_usb.py --self-test` |
 | **[`flash_ranges.py`](flash_ranges.py)** | Clean-room chunked SPI NOR partial flasher & hardware CRC-16 + readback verifier targeting BootROM DFU (`301a:2800`) only (defaults to `--dry-run`) | `python3 tools/flash_ranges.py --self-test` |
 | **[`usb_sync.py`](usb_sync.py)** | Auto-detect & rsync-style USB recording importer with SHA-256 verification, `.cwx` transcript sidecars, and content-hashed collision safety (`--watch` supported) | `python3 tools/usb_sync.py --dest ~/Recordings` |

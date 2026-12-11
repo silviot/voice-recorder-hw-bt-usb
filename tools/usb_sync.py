@@ -272,13 +272,26 @@ def find_recorder_mountpoint(
     kname, mps = matches[0]
     if not mps:
         try:
-            res = subprocess.run(
-                ["udisksctl", "mount", "-b", f"/dev/{kname}"],
-                check=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
+            mount_cmd = ["udisksctl", "mount", "-b", f"/dev/{kname}"]
+            sudo_uid = os.environ.get("SUDO_UID")
+            if hasattr(os, "geteuid") and os.geteuid() == 0 and sudo_uid:
+                res = subprocess.run(
+                    ["sudo", "-u", f"#{sudo_uid}", *mount_cmd],
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            else:
+                res = None
+            if res is None or res.returncode != 0:
+                res = subprocess.run(
+                    mount_cmd,
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
         except Exception:
             res = None
         if res is not None and res.returncode == 0:

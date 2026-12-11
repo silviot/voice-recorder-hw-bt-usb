@@ -3249,6 +3249,284 @@ def test_openfw_usb_error_mapping() -> None:
     print("[PASS] openfw_usb.py libusb_open/kernel_driver_active & PyUSB cfg[(0,0)] error mapping")
 
 
+def _build_full_stock_2m_image(
+    payload_marker: bytes = b"yp3_mp_stock_test\x00" + (b"\x22\x33\x44\x55" * 1024),
+    extra_res_part: bool = False,
+) -> bytes:
+    partial = _build_valid_test_2m_image(payload_marker)
+    full = bytearray(b"\xff" * dev_cycle.FLASH_TOTAL_SIZE)
+    full[: len(partial)] = partial
+    hlkj_code = b"\xa5\x5a\x3c\xc3" * 256
+    full[0x00:0x04] = b"HLKJ"
+    full[0x60 : 0x60 + len(hlkj_code)] = hlkj_code
+    struct.pack_into(
+        "<IIIII",
+        full,
+        0x04,
+        0x0081FBC0,
+        0x00820001,
+        0x60,
+        len(hlkj_code),
+        flash_ranges.crc16_ccitt_false(hlkj_code),
+    )
+    struct.pack_into("<I", full, 0x20, dev_cycle.PARTITION_TABLE_OFF)
+    if extra_res_part:
+        res_off = 0x030000
+        res_data = b"STOCK_RES_ASSETS" * 64
+        full[res_off : res_off + len(res_data)] = res_data
+        struct.pack_into("<III", full, dev_cycle.PARTITION_TABLE_OFF, 3, 0, 0)
+        struct.pack_into(
+            "<4sIIH",
+            full,
+            dev_cycle.PARTITION_TABLE_OFF + 0x20,
+            b"RES ",
+            res_off,
+            len(res_data),
+            flash_ranges.crc16_ccitt_false(res_data),
+        )
+        struct.pack_into(
+            "<4sIIH",
+            full,
+            dev_cycle.PARTITION_TABLE_OFF + 0x30,
+            b"PSMP",
+            dev_cycle.PSMP_NVRAM_OFF,
+            0x4000,
+            0,
+        )
+    else:
+        struct.pack_into(
+            "<4sIIH",
+            full,
+            dev_cycle.PARTITION_TABLE_OFF + 0x20,
+            b"PSMP",
+            dev_cycle.PSMP_NVRAM_OFF,
+            0x4000,
+            0,
+        )
+    return bytes(full)
+
+
+def test_dev_cycle_backup_restore_and_provision_sd() -> None:
+    with tempfile.TemporaryDirectory(prefix="test_onboarding_flows_") as td:
+        root = Path(td)
+        stock_2m = _build_full_stock_2m_image()
+        stock_multi_2m = _build_full_stock_2m_image(extra_res_part=True)
+        openfw_logs0_2m = _build_full_stock_2m_image(b"/cassini/settings.bin\x00" + (b"\x11\x22\x33\x44" * 1024))
+        openfw_logs1_2m = _build_full_stock_2m_image(b"=== Cassini OpenFW\x00" + (b"\x11\x22\x33\x44" * 1024))
+
+        # Multi-partition stock range covers FIRM + RES and still preserves HLKJ & PSMP
+        s_off, s_len = dev_cycle.validate_full_2m_image(stock_multi_2m)
+        assert s_off == dev_cycle.PARTITION_TABLE_OFF
+        assert s_off + s_len == 0x031000 < dev_cycle.PSMP_NVRAM_OFF
+
+        orig_require_mode = dev_cycle.require_unique_usb_mode
+        orig_detect_dev = dev_cycle.detect_usb_device
+        orig_open_br = dev_cycle.flash_ranges.open_bootrom_client
+        orig_open_retry = dev_cycle.open_openfw_with_retry
+        orig_wait_mode = dev_cycle.wait_for_usb_mode
+        orig_find_mp = dev_cycle.usb_sync.find_recorder_mountpoint
+        orig_img_2m = dev_cycle.IMAGE_2M
+        orig_firm_bin = dev_cycle.FIRM_BIN
+        orig_stock_2m = dev_cycle.STOCK_BACKUP_2M
+        orig_sleep = dev_cycle.time.sleep
+
+        br_opens = [0]
+        active_mock_br: list[flash_ranges._MockBootromClient] = []
+
+        def _open_mock_br(*a, **kw):
+            br_opens[0] += 1
+            return active_mock_br[0]
+
+        dev_cycle.time.sleep = lambda _s: None  # type: ignore[assignment]
+        dev_cycle.flash_ranges.open_bootrom_client = _open_mock_br  # type: ignore[assignment]
+        try:
+            # 1. cmd_backup overwrite protection + STOCK (301a:2801) & OPENFW mode guards (0 BootROM opens)
+            existing_out = root / "existing_backup.bin"
+            existing_out.write_bytes(b"ORIGINAL_FACTORY_DUMP")
+            dev_cycle.require_unique_usb_mode = lambda *a, **kw: "DFU"  # type: ignore[assignment]
+            saw_overwrite_refusal = False
+            try:
+                dev_cycle.cmd_backup(argparse.Namespace(out=existing_out, force=False, allow_openfw=False, reboot=False))
+            except SystemExit as exc:
+                saw_overwrite_refusal = "Refusing to overwrite" in str(exc)
+            assert saw_overwrite_refusal and br_opens[0] == 0
+            assert existing_out.read_bytes() == b"ORIGINAL_FACTORY_DUMP"
+
+            fresh_out = root / "dumps" / "firmware_2M.bin"
+            for bad_mode, expect_substr in (
+                ("STOCK", "301a:2801"),
+                ("OPENFW", "1209:0001"),
+                (None, "301a:2800"),
+            ):
+                dev_cycle.require_unique_usb_mode = lambda *a, _m=bad_mode, **kw: _m  # type: ignore[assignment]
+                got_msg = ""
+                try:
+                    dev_cycle.cmd_backup(argparse.Namespace(out=fresh_out, force=False, allow_openfw=False, reboot=False))
+                except SystemExit as exc:
+                    got_msg = str(exc)
+                assert expect_substr in got_msg, f"mode={bad_mode} got {got_msg!r}"
+                assert br_opens[0] == 0 and not fresh_out.exists()
+
+            # 2. cmd_backup refuses saving if SPI NOR already holds OpenFW (unless --allow-openfw)
+            dev_cycle.require_unique_usb_mode = lambda *a, **kw: "DFU"  # type: ignore[assignment]
+            active_mock_br[:] = [flash_ranges._MockBootromClient(openfw_logs0_2m)]
+            saw_ofw_flash_refusal = False
+            try:
+                dev_cycle.cmd_backup(argparse.Namespace(out=fresh_out, force=False, allow_openfw=False, reboot=False))
+            except SystemExit as exc:
+                saw_ofw_flash_refusal = "already contains Cassini OpenFW" in str(exc)
+            assert saw_ofw_flash_refusal and not fresh_out.exists()
+
+            # 3. cmd_backup rejects hardware CRC mismatch without writing output file
+            class _BadCrcBootrom(flash_ranges._MockBootromClient):
+                def crc_flash(self, offset: int, length: int) -> int:
+                    return super().crc_flash(offset, length) ^ 0x0001
+
+            active_mock_br[:] = [_BadCrcBootrom(stock_2m)]
+            saw_crc_mismatch = False
+            try:
+                dev_cycle.cmd_backup(argparse.Namespace(out=fresh_out, force=False, allow_openfw=False, reboot=False))
+            except RuntimeError as exc:
+                saw_crc_mismatch = "Hardware CRC-16 mismatch" in str(exc)
+            assert saw_crc_mismatch and not fresh_out.exists()
+
+            # 4. cmd_backup succeeds on valid stock 2 MiB SPI NOR and triggers optional reboot
+            ok_br = flash_ranges._MockBootromClient(stock_2m)
+            active_mock_br[:] = [ok_br]
+            rc_bak = dev_cycle.cmd_backup(argparse.Namespace(out=fresh_out, force=False, allow_openfw=False, reboot=True))
+            assert rc_bak == 0 and fresh_out.read_bytes() == stock_2m and ok_br.rebooted == 1
+
+            # 5. cmd_flash build preflight refuses cleanly when STOCK_BACKUP_2M is missing
+            dev_cycle.STOCK_BACKUP_2M = root / "missing_stock_2m.bin"
+            dev_cycle.IMAGE_2M = root / "missing_openfw_2m.bin"
+            saw_missing_backup = False
+            try:
+                dev_cycle.cmd_flash(argparse.Namespace(build=True, no_verify=False, no_reboot=True, provision_sd=False))
+            except SystemExit as exc:
+                saw_missing_backup = "python3 tools/dev_cycle.py backup" in str(exc)
+            assert saw_missing_backup
+
+            # 6. cmd_restore_stock refuses OpenFW images (LOGS=0 and LOGS=1) and STOCK 301a:2801 mode
+            br_opens[0] = 0
+            for idx, ofw_img in enumerate((openfw_logs0_2m, openfw_logs1_2m)):
+                p_ofw = root / f"ofw_{idx}.bin"
+                p_ofw.write_bytes(ofw_img)
+                saw_refuse_ofw = False
+                try:
+                    dev_cycle.cmd_restore_stock(argparse.Namespace(image=p_ofw, dry_run=False, no_verify=False, no_reboot=True))
+                except SystemExit as exc:
+                    saw_refuse_ofw = "contains Cassini OpenFW" in str(exc)
+                assert saw_refuse_ofw and br_opens[0] == 0
+
+            dev_cycle.require_unique_usb_mode = lambda *a, **kw: "STOCK"  # type: ignore[assignment]
+            saw_stock_mode_refuse = False
+            try:
+                dev_cycle.cmd_restore_stock(argparse.Namespace(image=fresh_out, dry_run=False, no_verify=False, no_reboot=True))
+            except SystemExit as exc:
+                saw_stock_mode_refuse = "301a:2801" in str(exc)
+            assert saw_stock_mode_refuse and br_opens[0] == 0
+
+            # 7. cmd_restore_stock flashes header-last (0x00D000 erased first, written last) while preserving live HLKJ & PSMP
+            class _OrderTrackingBootrom(flash_ranges._MockBootromClient):
+                def __init__(self, initial: bytes) -> None:
+                    super().__init__(initial)
+                    self.erase_order: list[int] = []
+                    self.write_order: list[int] = []
+
+                def erase_4k(self, offset: int) -> None:
+                    self.erase_order.append(offset)
+                    super().erase_4k(offset)
+
+                def write_page(self, offset: int, data: bytes) -> None:
+                    self.write_order.append(offset)
+                    super().write_page(offset, data)
+
+            live_flash = bytearray(openfw_logs1_2m)
+            live_hlkj_sentinel = b"LIVE_DEVICE_HLKJ" * (dev_cycle.PARTITION_TABLE_OFF // 16)
+            live_psmp_sentinel = b"LIVE_DEVICE_PSMP" * (0x4000 // 16)
+            live_flash[: dev_cycle.PARTITION_TABLE_OFF] = live_hlkj_sentinel
+            live_flash[dev_cycle.PSMP_NVRAM_OFF :] = live_psmp_sentinel
+
+            restore_br = _OrderTrackingBootrom(bytes(live_flash))
+            active_mock_br[:] = [restore_br]
+            dev_cycle.require_unique_usb_mode = lambda *a, **kw: "DFU"  # type: ignore[assignment]
+            rc_rest = dev_cycle.cmd_restore_stock(
+                argparse.Namespace(image=fresh_out, dry_run=False, no_verify=False, no_reboot=False)
+            )
+            assert rc_rest == 0 and restore_br.rebooted == 1
+            assert restore_br.erase_order[0] == dev_cycle.PARTITION_TABLE_OFF
+            assert restore_br.write_order[-1] == dev_cycle.PARTITION_TABLE_OFF
+            assert all(dev_cycle.PARTITION_TABLE_OFF <= off < dev_cycle.PSMP_NVRAM_OFF for off in restore_br.erase_order)
+            assert bytes(restore_br.mem[: dev_cycle.PARTITION_TABLE_OFF]) == live_hlkj_sentinel
+            assert bytes(restore_br.mem[dev_cycle.PSMP_NVRAM_OFF :]) == live_psmp_sentinel
+            rs_off, rs_len = dev_cycle.validate_full_2m_image(stock_2m)
+            assert bytes(restore_br.mem[rs_off : rs_off + rs_len]) == stock_2m[rs_off : rs_off + rs_len]
+
+            # 8. cmd_flash --provision-sd closes OpenFW transport BEFORE mounting & provisioning microSD
+            ofw_img_path = root / "fw_openfw_2m.bin"
+            ofw_img_path.write_bytes(openfw_logs1_2m)
+            firm_path = root / "open_fw_firm.bin"
+            firm_path.write_bytes(b"X" * 128)
+            sd_mnt = root / "mounted_sd"
+            sd_mnt.mkdir()
+
+            dev_cycle.IMAGE_2M = ofw_img_path
+            dev_cycle.FIRM_BIN = firm_path
+            dev_cycle.STOCK_BACKUP_2M = fresh_out
+            flash_br = flash_ranges._MockBootromClient(bytes(live_flash))
+            active_mock_br[:] = [flash_br]
+            dev_cycle.require_unique_usb_mode = lambda *a, **kw: "DFU"  # type: ignore[assignment]
+            dev_cycle.wait_for_usb_mode = lambda *a, **kw: "OPENFW"  # type: ignore[assignment]
+
+            transport_open = [False]
+
+            class _TrackingClient(openfw_usb.OpenFwUsbClient):
+                def close(self) -> None:
+                    transport_open[0] = False
+                    super().close()
+
+            def _open_tracking_ofw(*a, **kw):
+                transport_open[0] = True
+                return _TrackingClient(openfw_usb._MockOpenFwTransport())
+
+            mp_polls = [0]
+
+            def _poll_mountpoint(explicit_mount=None, require_record=True, **kw):
+                assert not transport_open[0], "OpenFwUsbClient must be closed before probing usb-storage mountpoint"
+                mp_polls[0] += 1
+                return None if mp_polls[0] < 2 else sd_mnt
+
+            dev_cycle.open_openfw_with_retry = _open_tracking_ofw  # type: ignore[assignment]
+            dev_cycle.usb_sync.find_recorder_mountpoint = _poll_mountpoint  # type: ignore[assignment]
+            rc_fl = dev_cycle.cmd_flash(
+                argparse.Namespace(build=False, no_verify=False, no_reboot=False, provision_sd=True)
+            )
+            assert rc_fl == 0 and mp_polls[0] == 2
+            for d in sd_provision.SD_DIRS:
+                assert (sd_mnt / d).is_dir()
+            for rel in sd_provision.SD_README_REL_PATHS:
+                assert (sd_mnt / rel).is_file()
+
+            # 9. cmd_provision_sd in DFU mode prints actionable message and exits non-zero cleanly
+            dev_cycle.usb_sync.find_recorder_mountpoint = lambda *a, **kw: None  # type: ignore[assignment]
+            dev_cycle.detect_usb_device = lambda *a, **kw: "DFU"  # type: ignore[assignment]
+            rc_prov_dfu = dev_cycle.cmd_provision_sd(argparse.Namespace(mount=None, overwrite=False, wait=0.0))
+            assert rc_prov_dfu == 1
+        finally:
+            dev_cycle.require_unique_usb_mode = orig_require_mode
+            dev_cycle.detect_usb_device = orig_detect_dev
+            dev_cycle.flash_ranges.open_bootrom_client = orig_open_br
+            dev_cycle.open_openfw_with_retry = orig_open_retry
+            dev_cycle.wait_for_usb_mode = orig_wait_mode
+            dev_cycle.usb_sync.find_recorder_mountpoint = orig_find_mp
+            dev_cycle.IMAGE_2M = orig_img_2m
+            dev_cycle.FIRM_BIN = orig_firm_bin
+            dev_cycle.STOCK_BACKUP_2M = orig_stock_2m
+            dev_cycle.time.sleep = orig_sleep
+
+    print("[PASS] dev_cycle.py backup, restore-stock (header-last + HLKJ/PSMP preserved), & flash --provision-sd")
+
+
 def main() -> int:
     test_bt_sync_path_traversal()
     test_bt_sync_transport_detection()
@@ -3258,6 +3536,7 @@ def main() -> int:
     test_fix_exfat_boundary()
     test_rf_audio_check()
     test_dev_cycle_preflight_unmount_retry_and_pid_guard()
+    test_dev_cycle_backup_restore_and_provision_sd()
     test_openfw_usb_error_mapping()
     test_bootrom_pid_guard_and_selftests()
     test_sdcard_skeleton_and_provisioning()

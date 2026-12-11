@@ -6,6 +6,7 @@
 
 | Task | Guide |
 | --- | --- |
+| Replace stock firmware & set up the microSD card | **[First-time install & microSD setup guide](INSTALL.md)** (`backup`, header-last `flash --provision-sd`, directory map, and `restore-stock`) |
 | Record, play and navigate | [OpenFW controls](../README.md#physical-controls--hardware-layout). The [factory manual](DEVICE_MANUAL.md) describes the original software and enclosure variants, **not** the replacement UI. |
 | Organize audio and recover a bookmark | [microSD layout, library rules and resume](../open_fw/README.md#microsd-disk-layout-exfat); [offline card guides](../sdcard/) |
 | Copy recordings or prepare media | [Host tools](../tools/README.md), including [audiobook, music and Cassini meeting import](../tools/README.md#importing-media-for-playback) |

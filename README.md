@@ -2,9 +2,11 @@
 
 Slide a switch to record, then copy the WAV file to your computer over USB or sync it to a paired phone over Bluetooth. `open_fw` is the **firmware** — the program running inside the recorder — that makes those steps work. It replaces the factory application on the Smartlink SL6801 clip-on recorder (tested on **HW_76 / HW-A1**, [example device](https://de.aliexpress.com/item/1005013194457743.html)).
 
+**Just bought the recorder? [Follow the first-time install & microSD setup guide](docs/INSTALL.md)** to back up factory flash, replace stock firmware, and set up the memory card folders.
+
 **New to firmware? [Make your first recording in a browser](docs/FIRST_RECORDING.md).** No hardware or C toolchain needed. You’ll make a WAV file, see which parts of the demo are JavaScript and which run on the real device, and find the code behind the record switch.
 
-**Already know your way around?** [Quick start](#quick-start) · [Device controls](#physical-controls--hardware-layout) · [Build and test](open_fw/README.md#build--test-commands) · [Documentation index](docs/README.md)
+**Already know your way around?** [Install & microSD setup](docs/INSTALL.md) · [Quick start](#quick-start) · [Device controls](#physical-controls--hardware-layout) · [Build and test](open_fw/README.md#build--test-commands) · [Documentation index](docs/README.md)
 
 ## Project status
 
@@ -41,31 +43,58 @@ make -C open_fw test-host test-browser test-resume
 
 `all` writes the standalone FIRM partition to `/tmp/sl6801_openfw/open_fw_firm.bin`. **`BT=1 LOGS=1` is the default**; use `make -C open_fw BT=0 all` if you do not need Bluetooth (no Meson, Ninja or picolibc needed for that build). For sanitizer, Bluetooth and Python tests, follow the [pre-flash verification guide](docs/DEVELOPMENT_WORKFLOW.md).
 
-### Flash a developer device
+<a id="flash-a-developer-device"></a>
+### Install on a new recorder (or update a developer device)
 
 > [!CAUTION]
-> First back up your recorder’s **own 2 MiB SPI NOR** and keep a separate copy. Packaging requires `dumps/firmware_2M.bin`; this is not the microSD volume or the mask ROM. **Never send BootROM commands to `301a:2801`** (stock card-reader mode). Enter [BootROM DFU](docs/SL6801_HW76_HARDWARE.md#61-entering--exiting-usb-dfu-301a2800) for a stock device and confirm `301a:2800` before proceeding.
+> Always back up your recorder’s **own 2 MiB SPI NOR** (`dumps/firmware_2M.bin`) before your first flash and keep a second copy outside this folder. **Never send BootROM commands to `301a:2801`** (stock card-reader mode) — BootROM backup and flashing strictly require **`301a:2800`**. See **[docs/INSTALL.md](docs/INSTALL.md)** for the full step-by-step walkthrough, troubleshooting, and `restore-stock` instructions.
 
-```bash
-# One-time Linux USB permissions; reconnect after reloading the rules.
-sudo cp 50-smartlink-sl6801.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules
-python3 tools/dev_cycle.py status
+1. **Install Linux USB rules once** (grants non-root USB access and prevents the stock firmware’s 15 s Linux USB reset loop):
+   ```bash
+   sudo cp 50-smartlink-sl6801.rules /etc/udev/rules.d/
+   sudo udevadm control --reload-rules && sudo udevadm trigger
+   ```
+2. **Enter BootROM DFU (`301a:2800`) on the stock recorder and back up factory flash:**
+   - **Menu method:** unplug USB → on the stock screen open **Settings → Update Options → `PC Upgrade`** → confirm → plug in USB.
+   - **Button fallback:** power off → hold **`Prev`** (or **`Next`** on some revisions) while plugging in USB.
+   ```bash
+   python3 tools/dev_cycle.py status   # must show: USB mode: DFU
+   python3 tools/dev_cycle.py backup   # saves & hardware-CRC-verifies dumps/firmware_2M.bin
+   ```
+3. **Build, flash `open_fw`, set up the microSD folders, and sync the clock:**
+   ```bash
+   make -C open_fw fetch-lvgl
+   make -C open_fw LOGS=1 all update-up
+   python3 tools/dev_cycle.py flash --provision-sd
+   python3 tools/openfw_usb.py --rtc-sync
+   ```
+   *(Already running `open_fw`? `python3 tools/dev_cycle.py flash` transitions `1209:0001` → `301a:2800` automatically. Want to return to factory firmware later? Run `python3 tools/dev_cycle.py restore-stock`.)*
 
-# After running the verification guide, build and pack the intended image.
-make -C open_fw LOGS=1 all update-up
-sudo python3 tools/dev_cycle.py flash
-```
-
-`flash` uses **`dumps/firmware_2M_openfw.bin`**, not a raw write of the entire chip. It can reboot an existing OpenFW device from USB disk mode into DFU. It invalidates `0x00D000` first, programs and verifies the FIRM payload from `0x00E000`, then writes the header sector **last**. Stage-1 `HLKJ` and `PSMP` NVRAM are outside the write range. Keep logging enabled on developer hardware.
+`flash` writes **`dumps/firmware_2M_openfw.bin`** partially (`0x00D000..end` only), never touching the Stage-1 `HLKJ` bootloader (`0x000000..0x00CFFF`) or per-device `PSMP` NVRAM (`0x1FC000..0x1FFFFF`). It invalidates `0x00D000` **first**, programs and hardware-CRC + readback verifies the `FIRM` payload from `0x00E000`, then writes the `0x00D000` header sector **last**. Keep `LOGS=1` enabled on developer hardware.
 
 ![Flash update in three steps: erase the boot header, write and verify the application while the header stays invalid, then write and verify the header.](docs/assets/header-last.svg)
 
-Think of the header as the bootloader’s directions for finding the application. While those directions are missing, a reset takes the recorder back to USB recovery mode (`301a:2800`) instead of starting a half-written program. This update changes the recorder’s internal flash, not the card holding your recordings.
+Think of the header as the bootloader’s directions for finding the application. While those directions are missing, a reset takes the recorder back to USB recovery mode (`301a:2800`) instead of starting a half-written program. Flashing updates internal SPI NOR flash only — it never formats or erases the microSD card.
 
-### Copy recordings or load media
+### Set up the microSD card & load media
 
-Enter USB disk mode and run `python3 tools/usb_sync.py --dest ~/Recordings/HW_76` to copy `/record/` and matching transcripts with SHA-256 verification. The default leaves originals on the card. To go the other direction, use the [audiobook, music and meeting importers](tools/README.md#importing-media-for-playback). Unmount the volume on the host before leaving USB disk mode.
+Keep the 64 GB microSD card formatted as **exFAT** (no reformat needed; leftover stock folders such as `DBROOT/` are ignored). If you didn’t pass `--provision-sd` during `flash` — or if the card is mounted in a card reader — create the standard directory structure and offline HTML guides with:
+
+```bash
+python3 tools/dev_cycle.py provision-sd
+# or for an external card reader:
+python3 tools/dev_cycle.py provision-sd --mount /media/$USER/YOUR_CARD
+```
+
+| microSD folder | What goes inside |
+| :--- | :--- |
+| **`/record/`** | Microphone recordings made on the device (`REC_0001.wav`) + optional `.cwx` timed transcripts. Synced over USB (`tools/usb_sync.py`) and Bluetooth (`+XREC`). |
+| **`/record-ns/`** | Imported or pre-transcribed recordings (`.wav` / `.mp3` + `.cwx`) shown in **Recordings** without syncing back to your phone. |
+| **`/audiobooks/`** | `<Author>/<Book>/` chapters (`.m4b`, `.m4a`, `.mp3`, `.wav`). The **Books** Home tile appears automatically once audio is added and remembers your exact spot per book. |
+| **`/music/`** | `<Artist>/<Album>/` tracks (`.mp3`, `.m4a`, `.wav`). The **Music** Home tile appears automatically once audio is added, with continuous album play and zero-repeat shuffle. |
+| **`/cassini/`** | Reserved for `open_fw` settings, resume cursors, and crash diagnostics — **do not place audio files here**. |
+
+To archive recordings onto your computer, enter USB disk mode and run `python3 tools/usb_sync.py --dest ~/Recordings/HW_76` (copies `/record/` and matching `.cwx` transcripts with SHA-256 verification, leaving originals on the card by default). To load audiobooks, music, or meetings with safe filenames and optional word-timed captions, use [`tools/media_to_device.py`](tools/README.md#importing-media-for-playback). Always unmount/eject the volume on the host before unplugging USB.
 
 ## The Hardware & UI
 
