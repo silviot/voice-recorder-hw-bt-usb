@@ -904,19 +904,26 @@ static int cwr_find(cwr_pager_t *p, uint32_t ms, int can_read)
         return 1;
     }
     /* A seek through a large book must not run a chain of random SD reads in
-     * one player iteration. Resume the search on the next poll with slack. */
-    if (!p->hi || ms < p->target || ms - p->target > 2000) {
+     * one player iteration. Finish each target even during continuous scrubbing,
+     * then pick up the latest position. Restarting on motion can starve the UI. */
+    if (!p->hi) {
         p->lo = 0;
         p->hi = p->count;
         p->target = ms;
     }
+    int read_index = 0;
     while (p->lo + 1 < p->hi) {
         unsigned mid = (p->lo + p->hi) / 2;
+        unsigned offset = p->index + mid * 8;
+        cwx_stream_t *s = p->stream;
+        if (offset < s->cache_off || offset + 4 > s->cache_off + s->cache_len) {
+            if (read_index) return 0;
+            read_index = 1;
+        }
         uint8_t t[4];
-        if (stream_read_exact(p->stream, p->index + mid * 8, t, 4)) return -1;
+        if (stream_read_exact(s, offset, t, 4)) return -1;
         if (get_le32(t) <= p->target) p->lo = mid;
         else p->hi = mid;
-        if (p->lo + 1 < p->hi) return 0;
     }
     p->active = p->lo;
     p->hi = 0;

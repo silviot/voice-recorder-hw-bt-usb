@@ -470,7 +470,7 @@ static uint8_t vbat_mv_to_pct(uint32_t mv)
 }
 
 static uint32_t populate_transcript_lines(ui_model_t *m, uint32_t rate,
-                                          uint32_t pos_ms, int paused)
+                                          uint32_t pos_ms, int paused, uint32_t previous_sig)
 {
     cwx_tr_view_t view;
     cwx_tr_pager_t *pager = &g_tr_pager.native;
@@ -478,7 +478,7 @@ static uint32_t populate_transcript_lines(ui_model_t *m, uint32_t rate,
     if (g_prepared) {
         int slack = paused || aout_has_read_slack(rate * 32u / 1000u, rate * 64u / 1000u);
         rc = cwr_update(&g_tr_pager.prepared, pos_ms, paused, slack, &view);
-        if (!rc) return 0; /* keep the last published rows until audio has runway */
+        if (!rc) return previous_sig; /* no new rows to publish while waiting for SD reads */
         if (rc < 0) {
             cwx_stream_t *stream = g_tr_pager.prepared.stream;
             g_prepared = 0;
@@ -4919,7 +4919,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                 cwx_ms = g_player_cwx.duration_ms;
             }
-            uint32_t sig = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed);
+            uint32_t sig = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed, last_tr_sig);
             tr_populated = 1;
             if (sig != last_tr_sig) {
                 last_tr_sig = sig;
@@ -4989,7 +4989,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                     cwx_ms = g_player_cwx.duration_ms;
                 }
-                last_tr_sig     = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed);
+                last_tr_sig     = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed, last_tr_sig);
                 last_tr_poll_ms = now;
             }
             if (any_audio_decoded && any_audio_submitted) {

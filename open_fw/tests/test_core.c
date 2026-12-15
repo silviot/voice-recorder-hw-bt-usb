@@ -278,6 +278,49 @@ static void append_cwx_word(uint8_t *buf, uint32_t *pos, uint32_t start_ms, uint
     *pos += 11u + tlen;
 }
 
+static void test_cwr_scrub(void)
+{
+    /* Enough index entries to span multiple 512-byte reads. */
+    enum { rows = 256, base = 100, index = base + rows * 19, end = index + rows * 8 };
+    uint8_t bytes[end + 16] = {0};
+    for (unsigned i = 0; i < rows; i++) {
+        uint8_t *r = bytes + base + i * 19;
+        r[2] = 1;
+        put_le32(r + 4, i * 1000);
+        put_le32(r + 8, i * 1000 + 500);
+        r[13] = 30;
+        memset(r + 14, 255, 4);
+        r[18] = 128 + 87;
+        put_le32(bytes + index + i * 8, i * 1000);
+        put_le32(bytes + index + i * 8 + 4, i * 19);
+    }
+    memcpy(bytes + end, "CWR1", 4);
+    put_le32(bytes + end + 4, base);
+    put_le32(bytes + end + 8, rows);
+    put_le32(bytes + end + 12, 1);
+    mem_cwx_src_t data = {bytes, sizeof(bytes)};
+    cwx_stream_t stream = {.read_fn = mem_cwx_read, .user = &data, .file_size = sizeof(bytes),
+                           .word_count = 1, .speaker_count = 1};
+    for (int dir = -1; dir <= 1; dir += 2) {
+        cwr_pager_t p;
+        cwx_tr_view_t v;
+        assert(cwr_open(&p, &stream));
+        unsigned target = dir < 0 ? 230000 : 10000;
+        unsigned updates = 0;
+        for (int poll = 0; poll < 32; poll++) {
+            int result = cwr_update(&p, target + dir * poll * 3000, 0, 1, &v);
+            assert(result >= 0);
+            if (result > 0) {
+                if (!updates) assert(v.lines[v.active_slot].line_id == (int)(target / 1000));
+                updates++;
+            }
+        }
+        assert(updates >= 4);
+        for (int i = 0; i < 16; i++) cwr_update(&p, 120000, 0, 1, &v);
+        assert(cwr_update(&p, 120000, 0, 0, &v) == 1 && v.lines[v.active_slot].line_id == 120);
+    }
+}
+
 static void test_cwx_engine(void)
 {
     uint8_t cwx_img[512];
@@ -8597,6 +8640,7 @@ int main(int argc, char **argv)
     test_wav_stream_and_ima_adpcm();
     test_xrec_z();
     test_cwx_engine();
+    test_cwr_scrub();
     test_exfat();
     test_exfat_write();
     test_exfat_eod_sector_boundary();
