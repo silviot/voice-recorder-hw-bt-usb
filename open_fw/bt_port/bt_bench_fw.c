@@ -605,8 +605,7 @@ static void tp_take(uint32_t now, int emit)
     bt_xrec_bench_tput_snap(&x);
     smp_t m;
     smp_take(&m);
-    uint32_t lat_max = c.nocp_lat_max_us;
-    bt_ctrl_tput_max_reset();
+    uint32_t lat_max = bt_ctrl_take_acl_peak_us(NULL);
     if (emit && s_tp_prev.ms != 0u) {
         uint32_t ms = now - s_tp_prev.ms;
         uint32_t wr = s_dbg.tx_writes - s_tp_prev.tx_writes, wb = s_dbg.tx_bytes - s_tp_prev.tx_bytes;

@@ -31,6 +31,8 @@ static struct {
     int started, flushing, nocp_stop;
     int down_max;                        /* packets downstream before BTU stops dequeuing */
     int64_t air_us;                      /* link time per packet */
+    uint32_t link_Bps;                   /* optional byte-limited service, including ACL payload headers */
+    int64_t first_rx, max_lag_us;
     int64_t last_done;
     uint32_t bufs_out, qmax;
     uint32_t refuse_next;                /* refuse the next N sends after can_send said yes (must not happen) */
@@ -116,11 +118,17 @@ static void stack_step(void)
         fpkt_t *d = &F.d[(F.dh + F.dn) % FQ];
         *d = *p;
         int64_t start = F.last_done > F.now ? F.last_done : F.now;
-        d->done_at = start + F.air_us;
+        d->done_at = start + (F.link_Bps ? (int64_t)(p->len + 17u) * 1000000 / F.link_Bps : F.air_us);
         F.last_done = d->done_at;
         F.dn++;
     }
     while (F.dn && !F.nocp_stop && F.d[F.dh].done_at <= F.now) {
+        if (F.link_Bps) {
+            /* How much initial playout reserve would this delivery trace need? */
+            if (!F.first_rx) F.first_rx = F.now;
+            int64_t lag = F.now - F.first_rx - (int64_t)F.d[F.dh].ts * 1000000 / T.conn_rate;
+            if (lag > F.max_lag_us) F.max_lag_us = lag;
+        }
         free(F.d[F.dh].data);
         F.dh = (F.dh + 1) % FQ; F.dn--;
         hp_tx_on_nocp(&T, 1);
@@ -529,6 +537,68 @@ static void test_bitpool_switch_and_snr(void)
     free(pcm);
 }
 
+/* A link that still moves data, but cannot sustain the normal payload rate.
+ * Compare with the fixed-bitpool bench setting on the same virtual clock. */
+static void test_adaptive_sbc(void)
+{
+    hp_tx_tun_t fixed = { .speech_bp = 24, .flush_drops_txq = 0xFF };
+    for (unsigned music = 0; music <= 1; music++) {
+        for (unsigned adaptive = 0; adaptive <= 1; adaptive++) {
+            setup(music ? 48000 : 16000, music ? 2 : 1, 48000, 10, 35,
+                  adaptive ? NULL : &fixed, 0, 6);
+            F.link_Bps = 60000;
+            run_ms(1000, 1);
+            uint8_t normal = music ? 35 : 24;
+            CHECK(hp_tx_packet_bitpool(&T) == normal, "healthy link changed quality");
+            F.link_Bps = music ? 27000 : 20500;
+            run_ms(6000, 1);
+            printf("  %s %s: peak arrival lag %lld ms, clipped %u, bp %u\n",
+                   music ? "stereo" : "speech", adaptive ? "adaptive" : "fixed",
+                   (long long)(F.max_lag_us / 1000), T.clip_pkts, hp_tx_packet_bitpool(&T));
+            if (!adaptive) {
+                CHECK(F.max_lag_us > 500000 && T.clip_pkts, "fixed control did not saturate");
+                continue;
+            }
+            CHECK(F.max_lag_us < 300000 && !T.clip_pkts, "congestion exhausted 300 ms playout reserve");
+            CHECK(hp_tx_packet_bitpool(&T) == (music ? 24 : 18), "wrong fallback");
+            F.link_Bps = 60000;
+            run_ms(9000, 1);
+            CHECK(hp_tx_packet_bitpool(&T) == normal, "quality never restored");
+            CHECK(!F.ts_gaps && !F.nf_bad && !F.mtu_over && !T.st.pad_pcm && !g_events, "pacing changed");
+            int16_t *pcm;
+            size_t n = peer_decode(&pcm);
+            CHECK(n == F.peer_frames * 128u, "decoder lost frames during bitpool changes");
+            if (n >= 5u * 48000u) {
+                double amp, snr = tone_snr(pcm + 4u * 48000u * 2u, 48000, 2, 1000.0, 48000, &amp);
+                printf("  reduced bitpool tone SNR %.1f dB\n", snr);
+                CHECK(snr >= 30.0, "fallback tone SNR %.1f", snr);
+            }
+            free(pcm);
+        }
+    }
+
+    /* Downstream can hold 320 ms without a single queued packet in Bluedroid.
+     * With persistent pressure the eight-second quality probes must stay bounded. */
+    setup(16000, 1, 48000, 12, 35, NULL, 0, 10);
+    F.link_Bps = 19500;
+    run_ms(35000, 1);
+    CHECK(F.max_lag_us < 200000 && !T.clip_pkts && !F.ts_gaps, "late adaptation on a deep link");
+    CHECK(!g_events && !T.st.pad_pcm && !T.st.tx_lost_sbc, "sustained congestion lost audio");
+
+    /* Below-minimum bitpools are never allowed, even during a long fade. */
+    setup(16000, 1, 44100, 8, 35, NULL, 1000, 6);
+    T.cfg.min_bp = 22;
+    run_ms(500, 1);
+    F.nocp_stop = 1;
+    run_ms(100, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 24, "isolated jitter changed the bitpool");
+    run_ms(600, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 22, "did not respect peer minimum");
+    hp_tx_request_flush(&T);
+    run_ms(g_tick_ms, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 24, "seek inherited congestion state");
+}
+
 static void test_queued_and_units(void)
 {
     /* 16 kHz source on a 48 kHz link: queued_frames is in SOURCE frames and within one packet of the truth */
@@ -690,6 +760,24 @@ static void test_rf_backpressure_and_watchdog(void)
     hp_tx_tick(&T);
     CHECK(T.credit <= T.credit_max, "flush clamped elevated back-pressure credit");
 
+    /* A user command must break the drain even with the link still blocked. */
+    for (int pause = 0; pause <= 1; pause++) {
+        setup(16000, 1, 48000, 10, 35, &tun, 1500, 6);
+        run_ms(500, 1);
+        F.nocp_stop = 1;
+        run_ms(660, 1);
+        CHECK(T.bp_state == HP_BP_DRAINING && hp_tx_needs_nudge(&T, T.st.pkts), "deep fade must drain and nudge BTA");
+        if (pause) {
+            hp_sink_set_mute(&S, 1);
+        } else {
+            hp_tx_request_flush(&T);
+        }
+        run_ms(g_tick_ms, 1);
+        /* The producer can already have refilled after seek, with the link still blocked. */
+        CHECK(T.bp_state != HP_BP_DRAINING && T.credit <= T.credit_max, "command left stale recovery credit");
+        CHECK(!pause || T.bp_state == HP_BP_NONE, "pause retained back-pressure");
+    }
+
     /* AVRCP signalling NOCP blind spot: an earlier signalling NOCP on the same ACL handle advances acked_sbc to
      * deq_sbc while 1 packet sits downstream (e.g. BTA a2d_list at l2c_bufs == 5), and audio_tx_q fills to txq_cap
      * without BTU dequeuing. The stall watchdog must still fire instead of being disarmed by down_sbc == 0. */
@@ -728,6 +816,7 @@ int main(void)
     test_flush();
     test_suspend_rebase();
     test_bitpool_switch_and_snr();
+    test_adaptive_sbc();
     test_queued_and_units();
     test_position();
     test_stall_watchdog();

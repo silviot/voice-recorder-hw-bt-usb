@@ -199,7 +199,7 @@ typedef struct {
     uint32_t acl_tx_bytes;          /* ACL payload bytes handed to the ROM (sum of the HCI data lengths) */
     uint32_t nocp_lat_n;            /* packets whose handover -> NOCP latency was measured */
     uint32_t nocp_lat_sum_us;       /* ...the sum of those latencies (wraps; use deltas) */
-    uint32_t nocp_lat_max_us;       /* ...the largest since bt_ctrl_tput_max_reset() */
+    uint32_t nocp_lat_max_us;       /* ...the largest since bt_ctrl_take_acl_peak_us() */
     uint32_t cr_full_us;            /* time with all BT_CTRL_H2C_ACL_CREDITS packets in the ROM (wraps; use deltas) */
 } bt_ctrl_stats_t;
 
@@ -222,8 +222,10 @@ void bt_ctrl_set_clock(uint32_t (*now_ms)(void));
 void bt_ctrl_set_clock_us(uint32_t (*now_us)(void));
 /* ACL packets in the ROM now (racy single-word read, any task: diagnostics only). */
 uint32_t bt_ctrl_h2c_inflight(void);
-/* Zero nocp_lat_max_us (any task; a racing update may be lost: diagnostics only). */
-void bt_ctrl_tput_max_reset(void);
+/* Read and clear the peak ROM handoff-to-completion time. Optionally snapshot the
+ * cumulative duration of completed full-credit intervals (wraps, take deltas).
+ * One sampler per session, app or bench. */
+uint32_t bt_ctrl_take_acl_peak_us(uint32_t *full_us);
 
 /* Optional NOCP observer (headphones mode: NOCP-acked stream position and the credit-stall watchdog,
  * docs/BT_A2DP_DESIGN.md §4.4/§4.6). Called from bt_ctrl_run() (bt_ctrl task context) with the packets the ROM

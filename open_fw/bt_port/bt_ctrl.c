@@ -2238,14 +2238,18 @@ uint32_t bt_ctrl_h2c_inflight(void)
     return *(volatile uint32_t *)&g.inflight_total;
 }
 
-void bt_ctrl_tput_max_reset(void)
+uint32_t bt_ctrl_take_acl_peak_us(uint32_t *full_us)
 {
     if (!g.inited) {
-        return;
+        if (full_us) *full_us = 0u;
+        return 0u;
     }
     g.p.enter();
+    uint32_t peak = g.st.nocp_lat_max_us;
+    if (full_us) *full_us = g.st.cr_full_us;
     g.st.nocp_lat_max_us = 0u;
     g.p.exit();
+    return peak;
 }
 
 int bt_ctrl_open(void)

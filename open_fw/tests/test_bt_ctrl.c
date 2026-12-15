@@ -652,6 +652,9 @@ static void test_startup_and_param_rules(void)
 /* ------------------------------------------------------------------------------------------------------------- */
 /* 4. TX admission                                                                                                */
 /* ------------------------------------------------------------------------------------------------------------- */
+static uint32_t acl_clock_us;
+static uint32_t acl_now_us(void) { return acl_clock_us; }
+
 static void test_tx_admission(void)
 {
     /* empty queue, check-then-no-send, full ring, send-available via bt_dlv */
@@ -715,6 +718,8 @@ static void test_tx_admission(void)
 
     /* zero ACL credits with a queued command: the command must still go out */
     setup();
+    acl_clock_us = UINT32_MAX - 100000u;
+    bt_ctrl_set_clock_us(acl_now_us);
     bring_up();
     link_up(0);
     fake_rom.auto_ack_acl = false;
@@ -729,11 +734,15 @@ static void test_tx_admission(void)
     const pkt_t *r = roundtrip(0x0C1Au, &one, 1);
     CHECK(r != NULL && status_of(r) == 0u, "command overtook the credit-blocked ACL");
     CHECK(dbg().tx_free == 2u, "ACL still blocked");
+    acl_clock_us += 660000u;   /* field-sized delay across the timer wrap */
     fake_rom_ack_acl(4);
     pump();
     const pkt_t *nocp = next_pkt();
     CHECK(nocp != NULL && nocp->d[1] == BT_HCI_EVT_NOCP && nocp->d[3] == 1u && nocp->d[4] == 0x80u &&
           nocp->d[6] == 4u, "NOCP (0x80, 4) forwarded to the host");
+    uint32_t full_us;
+    CHECK(bt_ctrl_take_acl_peak_us(&full_us) == 660000u && full_us == 660000u, "controller delay and saturation");
+    CHECK(bt_ctrl_take_acl_peak_us(&full_us) == 0u && full_us == 660000u, "only the interval peak resets");
     CHECK(fake_rom.n_acl == 5u && dbg().h2c_inflight == 1u && dbg().tx_free == 3u, "credit return resumed TX ACL");
     shutdown_and_check();
 }

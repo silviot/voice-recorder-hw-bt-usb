@@ -869,10 +869,12 @@ int bt_lowbatt_poll(uint32_t now)
  * for a log line. */
 #if OPENFW_LOGS
 #include "../bt_port/hp_tx_bd.h"
+#include "../bt_port/bt_ctrl.h"
 static struct {
-    uint32_t at, hb_at;
+    uint32_t at, hb_at, full_us;
     uint32_t pkts, pads, late, cs, lost, dry, rs, fl, nocp;
     uint16_t clip;
+    uint8_t reduced;
 } g_hh;
 
 void bt_hp_health(uint32_t now, int ev, int hs)
@@ -880,10 +882,14 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     if (!bt_hp_active()) {
         return;
     }
+    hp_tx_t *t = hp_tx_bd();
+    /* An eight-second reduction can start and end between ten-second samples. */
+    if (ev == 0 && HP_LD(&t->relief_sbc)) {
+        g_hh.reduced = 1u;
+    }
     if (ev == 0 && g_hh.at != 0u && (uint32_t)(now - g_hh.at) < 10000u) {
         return;
     }
-    hp_tx_t *t = hp_tx_bd();
     aout_stats_t a;
     aout_get_stats(&a);
     if (t->st.pkts < g_hh.pkts || t->st.pad_pkts < g_hh.pads || t->st.tick_late < g_hh.late ||
@@ -900,9 +906,16 @@ void bt_hp_health(uint32_t now, int ev, int hs)
         g_hh.at = now ? now : 1u;     /* the first tick after the resume waits its 10 s */
         goto baselines;
     }
+    /* Compare the pacer's completion gap with actual time inside the controller.
+     * Sample even in quiet windows so a previous fade cannot mask a later one. */
+    uint32_t full_us;
+    uint32_t acl_ms = bt_ctrl_take_acl_peak_us(&full_us) / 1000u;
+    uint32_t full_ms = (full_us - g_hh.full_us) / 1000u;
+    g_hh.full_us = full_us;
     if (ev == 0) {
         g_hh.at = now ? now : 1u;
-        int trouble = (d_pad | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u || nocp_up;
+        int trouble = (d_pad | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u ||
+                      nocp_up || acl_ms >= 250u || g_hh.reduced;
         int beat = bt_hp_streaming() && (g_hh.hb_at == 0u || (uint32_t)(now - g_hh.hb_at) >= 300000u);
         if (!trouble && !beat) {
             g_hh.pkts = t->st.pkts;   /* quiet stretch: the next line counts from here */
@@ -929,6 +942,14 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" rs=");    openfw_log_u32(d_rs);
     openfw_log_puts(" fl=");    openfw_log_u32(d_fl);
     openfw_log_puts(" nocp=");  openfw_log_u32(t->st.nocp_gap_max_ms);
+    if (ev != 2) {   /* resume establishes a fresh baseline after suspension */
+        openfw_log_puts(" acl=");  openfw_log_u32(acl_ms);
+        openfw_log_puts(" full="); openfw_log_u32(full_ms);
+        if (t->sink && t->cfg_valid) {
+            openfw_log_puts(" bp="); openfw_log_u32(hp_tx_packet_bitpool(t));
+            if (g_hh.reduced) openfw_log_puts(" adapt=1");
+        }
+    }
     openfw_log_puts(" lat=");   openfw_log_u32(t->lat_ms);
     openfw_log_puts(" q=");     openfw_log_u32(t->sink ? hp_sink_queued(t->sink) : 0u);
     openfw_log_putc('/');       openfw_log_u32(t->sink ? hp_tx_app_queued_frames(t) : 0u);
@@ -937,6 +958,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" tr=");    openfw_log_u32(a.last_trail);
     openfw_log_putc('\n');
 baselines:
+    g_hh.reduced = 0u;
     g_hh.pkts = t->st.pkts;
     g_hh.pads = t->st.pad_pkts;
     g_hh.late = t->st.tick_late;

@@ -29,7 +29,7 @@
                                        * prevents > 320 ms bursts from overflowing the sink buffer into fast-forward) */
 #define HP_LAT_MS             150u  /* used until the sink sends a delay report */
 #define HP_STALL_MS           2500u /* > sub-second/2 s body-shadow RF fades (no premature 0406 disconnect), < 4 s */
-#define HP_SPEECH_BP          24u   /* per-packet bitpool for sources <= 16 kHz (177 kbps SBC; halves packet rate) */
+#define HP_SPEECH_BP          24u   /* <= 16 kHz source, 183 kbps joint stereo at 48 kHz */
 #define HP_FPP_MAX            15u   /* 4-bit frame count in the A2DP SBC media payload header */
 #define HP_DOWN_PKTS_MAX      10u   /* BTA a2d_list <= 1, L2CAP <= 5, controller <= 4 credits (rev 3) */
 #define HP_LINK_END_PKTS      4u    /* link end: the ROM reports up to 4 never-aired packets as completed (§4.4) */
@@ -89,6 +89,8 @@ typedef struct {           /* one media packet, in send order */
 #define HP_REC_DOWN  1u    /* handed to BTA / L2CAP / controller */
 #define HP_REC_ACKED 2u    /* NOCP-completed (heard after lat_ms) */
 
+enum { HP_BP_NONE, HP_BP_BLOCKED, HP_BP_DRAINING };
+
 typedef struct {
     hp_tx_ops_t ops;
     hp_sink_t  *sink;
@@ -101,7 +103,7 @@ typedef struct {
     uint32_t audio_mtu, conn_rate, spf;   /* spf = PCM frames per SBC frame */
     uint32_t fpp, frame_len_max, tick_ms_eff;
     /* pacer (BTC) */
-    uint8_t  started, send_failing, stalled, bp_blocked; /* bp_blocked: prior tick ended with unspent real credit */
+    uint8_t  started, send_failing, stalled, bp_state; /* HP_BP_* for the next BTC tick */
     int64_t  send_fail_us;
     int64_t  last_us;
     uint64_t credit;          /* PCM frames x 1e6 (exact integer credit) */
@@ -111,6 +113,10 @@ typedef struct {
     hp_txq_stat_t last_st;
     uint32_t sent_sbc, deq_sbc, flushed_sbc, acked_sbc;
     uint32_t nocp_seen;
+    /* Fits the alignment gap before last_ack_us. BTC writes, diagnostics read. */
+    uint16_t relief_sbc;       /* SBC frames left at reduced bitrate */
+    uint8_t  adaptive;         /* explicit bench bitpools stay fixed */
+    uint8_t  busy_ticks;       /* consecutive BTC samples above the backlog threshold */
     int64_t  last_ack_us;
     uint32_t seen_flush_req, seen_drop_req;
     /* packet records: [rh, rt) in send order; acked ones stay for lat_ms (BTC) */
@@ -195,7 +201,7 @@ static inline uint32_t hp_tx_app_bp_frames(const hp_tx_t *t)
 /* SBC frames per packet: as many as fit the connection's audio_mtu (it already excludes the RTP and SBC media headers),
  * at most HP_FPP_MAX; 0 = none fit. */
 uint32_t hp_tx_fpp(uint32_t audio_mtu, uint32_t frame_len);
-/* Bitpool the next packet is encoded at (the speech bitpool for sources <= 16 kHz, else the max; BTC / bench). */
+/* Current packet bitpool, including any congestion reduction (BTC / diagnostics). */
 uint8_t  hp_tx_packet_bitpool(const hp_tx_t *t);
 uint64_t hp_tx_credit_max(uint32_t tick_ms, uint32_t credit_ticks, uint32_t conn_rate, uint32_t max_pkt,
                           uint32_t fpp, uint32_t spf);

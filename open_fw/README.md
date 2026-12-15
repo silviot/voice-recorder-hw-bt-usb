@@ -103,6 +103,47 @@ python3 web_emu/serve.py --open
 make -C open_fw DEV_EXP=1 all update-up
 ```
 
+### Diagnosing headset gaps in `cassini/bt.log`
+
+With `LOGS=1`, the player samples `HH` every ten seconds during playback. Quiet samples
+are omitted between five-minute heartbeats. Match `t` (uptime seconds) with the nearest
+BT LOG header. A headset resume starts a fresh measurement interval.
+
+- `nocp` is the stream pacer's longest observed completion gap in milliseconds for the
+  session. The same value on successive lines can refer to a single earlier stall.
+- `acl` is the longest time in milliseconds from handing a packet to the ROM controller
+  to processing its completion **in this interval**. `full` sums milliseconds with all
+  controller transmit credits occupied, charged when credits return. An interval crossing
+  a sample boundary is counted at release. The first sample can include link setup.
+- `bp` gives the current SBC bitpool. `adapt=1` means the player observed congestion
+  control during the sample, even if the bitpool has since recovered.
+  `q` shows queued source frames in the PCM ring
+  and the total estimated backlog. Both are snapshots at the end of the interval.
+- When `cl` rises and the ring still has audio, high `acl` and `full` point toward the
+  controller or radio link. Low values suggest checking host queue progress and task
+  scheduling. Controller timing alone cannot identify interference. `dry` counts wired
+  underruns and `rs` counts source frames skipped to resynchronize the wired output.
+
+### Headset congestion control
+
+During joint-stereo SBC playback with 128 samples per frame, the transmitter adds
+the stack queue and outstanding media packets. Three consecutive ticks with at
+least 120 ms of uncompleted audio trigger a smaller payload. The cap is 18 for
+sources up to 16 kHz and 24 for higher rates, within the negotiated bitpool
+range. Each further congested tick renews the cap for eight seconds of audio.
+The packet cadence, RTP clock and number of frames per packet stay fixed. A seek
+or new stream resets the cap. Explicit bench bitpools disable adaptation.
+
+If the queue fills and the 320 ms catch-up budget runs out, the transmitter lets
+the stack queue drain until at most one packet remains downstream before pulling
+more PCM. A prolonged radio outage can still cause an audible pause on both outputs.
+
+`make -C open_fw test-bt-hp` exercises both recovery paths. The byte-limited test
+measures the largest delay in packet delivery relative to the RTP clock. That is
+the initial playout reserve needed in the model. The actual headset buffer is
+unknown. The model includes 17 bytes of L2CAP, RTP and SBC headers per packet
+and uses a fixed service rate. It does not simulate baseband retransmissions.
+
 ### Field check for compressed playback starvation
 
 Build with `make -C open_fw BT=1 LOGS=1 PROFILE_PLAY=1 all update-up`, then use the normal

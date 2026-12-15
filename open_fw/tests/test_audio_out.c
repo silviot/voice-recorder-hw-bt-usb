@@ -1034,9 +1034,12 @@ static void test_rf_deep_multifade_no_fastforward(void)
     uint32_t pad0 = T.st.pad_pcm;
     for (int k = 0; k < 4; k++) {
         g_nocp_hold = 1;
-        run_ms(900, 1);     /* deep fade > ring + DAC: clips credit, pauses both outputs cleanly */
-        /* 3 x 1-packet trickle completions separated by 180 ms stalls (nocp ~180-320 ms) */
-        for (int tr = 0; tr < 3; tr++) {
+        uint32_t dry_ms = g_dac_dry_ms;
+        run_ms(k & 1 ? 900 : 660, 1);   /* Dec 14: 660 ms peak completion gap */
+        uint32_t sent = T.sent_sbc;
+        /* First a clean recovery, then isolated completions spaced 180 ms apart. */
+        int trickles = k == 0 ? 0 : k == 1 ? 3 : 7;
+        for (int tr = 0; tr < trickles; tr++) {
             if (g_in > 0) {
                 g_acked_sbc += g_inflight[g_ih].nf;
                 hp_tx_on_nocp(&T, 1);
@@ -1046,8 +1049,14 @@ static void test_rf_deep_multifade_no_fastforward(void)
             }
             run_ms(180, 1);
         }
+        CHECK(T.sent_sbc == sent, "trickle consumed %u new SBC frames", T.sent_sbc - sent);
         g_nocp_hold = 0;
         run_ms(400, 1);     /* brief clear window: catch-up refills buffer without fast-forward skipping */
+        CHECK(T.sent_sbc > sent && D.n, "both outputs must resume when the link clears");
+        printf("  %d trickles, wired pause %u ms\n", trickles, g_dac_dry_ms - dry_ms);
+        if (!trickles) {
+            CHECK(g_dac_dry_ms - dry_ms <= 500u, "clean recovery took too long");
+        }
     }
     aout_get_stats(&s1);
     uint32_t d_rs = s1.dac_resync_frames - s0.dac_resync_frames;
@@ -1056,6 +1065,7 @@ static void test_rf_deep_multifade_no_fastforward(void)
     printf("  deep RF multi-fade + trickle (route BOTH, 16 kHz mono): clip %u, dac_dry %u, resync %u, seq_gaps %u, pads %u\n",
            HP_LD(&T.clip_pkts), d_dry, d_rs, g_dac_seq_gaps, T.st.pad_pcm - pad0);
     CHECK(HP_LD(&T.clip_pkts) > 0u, "deep RF episode must exercise credit clipping");
+    CHECK(d_dry == 4u, "expected one pause per outage, got %u", d_dry);
     CHECK(d_fl == 0u, "deep RF flipped early (%u)", d_fl);
     CHECK(d_rs == 0u, "deep RF skipped %u frames on wired DAC (choppy fast-forward)", d_rs);
     CHECK(g_dac_seq_gaps == 0u, "wired DAC PCM sample discontinuity (%u gaps)", g_dac_seq_gaps);
