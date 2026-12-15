@@ -419,9 +419,12 @@ static void pump_dac(void)
                 return;
             }
             if (!early && q_dac == 0u) {
-                if (bp_src > 0u && n < AOUT_TAP_FRAMES) {
-                    /* Still under RF back-pressure after a deep blackout ran the DAC dry: wait for a full chunk of
-                     * playable headroom above hold (or bp_src == 0) so 1-packet RF trickles do not sputter dry. */
+                if (bp_src > 0u && (lag < q_ring || n < AOUT_TAP_FRAMES)) {
+                    /* While draining, a few completions can shrink the delay estimate
+                     * without advancing the headset reader. If the tap is already
+                     * ahead, restarting from virtual credit here plays a short
+                     * fragment and runs dry again. Wait for the real reader to
+                     * catch up and for a full chunk, or for back-pressure to end. */
                     return;
                 }
                 /* Starting from dry in step (R1): feed up to a full chunk from v_trail (never past the virtual

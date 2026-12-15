@@ -114,7 +114,9 @@ static int16_t g_ring[16384];   /* 32 KiB heap-like ring (BOTH) */
 static hp_txq_stat_t g_st;
 static struct { int64_t done; uint16_t nf; } g_inflight[256];
 static int g_ih, g_in;
-static uint16_t g_txq_nf[32];
+static uint16_t g_txq_nf[32], g_txq_bytes[32];
+static uint32_t g_link_Bps;   /* nonzero for serialized, byte-limited delivery */
+static int64_t g_last_done;
 static int g_qh, g_qn, g_down_cap;
 static int g_ready = 1, g_start_req, g_refuse_once;
 static uint32_t g_acked_sbc;
@@ -125,24 +127,32 @@ static void stack_deq_to_down(void)
 {
     while (g_qn > 0 && (g_down_cap <= 0 || g_in < g_down_cap)) {
         uint16_t nf = g_txq_nf[g_qh];
+        uint32_t bytes = g_txq_bytes[g_qh];
         g_qh = (g_qh + 1) % 32;
         g_qn--;
         g_st.deq_pkts++;
         g_st.deq_sbc += nf;
-        g_inflight[(g_ih + g_in) % 256].done = g_now + g_delay_us;
+        if (g_link_Bps) {
+            if (g_last_done < g_now) g_last_done = g_now;
+            g_last_done += (int64_t)bytes * 1000000 / g_link_Bps;
+        } else {
+            g_last_done = g_now + g_delay_us;
+        }
+        g_inflight[(g_ih + g_in) % 256].done = g_last_done;
         g_inflight[(g_ih + g_in) % 256].nf = nf;
         g_in++;
     }
 }
 static int f_send(void *c, void *b, uint32_t len, uint16_t nf, uint32_t ts)
 {
-    (void)c; (void)len; (void)ts;
+    (void)c; (void)ts;
     if (g_refuse_once) {
         g_refuse_once = 0;
         return HP_SEND_FAIL; /* caller frees this already-encoded packet */
     }
     free(b);
     g_st.enq_pkts++; g_st.enq_sbc += nf;
+    g_txq_bytes[(g_qh + g_qn) % 32] = (uint16_t)(len + 17u);   /* L2CAP, RTP and SBC headers */
     g_txq_nf[(g_qh + g_qn) % 32] = nf;
     g_qn++;
     stack_deq_to_down();
@@ -1032,6 +1042,19 @@ static void test_rf_deep_multifade_no_fastforward(void)
     aout_stats_t s0, s1;
     aout_get_stats(&s0);
     uint32_t pad0 = T.st.pad_pcm;
+    /* Dec 15: a restricted link for the first 17 seconds of speech after
+     * resume. Unlike an outage, a smaller SBC payload can keep both running. */
+    g_link_Bps = 17500u;
+    g_dac_dry_ms = 0;
+    run_ms(17000, 1);
+    g_link_Bps = 60000u;
+    run_ms(14000, 1);
+    g_link_Bps = 0u;
+    aout_get_stats(&s1);
+    CHECK(!g_dac_dry_ms && s1.dac_dry == s0.dac_dry, "restricted link ran DAC dry for %u ms", g_dac_dry_ms);
+    CHECK(!T.clip_pkts && T.st.pad_pcm == pad0 && !g_dac_seq_gaps, "restricted link interrupted speech");
+    CHECK(hp_tx_packet_bitpool(&T) == 24u, "normal speech quality not restored");
+
     for (int k = 0; k < 4; k++) {
         g_nocp_hold = 1;
         uint32_t dry_ms = g_dac_dry_ms;

@@ -130,9 +130,17 @@ During joint-stereo SBC playback with 128 samples per frame, the transmitter add
 the stack queue and outstanding media packets. Three consecutive ticks with at
 least 120 ms of uncompleted audio trigger a smaller payload. The cap is 18 for
 sources up to 16 kHz and 24 for higher rates, within the negotiated bitpool
-range. Each further congested tick renews the cap for eight seconds of audio.
-The packet cadence, RTP clock and number of frames per packet stay fixed. A seek
-or new stream resets the cap. Explicit bench bitpools disable adaptation.
+range. For mono speech up to 16 kHz, the cap falls to 14 if congestion
+persists and either the backlog reaches 180 ms or the transmit queue has at
+most one free slot. After four seconds of audio it returns to 18.
+The regular cap lasts for eight seconds of audio after that. Continued congestion
+renews the applicable cap. Packet cadence, RTP clock and frames per packet stay fixed.
+
+Pausing clears catch-up credit and preserves the bitrate reduction through
+suspension. Queued silence can reveal congestion while paused, but only real
+unmuted audio counts toward recovery. An unmuted seek, output drop, link loss
+or codec reconfiguration clears the reduction. Explicit bench bitpools disable
+adaptation.
 
 If the queue fills and the 320 ms catch-up budget runs out, the transmitter lets
 the stack queue drain until at most one packet remains downstream before pulling

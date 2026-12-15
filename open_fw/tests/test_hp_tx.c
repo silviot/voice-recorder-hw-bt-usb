@@ -599,6 +599,64 @@ static void test_adaptive_sbc(void)
     CHECK(hp_tx_packet_bitpool(&T) == 24, "seek inherited congestion state");
 }
 
+/* Dec 15: the 10-frame speech stream still clipped at bitpool 18, then a
+ * headset pause/resume retried full quality on the same congested link.
+ * Model a restricted link, not an exact replay of the controller log. */
+static void test_speech_congestion_resume(void)
+{
+    setup(16000, 1, 48000, 10, 35, NULL, 0, 6);
+    F.link_Bps = 60000;
+    run_ms(1000, 1);
+    F.link_Bps = 17500;  /* below 19,013 B/s at 18, above 16,013 B/s at 14 */
+    run_ms(3000, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 14, "missing second speech fallback");
+    run_ms(4000, 1);
+    printf("  severe speech congestion: lag %lld ms, clipped %u, bp %u\n",
+           (long long)(F.max_lag_us / 1000), T.clip_pkts, hp_tx_packet_bitpool(&T));
+    CHECK(!T.clip_pkts && F.max_lag_us < 300000, "speech exhausted playout reserve");
+    CHECK(!F.ts_gaps && !T.st.pad_pcm && !T.st.tx_lost_sbc && !F.nf_bad, "speech interrupted");
+    g_feed = 0;
+    hp_sink_set_mute(&S, 1);
+    hp_tx_request_flush(&T);
+    run_ms(1000, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 14, "pause failed to react to congested silence packets");
+    g_feed = 1;
+    hp_sink_set_mute(&S, 0);
+    run_ms(100, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 14, "resume started at full bitrate");
+    /* A second pause, this time long enough to suspend the stream. */
+    g_feed = 0;
+    hp_sink_set_mute(&S, 1);
+    hp_tx_request_flush(&T);
+    run_ms(g_tick_ms, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 14, "pause reset the congested link");
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    run_ms(39000, 0);
+    g_feed = 1;
+    hp_sink_set_mute(&S, 0);
+    g_tick_ms = hp_tx_start(&T);
+    CHECK(g_tick_ms && hp_tx_packet_bitpool(&T) == 14, "suspend reset the congested link");
+    F.link_Bps = 60000;
+    run_ms(5000, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 18, "no intermediate recovery");
+    run_ms(8000, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 24, "no recovery to normal speech");
+    CHECK(!g_events && !F.mtu_over && !F.nf_bad, "transport failed");
+    int16_t *pcm;
+    size_t n = peer_decode(&pcm);
+    CHECK(n == F.peer_frames * 128u, "decoder lost frames during speech recovery");
+    free(pcm);
+
+    /* Four downstream and four queued 7-frame packets cover just 149 ms.
+     * An absolute 180 ms trigger alone cannot protect this link. */
+    setup(16000, 1, 48000, 7, 35, NULL, 0, 4);
+    F.link_Bps = 60000;
+    run_ms(500, 1);
+    F.link_Bps = 18500;
+    run_ms(35000, 1);
+    CHECK(!T.clip_pkts && F.max_lag_us < 300000 && !F.ts_gaps, "shallow queue exhausted reserve");
+}
+
 static void test_queued_and_units(void)
 {
     /* 16 kHz source on a 48 kHz link: queued_frames is in SOURCE frames and within one packet of the truth */
@@ -817,6 +875,7 @@ int main(void)
     test_suspend_rebase();
     test_bitpool_switch_and_snr();
     test_adaptive_sbc();
+    test_speech_congestion_resume();
     test_queued_and_units();
     test_position();
     test_stall_watchdog();

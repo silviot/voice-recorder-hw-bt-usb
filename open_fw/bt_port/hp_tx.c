@@ -4,6 +4,8 @@
 #include <string.h>
 
 #define US_PER_S 1000000ull
+#define HP_RELIEF_SEC 8u
+#define HP_SPEECH_EXTRA_SEC 4u
 #define HP_REC_FLUSHED 3u   /* left audio_tx_q by a flush: finished, not heard */
 
 static inline uint32_t umin32(uint32_t a, uint32_t b) { return a < b ? a : b; }
@@ -280,6 +282,7 @@ HP_COLD uint32_t hp_tx_start(hp_tx_t *t)
         if (hp_sbc_init(&t->cfg_next) != 0) {
             return 0u;
         }
+        HP_ST(&t->relief_sbc, 0u);
         t->cfg = t->cfg_next;
         t->cfg_valid = 1u;
         t->cfg_pending = 0u;
@@ -304,13 +307,16 @@ HP_COLD uint32_t hp_tx_start(hp_tx_t *t)
     t->last_ack_us = now;
     rebase(t, cur);
     hp_sink_set_out_rate(t->sink, t->conn_rate);
-    t->seen_flush_req = HP_LD(&t->flush_req);
-    t->seen_drop_req = HP_LD(&t->drop_req);
+    uint32_t fr = HP_LD(&t->flush_req), dr = HP_LD(&t->drop_req);
+    if (fr != t->seen_flush_req || dr != t->seen_drop_req) {
+        HP_ST(&t->relief_sbc, 0u);
+    }
+    t->seen_flush_req = fr;
+    t->seen_drop_req = dr;
     t->send_failing = 0u;
     t->stalled = 0u;
     t->bp_state = HP_BP_NONE;
     t->busy_ticks = 0u;
-    HP_ST(&t->relief_sbc, 0u);
     t->started = 1u;
     publish(t, now, cur);
     return t->tick_ms_eff;
@@ -327,6 +333,7 @@ HP_COLD void hp_tx_stop(hp_tx_t *t, int reason)
     pos_t p = position(t, now, cur);
     uint32_t snap = hp_sink_queued(t->sink) + p.inflight + (t->lost_epoch == cur ? t->lost_src : 0u) + p.lat_term;
     if (reason == HP_STOP_LINK) {
+        HP_ST(&t->relief_sbc, 0u);
         snap += p.link_end;   /* the ROM's link end reports never-aired packets as completed */
     }
     freeze(t, cur, snap, 1u);
@@ -348,7 +355,7 @@ void hp_tx_set_delay_report(hp_tx_t *t, uint32_t d)
 
 /* Shorten only the SBC payload. Keep packet cadence, RTP timestamps and the
  * completion-to-frame mapping unchanged. At 48 kHz / 10 frames, joint stereo
- * speech goes from 610 to 490 B, higher-rate material from 830 to 610 B. */
+ * speech goes from 610 to 490 B (410 B for severe mono congestion). */
 uint8_t hp_tx_packet_bitpool(const hp_tx_t *t)
 {
     uint8_t bp = t->cfg.max_bp;
@@ -356,8 +363,12 @@ uint8_t hp_tx_packet_bitpool(const hp_tx_t *t)
     if (speech && t->tun.speech_bp && t->tun.speech_bp < bp) {
         bp = t->tun.speech_bp;
     }
-    if (HP_LD(&t->relief_sbc)) {
+    uint32_t left = HP_LD(&t->relief_sbc);
+    if (left) {
         uint8_t cap = speech ? 18u : 24u;
+        if (speech && t->sink->c_ch == 1u && left * 128u > HP_RELIEF_SEC * t->conn_rate) {
+            cap = 14u;
+        }
         if (cap < bp) bp = cap;
     }
     return bp < t->cfg.min_bp ? t->cfg.min_bp : bp;
@@ -382,7 +393,8 @@ void hp_tx_tick(hp_tx_t *t)
     }
     t->credit += (uint64_t)el * t->conn_rate;
     uint64_t cmax = t->credit_max;
-    int real_waiting = !HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u;
+    int muted = HP_LD(&t->sink->mute);
+    int real_waiting = !muted && hp_sink_queued(t->sink) > 0u;
     int bp_mode = real_waiting && t->bp_state != HP_BP_NONE;
     if (bp_mode) {
         uint64_t bp_max = (uint64_t)HP_BP_CREDIT_MS * t->conn_rate * 1000ull;
@@ -399,8 +411,12 @@ void hp_tx_tick(hp_tx_t *t)
     if (flushing) {
         int drop = (dr != t->seen_drop_req) || t->tun.flush_drops_txq;
         t->seen_flush_req = fr;
+        /* Pause rewinds through the same flush as a seek. Keep the link
+         * estimate across mute, but never carry catch-up credit through it. */
+        if (!muted || dr != t->seen_drop_req) {
+            HP_ST(&t->relief_sbc, 0u);
+        }
         t->seen_drop_req = dr;
-        HP_ST(&t->relief_sbc, 0u);
         t->bp_state = HP_BP_NONE;
         bp_mode = 0;
         cmax = t->credit_max;
@@ -422,13 +438,26 @@ void hp_tx_tick(hp_tx_t *t)
      * can absorb >300 ms before audio_tx_q itself backs up. Exclude source
      * PCM and the receiver delay estimate. Ignore brief completion jitter,
      * then hold for eight seconds of audio so a blackout cannot expire it. */
-    if (t->adaptive && real_waiting && !flushing &&
+    uint32_t backlog = (hp_tx_down_sbc(t) + qlen * t->fpp) * t->spf * 1000u;
+    if (t->adaptive && (real_waiting || muted) && !flushing &&
         t->cfg.ch_mode == HP_SBC_JOINT_STEREO && t->spf == 128u &&
-        (hp_tx_down_sbc(t) + qlen * t->fpp) * t->spf * 1000u >= 120u * t->conn_rate) {
+        backlog >= 120u * t->conn_rate) {
         if (t->busy_ticks < 2u) {
             t->busy_ticks++;
         } else {
-            HP_ST(&t->relief_sbc, (uint16_t)(8u * t->conn_rate / t->spf));
+            /* A 16 kHz mono stream still clipped at bitpool 18 on Dec 15.
+             * Add a short lower tier, then step back through 18. Do not cut
+             * the lower tier short as the backlog starts to drain. */
+            uint32_t seconds = HP_RELIEF_SEC;
+            /* Short packets can fill the transport before it holds 180 ms. */
+            if ((backlog >= 180u * t->conn_rate || room <= 1u) &&
+                t->sink->c_ch == 1u && t->sink->c_rate <= 16000u) {
+                seconds += HP_SPEECH_EXTRA_SEC;
+            }
+            uint16_t frames = (uint16_t)((seconds * t->conn_rate + 127u) / 128u);
+            if (frames > HP_LD(&t->relief_sbc)) {
+                HP_ST(&t->relief_sbc, frames);
+            }
         }
     } else {
         t->busy_ticks = 0u;
@@ -495,7 +524,7 @@ void hp_tx_tick(hp_tx_t *t)
         t->credit -= need;
         t->sent_sbc += t->fpp;
         uint16_t left = HP_LD(&t->relief_sbc);
-        if (left && real_src) {
+        if (left && real_src && !muted) {
             HP_ST(&t->relief_sbc, left > t->fpp ? left - t->fpp : 0u);
         }
         rec_push(t, real_src, t->fpp, epoch);
