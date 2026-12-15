@@ -383,6 +383,7 @@ typedef struct {
     void         (*play_tick_cb)(uint32_t now_ms); /* optional, called by the player after each UI tick */
     cwx_tr_slot_t  tr_lines[CWX_TR_VIEW_LINES]; /* [0]=above, [1..4]=visible, [5]=below */
     int8_t         tr_active_slot;   /* 1..4 active row in tr_lines[], or -1 */
+    uint8_t        tr_page;          /* zero: native, otherwise CWR page number + 1 */
     int32_t        tr_top_line_id;   /* monotonic line_id of tr_lines[1] (drives scroll anim) */
     uint8_t        tr_spoken_len;    /* spoken prefix bytes in active line */
     uint8_t        tr_word_start;    /* active word byte offset in active line */

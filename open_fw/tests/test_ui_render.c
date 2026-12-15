@@ -1820,12 +1820,12 @@ int main(int argc, char **argv)
     m.tr_speaker_color    = 0xFC15u; /* Coral/Pink (Earl Maize) */
     strcpy(m.tr_speaker_name, "Earl Maize");
     memset(m.tr_lines, 0, sizeof(m.tr_lines));
-    m.tr_lines[0] = (cwx_tr_slot_t){ 0, 0x7792u, 2u, 1u, "Okay, we call loss of" };
-    m.tr_lines[1] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, "left, but just heard" };
-    m.tr_lines[2] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, "the signal from the" };
-    m.tr_lines[3] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, "spacecraft is gone," };
-    m.tr_lines[4] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, "and within the next" };
-    m.tr_lines[5] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, "forty-five seconds," };
+    m.tr_lines[0] = (cwx_tr_slot_t){ 0, 0x7792u, 2u, 1u, .text = "Okay, we call loss of" };
+    m.tr_lines[1] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, .text = "left, but just heard" };
+    m.tr_lines[2] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, .text = "the signal from the" };
+    m.tr_lines[3] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, .text = "spacecraft is gone," };
+    m.tr_lines[4] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, .text = "and within the next" };
+    m.tr_lines[5] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, .text = "forty-five seconds," };
     m.tr_top_line_id = 1;
     m.tr_active_slot = 2; /* Row 1 = "the signal from the" */
     m.tr_spoken_len  = 10u; /* "the signal" */
@@ -1854,6 +1854,32 @@ int main(int argc, char **argv)
         assert(has_spoken_bright && has_upcoming_dim && has_row3_ink);
     }
 
+    /* Full-ink test mask. RTL first word on the right, then move left. */
+    {
+        ui_model_t rendered = m;
+        rendered.tr_page = CWR_PLAYER + 1;
+        memset(cwr_page(CWR_PLAYER), 255, CWR_PAGE_BYTES);
+        rendered.tr_lines[2].geometry.count = 2;
+        rendered.tr_lines[2].geometry.spans[0][0] = 80;
+        rendered.tr_lines[2].geometry.spans[0][1] = 150;
+        rendered.tr_lines[2].geometry.spans[1][0] = 0;
+        rendered.tr_lines[2].geometry.spans[1][1] = 75;
+        rendered.tr_spoken_len = 1;
+        rendered.tr_word_start = 80;
+        rendered.tr_word_len = 70;
+        ui_render_screen(UI_SCR_PLAYER, &rendered);
+        assert(g_fb[40][120] == UI_COL_TEXT && g_fb[40][20] == UI_COL_DIM);
+        before = g_written_pixels;
+        ui_render_screen(UI_SCR_PLAYER, &rendered);
+        assert(g_written_pixels == before);
+        rendered.tr_spoken_len = 2;
+        rendered.tr_word_start = 0;
+        rendered.tr_word_len = 75;
+        ui_render_screen(UI_SCR_PLAYER, &rendered);
+        assert(g_fb[40][20] == UI_COL_TEXT);
+        ui_render_screen(UI_SCR_PLAYER, &m);
+    }
+
     /* Unchanged transcript state produces 0 redraw pixels */
     before = g_written_pixels;
     ui_render_screen(UI_SCR_PLAYER, &m);
@@ -1869,12 +1895,12 @@ int main(int argc, char **argv)
     assert(lv_obj_get_style_x(objects.ptr_word_pill, LV_PART_MAIN) > pill_x0 + 20);
 
     /* Advance top_line_id by +1 locally -> vertical scroll animation on ptr_track */
-    m.tr_lines[0] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, "left, but just heard" };
-    m.tr_lines[1] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, "the signal from the" };
-    m.tr_lines[2] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, "spacecraft is gone," };
-    m.tr_lines[3] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, "and within the next" };
-    m.tr_lines[4] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, "forty-five seconds," };
-    m.tr_lines[5] = (cwx_tr_slot_t){ 6, 0xFC15u, 3u, 0u, "so will be the" };
+    m.tr_lines[0] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, .text = "left, but just heard" };
+    m.tr_lines[1] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, .text = "the signal from the" };
+    m.tr_lines[2] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, .text = "spacecraft is gone," };
+    m.tr_lines[3] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, .text = "and within the next" };
+    m.tr_lines[4] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, .text = "forty-five seconds," };
+    m.tr_lines[5] = (cwx_tr_slot_t){ 6, 0xFC15u, 3u, 0u, .text = "so will be the" };
     m.tr_top_line_id = 2;
     m.tr_active_slot = 2;
     m.tr_spoken_len  = 10u; /* "spacecraft" */

@@ -791,3 +791,183 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
 
     return 1;
 }
+
+/* Playback, the Settings headset probe and the USB experiment runner are mutually
+ * exclusive. Borrow their output area; a prepared track supersedes undumped output.
+ * The two IPC copies obey the exact same ownership as their ui_model_t slots.
+ * The display copy survives slot release for LVGL animation/late invalidation. */
+uint8_t *cwr_page(unsigned page)
+{
+#if defined(OPENFW_HOST_MMIO) || !defined(__arm__)
+    static uint8_t g_exp_out[16384];
+#else
+    extern uint8_t g_exp_out[16384];
+#endif
+    _Static_assert(4 * CWR_PAGE_BYTES <= sizeof(g_exp_out), "CWR pages exceed output area");
+    return g_exp_out + page * CWR_PAGE_BYTES;
+}
+
+int cwr_open(cwr_pager_t *p, cwx_stream_t *s)
+{
+    uint8_t tail[16];
+    if (s->file_size < 16 || !s->word_count ||
+        stream_read_exact(s, s->file_size - 16, tail, 16) ||
+        get_le32(tail) != 0x31525743u || get_le32(tail + 12) != s->word_count) return 0;
+    p->base = get_le32(tail + 4);
+    p->count = get_le32(tail + 8);
+    if (!p->count || p->count > (s->file_size - 16) / 8) return 0;
+    p->index = s->file_size - 16 - 8 * p->count;
+    if (p->base < s->words_off || p->base >= p->index ||
+        s->word_count > (p->base - s->words_off) / 11 ||
+        p->count > (p->index - p->base) / 19) return 0;
+    p->stream = s;
+    p->active = p->hi = 0;
+    for (unsigned i = 0; i < CWX_TR_VIEW_LINES; i++) p->rows[i].line_id = -1;
+    return 1;
+}
+
+static int cwr_unpack(const uint8_t *src, unsigned len, uint8_t *dst)
+{
+    unsigned out = 0;
+    while (len) {
+        unsigned tag = *src++, n = 1 + (tag & 127);
+        len--;
+        if (n > CWR_ROW_BYTES - out) return -1;
+        if (tag & 128) {
+            mem_zero(dst + out, n);
+        } else {
+            if (n > len) return -1;
+            mem_copy(dst + out, src, n);
+            src += n;
+            len -= n;
+        }
+        out += n;
+    }
+    return out == CWR_ROW_BYTES ? 0 : -1;
+}
+
+static int cwr_load(cwr_pager_t *p, unsigned id)
+{
+    uint8_t entry[16];
+    int last = id + 1 == p->count;
+    if (stream_read_exact(p->stream, p->index + id * 8, entry, last ? 8 : 16)) return -1;
+    unsigned start = get_le32(entry + 4);
+    unsigned limit = p->index - p->base;
+    unsigned end = last ? limit : get_le32(entry + 12);
+    if (end > limit || start >= end || end - start < 14 || end - start > sizeof(p->record)) return -1;
+    uint8_t *r = p->record;
+    /* Preserve stream_read_exact's 512-byte index cache across sequential rows. */
+    uint32_t got = 0;
+    if (p->stream->read_fn(p->stream->user, p->base + start, r, end - start, &got) ||
+        got != end - start) return -1;
+    unsigned slot = id % CWX_TR_VIEW_LINES;
+    struct cwr_row *l = &p->rows[slot];
+    l->line_id = (int32_t)id;
+    l->speaker_idx = r[0];
+    l->turn_start = r[1];
+    l->word_count = r[2];
+    l->start_ms = get_le32(entry);
+    l->end_ms = last ? UINT32_MAX : get_le32(entry + 8); /* next line's start */
+    unsigned hdr = 4 + 10 * l->word_count;
+    if (!l->word_count || l->word_count > CWX_TR_MAX_WPL || hdr >= end - start ||
+        l->speaker_idx >= p->stream->speaker_count || l->turn_start > 1 || r[3] ||
+        get_le32(r + 4) != l->start_ms) return -1;
+    for (unsigned i = 0; i < l->word_count; i++) {
+        uint8_t *w = r + 4 + 10 * i;
+        cwx_tr_wspan_t *sp = &l->words[i];
+        sp->start_ms = get_le32(w);
+        sp->end_ms = get_le32(w + 4);
+        sp->char_off = w[8];
+        sp->char_len = w[9] - w[8];
+        if (w[8] >= w[9] || w[9] > 150 || sp->start_ms > sp->end_ms ||
+            sp->start_ms > l->end_ms || (i && sp->start_ms < l->words[i-1].start_ms)) return -1;
+    }
+    return cwr_unpack(r + hdr, end - start - hdr, cwr_page(CWR_PLAYER) + slot * CWR_ROW_BYTES);
+}
+
+/* Index lookup only on seek. Normal playback advances from the cached next timestamp. */
+static int cwr_find(cwr_pager_t *p, uint32_t ms, int can_read)
+{
+    for (unsigned i = 0; i < CWX_TR_VIEW_LINES; i++) {
+        struct cwr_row *l = &p->rows[i];
+        if (l->line_id < 0) continue;
+        unsigned id = (unsigned)l->line_id;
+        if ((!id || ms >= l->start_ms) && (ms < l->end_ms || id + 1 == p->count)) {
+            p->active = id;
+            p->hi = 0;
+            return 1;
+        }
+    }
+    if (!can_read) return 0;
+    if (!ms) {
+        p->active = p->hi = 0;
+        return 1;
+    }
+    /* A seek through a large book must not run a chain of random SD reads in
+     * one player iteration. Resume the search on the next poll with slack. */
+    if (!p->hi || ms < p->target || ms - p->target > 2000) {
+        p->lo = 0;
+        p->hi = p->count;
+        p->target = ms;
+    }
+    while (p->lo + 1 < p->hi) {
+        unsigned mid = (p->lo + p->hi) / 2;
+        uint8_t t[4];
+        if (stream_read_exact(p->stream, p->index + mid * 8, t, 4)) return -1;
+        if (get_le32(t) <= p->target) p->lo = mid;
+        else p->hi = mid;
+        if (p->lo + 1 < p->hi) return 0;
+    }
+    p->active = p->lo;
+    p->hi = 0;
+    return 1;
+}
+
+int cwr_update(cwr_pager_t *p, uint32_t ms, int paused, int can_read, cwx_tr_view_t *v)
+{
+    int found = cwr_find(p, ms, can_read);
+    if (found <= 0) return found;
+    unsigned id = p->active;
+    unsigned top = id ? id - 1 : 0;
+    unsigned max_top = p->count > 4 ? p->count - 4 : 0;
+    if (top > max_top) top = max_top;
+    mem_zero(v, sizeof(*v));
+    v->top_line_id = (int32_t)top;
+    v->active_slot = (int8_t)(id - top + 1);
+    /* At most one new mask per poll. Prefer the current line on cold starts. */
+    for (int i = -1; i < (int)CWX_TR_VIEW_LINES; i++) {
+        int32_t n = i < 0 ? (int32_t)id : (int32_t)top + i - 1;
+        if (i >= 0) v->lines[i].line_id = -1;
+        if (n < 0 || (unsigned)n >= p->count) continue;
+        struct cwr_row *l = &p->rows[(unsigned)n % CWX_TR_VIEW_LINES];
+        if (l->line_id != n) {
+            if (!can_read) {
+                if (i < 0) return 0;
+                continue;
+            }
+            if (cwr_load(p, (unsigned)n)) return -1;
+            can_read = 0;
+        }
+        if (i < 0) continue;
+        cwx_tr_slot_t *dst = &v->lines[i];
+        dst->line_id = n;
+        dst->speaker_idx = l->speaker_idx;
+        dst->speaker_color = cwx_speaker_color(p->stream, l->speaker_idx);
+        dst->turn_start = l->turn_start;
+        dst->geometry.count = l->word_count;
+        for (unsigned j = 0; j < l->word_count; j++) {
+            cwx_tr_wspan_t *w = &l->words[j];
+            dst->geometry.spans[j][0] = w->char_off;
+            dst->geometry.spans[j][1] = w->char_off + w->char_len;
+            if (n == (int32_t)id && ms >= w->start_ms) {
+                v->spoken_len = (uint8_t)(j + 1);
+                v->word_start = w->char_off;
+                v->word_len = paused || ms <= w->end_ms || ms - w->end_ms <= 320 ? w->char_len : 0;
+            }
+        }
+    }
+    v->speaker_idx = v->lines[v->active_slot].speaker_idx;
+    v->speaker_color = v->lines[v->active_slot].speaker_color;
+    cwx_str_copy_cap(v->speaker_name, sizeof(v->speaker_name), cwx_speaker_label(p->stream, v->speaker_idx));
+    return 1;
+}

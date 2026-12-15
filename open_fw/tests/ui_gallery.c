@@ -538,12 +538,12 @@ static void tr_model(ui_model_t *m)
     m->tr_speaker            = 3u;
     m->tr_speaker_color      = 0xFC15u;
     strcpy(m->tr_speaker_name, "Earl Maize");
-    m->tr_lines[0] = (cwx_tr_slot_t){ 0, 0x7792u, 2u, 1u, "Okay, we call loss of" };
-    m->tr_lines[1] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, "left, but just heard" };
-    m->tr_lines[2] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, "the signal from the" };
-    m->tr_lines[3] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, "spacecraft is gone," };
-    m->tr_lines[4] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, "and within the next" };
-    m->tr_lines[5] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, "forty-five seconds," };
+    m->tr_lines[0] = (cwx_tr_slot_t){ 0, 0x7792u, 2u, 1u, .text = "Okay, we call loss of" };
+    m->tr_lines[1] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, .text = "left, but just heard" };
+    m->tr_lines[2] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, .text = "the signal from the" };
+    m->tr_lines[3] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, .text = "spacecraft is gone," };
+    m->tr_lines[4] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, .text = "and within the next" };
+    m->tr_lines[5] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, .text = "forty-five seconds," };
     m->tr_top_line_id = 1;
     m->tr_active_slot = 2;
     m->tr_spoken_len  = 10u;

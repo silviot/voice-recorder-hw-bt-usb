@@ -300,7 +300,11 @@ static int wav_read_aligned(exfat_vol_t *vol, const exfat_entry_t *ent,
 /* Retain the continuation of the previous grain for waveform matching. */
 #define SCRUB_OVERLAP_MAX 256u
 static int16_t        g_scrub_tail[2u * SCRUB_OVERLAP_MAX];
-static cwx_tr_pager_t g_tr_pager;
+static union {
+    cwx_tr_pager_t native;
+    cwr_pager_t prepared;
+} g_tr_pager;
+static int g_prepared;
 
 typedef struct {
     exfat_vol_t   *vol;
@@ -465,11 +469,24 @@ static uint8_t vbat_mv_to_pct(uint32_t mv)
     return (uint8_t)(((mv - 3400u) * 100u) / (4180u - 3400u));
 }
 
-static uint32_t populate_transcript_lines(ui_model_t *m, cwx_tr_pager_t *pager,
+static uint32_t populate_transcript_lines(ui_model_t *m, uint32_t rate,
                                           uint32_t pos_ms, int paused)
 {
     cwx_tr_view_t view;
-    int rc = cwx_tr_pager_update(pager, pos_ms, paused, &view);
+    cwx_tr_pager_t *pager = &g_tr_pager.native;
+    int rc = -1;
+    if (g_prepared) {
+        int slack = paused || aout_has_read_slack(rate * 32u / 1000u, rate * 64u / 1000u);
+        rc = cwr_update(&g_tr_pager.prepared, pos_ms, paused, slack, &view);
+        if (!rc) return 0; /* keep the last published rows until audio has runway */
+        if (rc < 0) {
+            cwx_stream_t *stream = g_tr_pager.prepared.stream;
+            g_prepared = 0;
+            cwx_tr_pager_init(pager, stream, CWX_TR_MAX_LINE_W);
+        }
+    }
+    if (!g_prepared) rc = cwx_tr_pager_update(pager, pos_ms, paused, &view);
+    m->tr_page = g_prepared ? CWR_PLAYER + 1 : 0;
 
     for (uint32_t i = 0u; i < CWX_TR_VIEW_LINES; i++) {
         m->tr_lines[i] = view.lines[i];
@@ -507,6 +524,10 @@ static uint32_t populate_transcript_lines(ui_model_t *m, cwx_tr_pager_t *pager,
     sig ^= (uint32_t)m->tr_spoken_len;            sig *= 16777619u;
     sig ^= (uint32_t)m->tr_word_start << 8;       sig *= 16777619u;
     sig ^= (uint32_t)m->tr_word_len << 16;        sig *= 16777619u;
+    if (m->tr_page) {
+        for (unsigned i = 0; i < CWX_TR_VIEW_LINES; i++)
+            sig = (sig ^ (uint32_t)m->tr_lines[i].line_id) * 16777619u;
+    }
     sig ^= (uint32_t)m->tr_speaker << 24;         sig *= 16777619u;
     return sig;
 }
@@ -3533,6 +3554,12 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
 
     /* Optional companion Cassini timed-word sidecar (.cwx) */
     int has_cwx = 0;
+    m->tr_page = 0;
+    m->tr_active_slot = -1;
+    m->tr_top_line_id = -1;
+    m->tr_speaker_name[0] = '\0';
+    g_prepared = 0;
+    for (unsigned i = 0; i < CWX_TR_VIEW_LINES; i++) m->tr_lines[i].line_id = -1;
     exfat_entry_t cwx_ent;
     exfat_cwx_io_t cwx_io = { .vol = vol, .ent = &cwx_ent };
     char cwx_path[OPENFW_MENU_DIR_CAP + EXFAT_MAX_NAME];
@@ -3542,7 +3569,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         cwx_open(&g_player_cwx, exfat_cwx_read_cb, &cwx_io, (uint32_t)cwx_ent.size) == 0) {
         has_cwx = (g_player_cwx.word_count == 0u) ? 2 : 1;
         if (has_cwx == 1) {
-            cwx_tr_pager_init(&g_tr_pager, &g_player_cwx, CWX_TR_MAX_LINE_W);
+            g_prepared = cwr_open(&g_tr_pager.prepared, &g_player_cwx);
+            if (!g_prepared) cwx_tr_pager_init(&g_tr_pager.native, &g_player_cwx, CWX_TR_MAX_LINE_W);
         }
     }
 
@@ -4891,7 +4919,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                 cwx_ms = g_player_cwx.duration_ms;
             }
-            uint32_t sig = populate_transcript_lines(m, &g_tr_pager, cwx_ms, paused && !scrub.speed);
+            uint32_t sig = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed);
             tr_populated = 1;
             if (sig != last_tr_sig) {
                 last_tr_sig = sig;
@@ -4961,7 +4989,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                     cwx_ms = g_player_cwx.duration_ms;
                 }
-                last_tr_sig     = populate_transcript_lines(m, &g_tr_pager, cwx_ms, paused && !scrub.speed);
+                last_tr_sig     = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed);
                 last_tr_poll_ms = now;
             }
             if (any_audio_decoded && any_audio_submitted) {

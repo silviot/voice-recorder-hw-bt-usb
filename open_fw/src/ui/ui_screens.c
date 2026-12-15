@@ -1846,6 +1846,98 @@ static uint32_t player_text_pos(const ui_model_t *m, uint32_t pos, uint32_t dur,
     return (s_play_text_sec <= dur) ? s_play_text_sec : dur;
 }
 
+/* Each label draws five 30x16 tiles through LVGL's normal A8 glyph buffer.
+ * This keeps clipping, overlays and animations in LVGL, with no full A8 line
+ * allocation. Only the active row needs a second (upcoming ink) pass. */
+static const uint8_t *s_cwr_display;
+static int s_cwr_active = -1;
+static uint8_t s_cwr_spoken[150];
+
+OPENFW_UI_FASTFUNC static bool tile_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *d,
+                                        uint32_t letter, uint32_t next)
+{
+    (void)font;
+    (void)next;
+    if (letter < 'A' || letter >= 'A' + 35) return false;
+    d->adv_w = d->box_w = 30;
+    d->box_h = 16;
+    d->ofs_x = 0;
+    d->ofs_y = -3; /* viewport clips first three pixels of each 20px label at rest */
+    d->format = LV_FONT_GLYPH_FORMAT_A8;
+    d->gid.index = letter - 'A';
+    return true;
+}
+
+OPENFW_UI_FASTFUNC static const void *tile_bitmap(lv_font_glyph_dsc_t *d, lv_draw_buf_t *buf)
+{
+    unsigned tile = d->gid.index;
+    unsigned row = tile / 5;
+    int upcoming = row == CWX_TR_VIEW_LINES;
+    if (upcoming) {
+        if (s_cwr_active < 0) return NULL;
+        row = (unsigned)s_cwr_active;
+    }
+    const uint8_t *src = s_cwr_display + row * CWR_ROW_BYTES;
+    unsigned left = tile % 5 * 30;
+    for (unsigned y = 0; y < 16; y++) {
+        uint8_t *dst = buf->data + y * buf->header.stride;
+        for (unsigned x = 0; x < 30; x++) {
+            unsigned i = y * 150 + left + x;
+            unsigned a = (src[i / 4] >> (6 - 2 * (i % 4))) & 3;
+            if ((int)row == s_cwr_active && s_cwr_spoken[left + x] == upcoming) a = 0;
+            dst[x] = (uint8_t)(a * 85);
+        }
+    }
+    return buf;
+}
+
+static const lv_font_t tile_font = {
+    .get_glyph_dsc = tile_dsc, .get_glyph_bitmap = tile_bitmap, .line_height = 16
+};
+
+static void bind_masks(const ui_model_t *m, lv_obj_t **lines)
+{
+    char label[6] = {0};
+    const uint8_t *page = cwr_page(m->tr_page - 1);
+    uint8_t *display = cwr_page(CWR_DISPLAY);
+    s_cwr_display = display;
+    int slot = m->tr_active_slot;
+    const cwx_tr_slot_t *active = &m->tr_lines[slot];
+    int row = active->line_id % (int)CWX_TR_VIEW_LINES;
+    int changed = row != s_cwr_active;
+    s_cwr_active = row;
+    for (unsigned x = 0; x < 150; x++) {
+        uint8_t spoken = 0;
+        for (unsigned i = 0; i < m->tr_spoken_len; i++) {
+            const uint8_t *span = active->geometry.spans[i];
+            if (x >= span[0] && x < span[1]) spoken = 1;
+        }
+        changed |= s_cwr_spoken[x] != spoken;
+        s_cwr_spoken[x] = spoken;
+    }
+    for (int i = 0; i < (int)CWX_TR_VIEW_LINES; i++) {
+        if (m->tr_lines[i].line_id < 0) continue;
+        unsigned r = (unsigned)m->tr_lines[i].line_id % CWX_TR_VIEW_LINES;
+        unsigned off = r * CWR_ROW_BYTES;
+        if (lv_memcmp(display + off, page + off, CWR_ROW_BYTES)) {
+            lv_memcpy(display + off, page + off, CWR_ROW_BYTES);
+            lv_obj_invalidate(lines[i]);
+            if (i == slot) changed = 1;
+        }
+        for (unsigned j = 0; j < 5; j++) label[j] = (char)('A' + r * 5 + j);
+        set_changed_text(lines[i], label);
+        if (i == slot && changed) lv_obj_invalidate(lines[i]);
+    }
+    lv_obj_t *next = objects.ptr_curr_upcoming;
+    for (unsigned j = 0; j < 5; j++) label[j] = (char)('A' + CWX_TR_VIEW_LINES * 5 + j);
+    set_changed_text(next, label);
+    set_changed_x(next, 6);
+    set_changed_y(next, slot * TR_ROW_H);
+    set_changed_width(next, 152);
+    set_hidden(next, false);
+    if (changed) lv_obj_invalidate(next);
+}
+
 static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos)
 {
     uint32_t dur = m->play_file.duration_sec ? m->play_file.duration_sec : 1u;
@@ -2054,6 +2146,13 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
         objects.ptr_line_3, objects.ptr_line_4, objects.ptr_line_5,
     };
 
+    int prepared = m->play_has_transcript == 1 && m->tr_page && m->tr_page <= CWR_DISPLAY &&
+                   m->tr_active_slot >= 1 && m->tr_active_slot <= 4 &&
+                   m->tr_lines[m->tr_active_slot].line_id >= 0 && m->tr_spoken_len <= CWX_TR_MAX_WPL;
+    const lv_font_t *font = prepared ? &tile_font : &ui_font_md;
+    for (unsigned i = 0; i < CWX_TR_VIEW_LINES; i++) set_changed_text_font(lines[i], font);
+    set_changed_text_font(objects.ptr_curr_upcoming, font);
+    if (prepared) bind_masks(m, lines);
     if (m->play_has_transcript == 2) {
         for (int i = 0; i < (int)CWX_TR_VIEW_LINES; i++) {
             set_hidden(bars[i], true);
@@ -2081,11 +2180,11 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
     }
 
     lv_color_t bg_col = lv_color_hex(UI_HEX_BG);
-    int have_active_upcoming = 0;
+    int have_active_upcoming = prepared;
 
     for (int i = 0; i < (int)CWX_TR_VIEW_LINES; i++) {
         const cwx_tr_slot_t *sl = &m->tr_lines[i];
-        if (sl->line_id < 0 || sl->text[0] == '\0') {
+        if (sl->line_id < 0 || (!prepared && sl->text[0] == '\0')) {
             set_hidden(bars[i], true);
             set_hidden(lines[i], true);
             continue;
@@ -2106,7 +2205,10 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
         set_changed_y(bars[i], i * TR_ROW_H + (same_prev ? 1 : 4));
         set_changed_height(bars[i], same_prev ? 15 : 12);
 
-        if (is_active) {
+        if (prepared) {
+            uint32_t color = is_active ? UI_HEX_TEXT : (i == m->tr_active_slot + 1 ? UI_HEX_DIM : UI_HEX_MUTE);
+            set_changed_text_color(lines[i], lv_color_hex(color));
+        } else if (is_active) {
             size_t tlen  = lv_strlen(sl->text);
             size_t split = (m->tr_spoken_len <= tlen) ? (size_t)m->tr_spoken_len : tlen;
             char spoken_buf[CWX_TR_LINE_CAP];
@@ -2149,16 +2251,16 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
     if (objects.ptr_word_pill && aslot >= 1 && aslot <= 4 &&
         m->tr_lines[aslot].line_id >= 0 && m->tr_word_len > 0u) {
         const cwx_tr_slot_t *asl = &m->tr_lines[aslot];
-        size_t tlen = lv_strlen(asl->text);
+        size_t tlen = prepared ? 150u : lv_strlen(asl->text);
         size_t ws   = (m->tr_word_start < tlen) ? (size_t)m->tr_word_start : tlen;
         size_t wl   = m->tr_word_len;
         if (ws + wl > tlen) wl = tlen - ws;
 
         if (wl > 0u) {
-            int32_t wx = (ws > 0u)
+            int32_t wx = prepared ? (int32_t)ws : (ws > 0u)
                        ? lv_text_get_width(asl->text, (uint32_t)ws, &ui_font_md, 0)
                        : 0;
-            int32_t ww = lv_text_get_width(asl->text + ws, (uint32_t)wl, &ui_font_md, 0);
+            int32_t ww = prepared ? (int32_t)wl : lv_text_get_width(asl->text + ws, (uint32_t)wl, &ui_font_md, 0);
             int32_t tx = 6 + wx - 2;
             if (tx < 4) tx = 4;
             int32_t tw = ww + 4;

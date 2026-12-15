@@ -439,6 +439,11 @@ static void cpu1_submit_slot(uint8_t kind, ui_screen_id_t scr, const ui_model_t 
     slot->spec_vor_wait = (uint8_t)(spec_vor_wait ? 1u : 0u);
     slot->spec_frames  = 0u;
     slot->model        = *m;
+    if (scr == UI_SCR_PLAYER && m->tr_page && m->play_has_transcript == 1 && !m->player_hide_cwx) {
+        unsigned page = CWR_SLOT0 + next;
+        __builtin_memcpy(cwr_page(page), cwr_page(CWR_PLAYER), CWR_PAGE_BYTES);
+        slot->model.tr_page = (uint8_t)(page + 1);
+    }
 
     if (kind == CPU1_CMD_RENDER &&
         (scr == UI_SCR_FILES || scr == UI_SCR_DELETE) &&

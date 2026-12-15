@@ -323,6 +323,48 @@ static void test_cwx_engine(void)
     assert(cwx_open(&cwx, mem_cwx_read, &src, wpos) == 0);
     assert(cwx.speaker_count == 2u && cwx.word_count == 6u && cwx.duration_ms == 2500u);
     assert(strcmp(cwx.title, "Cassini Test") == 0);
+    {
+        cwr_pager_t pager;
+        cwx_tr_view_t v;
+        assert(!cwr_open(&pager, &cwx));
+        /* Two rows, RTL spans, a literal then five zero runs. */
+        uint8_t *r = cwx_img + wpos;
+        for (unsigned i = 0; i < 2; i++) {
+            uint8_t *row = r + i * 21;
+            row[0] = i;
+            row[1] = row[2] = 1;
+            put_le32(row + 4, i * 1200);
+            put_le32(row + 8, i * 1200 + 500);
+            row[12] = i ? 0 : 90;
+            row[13] = i ? 40 : 150;
+            row[15] = 0xA5;
+            memset(row + 16, 255, 4);
+            row[20] = 128 + 86;
+            put_le32(r + 42 + i * 8, i * 1200);
+            put_le32(r + 46 + i * 8, i * 21);
+        }
+        memcpy(r + 58, "CWR1", 4);
+        put_le32(r + 62, wpos);
+        put_le32(r + 66, 2);
+        put_le32(r + 70, 6);
+        mem_cwx_src_t decorated = {cwx_img, wpos + 74};
+        cwx_stream_t ext;
+        assert(!cwx_open(&ext, mem_cwx_read, &decorated, decorated.len));
+        assert(cwr_open(&pager, &ext));
+        assert(cwr_update(&pager, 100, 0, 0, &v) == 0);
+        assert(cwr_update(&pager, 100, 0, 1, &v) == 1);
+        assert(v.word_start == 90 && v.word_len == 60 && v.spoken_len == 1);
+        assert(cwr_page(CWR_PLAYER)[0] == 0xA5 && cwr_page(CWR_PLAYER)[599] == 0);
+        assert(cwr_update(&pager, 900, 0, 1, &v) == 1 && v.word_len == 0);
+        assert(cwr_update(&pager, 1250, 0, 0, &v) == 1 && v.active_slot == 2 && v.word_len == 40);
+        assert(cwr_update(&pager, 100, 0, 1, &v) == 1 && v.active_slot == 1);
+        r[20]++; /* RLE overflow */
+        ext.cache_len = 0;
+        assert(cwr_open(&pager, &ext) && cwr_update(&pager, 0, 0, 1, &v) < 0);
+        put_le32(r + 66, UINT32_MAX);
+        ext.cache_len = 0;
+        assert(!cwr_open(&pager, &ext));
+    }
     assert(strcmp(cwx_speaker_label(&cwx, 0u), "Alice") == 0);
     assert(strcmp(cwx_speaker_label(&cwx, 1u), "Bob") == 0);
     assert(cwx_speaker_color(&cwx, 0u) == 0x07FFu && cwx_speaker_color(&cwx, 1u) == 0xFFE0u);

@@ -109,7 +109,10 @@ typedef struct {
     uint16_t speaker_color;
     uint8_t  speaker_idx;
     uint8_t  turn_start;
-    char     text[CWX_TR_LINE_CAP];
+    union {
+        char text[CWX_TR_LINE_CAP];
+        struct { uint8_t count, spans[CWX_TR_MAX_WPL][2]; } geometry;
+    };
 } cwx_tr_slot_t;
 
 typedef struct {
@@ -143,5 +146,25 @@ typedef struct {
 uint32_t cwx_measure_md_px(const char *s, uint32_t len);
 void     cwx_tr_pager_init(cwx_tr_pager_t *p, cwx_stream_t *cwx, uint16_t max_w_px);
 int      cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_view_t *out);
+
+/* Optional CWR1 extension. Physical rows are keyed by line_id modulo six. */
+#define CWR_ROW_BYTES 600u
+#define CWR_PAGE_BYTES (CWX_TR_VIEW_LINES * CWR_ROW_BYTES)
+enum { CWR_PLAYER, CWR_SLOT0, CWR_SLOT1, CWR_DISPLAY };
+uint8_t *cwr_page(unsigned page);
+typedef struct {
+    cwx_stream_t *stream;
+    uint32_t base, index, count, active;
+    uint32_t lo, hi, target;
+    struct cwr_row {
+        int32_t line_id;
+        uint32_t start_ms, end_ms;
+        uint8_t speaker_idx, turn_start, word_count;
+        cwx_tr_wspan_t words[CWX_TR_MAX_WPL];
+    } rows[CWX_TR_VIEW_LINES];
+    uint8_t record[1040];
+} cwr_pager_t;
+int cwr_open(cwr_pager_t *p, cwx_stream_t *s);
+int cwr_update(cwr_pager_t *p, uint32_t ms, int paused, int can_read, cwx_tr_view_t *view);
 
 #endif /* OPENFW_CWX_H */

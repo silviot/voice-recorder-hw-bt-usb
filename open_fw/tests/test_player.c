@@ -1993,6 +1993,40 @@ static void test_m4_player_loop_behaviors(void)
         assert(last_play_state == 1u);
         assert(m.player_hide_cwx == 0u);
 
+        /* Play the same CWX with a prepared row, then corrupt its final run.
+         * The fallback must reinitialize the overlaid pager and retain "Hello". */
+        uint8_t *tail = cwx_buf + wp;
+        tail[1] = tail[2] = 1;
+        put_le32_t(tail + 4, 100);
+        put_le32_t(tail + 8, 400);
+        tail[12] = 90;
+        tail[13] = 149;
+        tail[15] = 0xA5;
+        memset(tail + 16, 255, 4);
+        put_le32_t(tail + 21, 100);
+        memcpy(tail + 29, "CWR1", 4);
+        put_le32_t(tail + 33, wp);
+        put_le32_t(tail + 37, 1);
+        put_le32_t(tail + 41, 1);
+        test_cwx_size = wp + 45;
+        for (int bad = 0; bad < 2; bad++) {
+            tail[20] = 214 + bad;
+            static const press_t stop[] = { { KEY_BACK, 1200u, 1300u } };
+            m = (ui_model_t){0};
+            m.cfg.spk_vol = 18u;
+            dial_presses = stop;
+            dial_npress = 1;
+            reset_run(dial_script);
+            assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+            assert(m.tr_active_slot == 1);
+            if (bad) {
+                assert(!m.tr_page && !strcmp(m.tr_lines[1].text, "Hello"));
+            } else {
+                assert(m.tr_page == CWR_PLAYER + 1 && m.tr_lines[1].geometry.spans[0][0] == 90);
+                assert(cwr_page(CWR_PLAYER)[0] == 0xA5);
+            }
+        }
+
         test_cwx_data = NULL;
         test_cwx_size = 0u;
         m4_obs_model = NULL;

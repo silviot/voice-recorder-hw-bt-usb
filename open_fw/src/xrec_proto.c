@@ -876,8 +876,9 @@ static void handle_ping(xrec_ctx_t *ctx)
      * rec=1 = PUT target REC,<stem>.cwx; sync=1 = +XREC:SYNC,<pending>[,<eta_s>];
      * live=1 = best-effort live GETS of active recording up to flushed disk bytes;
      * lst=1 = +XREC:LS,T emitting +XREC:FT,<size>,<ISO-or--> ,<name>;
+     * cwr=1 = prepared transcript rows appended to CWX1;
      * mp3=1 = MP3 playback + verified PUT target REC,<stem>.mp3 replacement */
-    append_str(buf, &pos, (int)sizeof(buf), ",rec=1,sync=1,live=1,lst=1,getz=1,mp3=1\r\n");
+    append_str(buf, &pos, (int)sizeof(buf), ",rec=1,sync=1,live=1,lst=1,getz=1,mp3=1,cwr=1\r\n");
     send_text(ctx, buf, pos);
 }
 
