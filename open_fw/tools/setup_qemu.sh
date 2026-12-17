@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set up and build headless QEMU 8.2.2 with Smartlink SL6801 + OpenFW extensions
-# (UART0 0x40090000, 4-byte LCDC write support, and qapi/visitor.h build fix).
+# (UART0 0x40090000, LCDC data bursts, and qapi/visitor.h build fix).
 #
 # SPDX-License-Identifier: MIT
 set -euo pipefail
@@ -35,11 +35,25 @@ if [ ! -d "$REPO_DIR/.git" ]; then
     git -C "$REPO_DIR" checkout --detach "$EMU_COMMIT"
 fi
 
+board=emulator/qemu/smartlink_sl6801.c
 if git -C "$REPO_DIR" apply --check "$PATCH_FILE" >/dev/null 2>&1; then
     echo "Applying $PATCH_FILE to $REPO_DIR..."
     git -C "$REPO_DIR" apply "$PATCH_FILE"
 elif git -C "$REPO_DIR" apply --reverse --check "$PATCH_FILE" >/dev/null 2>&1; then
     echo "Patch already applied in $REPO_DIR."
+elif [[ "$PATCH_FILE" == "$SCRIPT_DIR/sl6801_qemu_openfw.patch" ]] &&
+     [[ "$(git -C "$REPO_DIR" hash-object "$board")" == dc80ed3dba5c3c86db35bde4dba67dd4f5fb7dd0 ]] &&
+     git -C "$REPO_DIR" apply --reverse --check --include=emulator/qemu/smartlink_audio.c "$PATCH_FILE"; then
+    # Upgrade only the exact old OpenFW model. Preserve any local work in
+    # the emulator checkout and never reset the user's index.
+    echo "Updating the OpenFW LCD controller model in $REPO_DIR..."
+    (
+        staging="$(mktemp -d)"
+        trap 'rm -rf "$staging"' EXIT
+        git -C "$REPO_DIR" archive HEAD "$board" | tar -x -C "$staging"
+        git -C "$staging" apply --include="$board" "$PATCH_FILE"
+        cp "$staging/$board" "$REPO_DIR/$board"
+    )
 else
     echo "ERROR: Could not cleanly apply $PATCH_FILE to $REPO_DIR" >&2
     exit 1

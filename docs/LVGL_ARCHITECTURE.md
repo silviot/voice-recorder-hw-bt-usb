@@ -27,7 +27,7 @@ open_fw/
 ├── zirmeto.eez-project      # Native EEZ Studio visual UI project (16 screens @ 160x80)
 ├── tools/
 │   ├── gen_eez_project.py   # Generate/deduplicate zirmeto.eez-project + src/ui/eez/
-│   └── gen_lvgl_fonts.py    # Regenerate src/ui/ui_fonts.c from any TTF (Python + Pillow)
+│   └── gen_lvgl_fonts.py    # Compile TTF and Pinecone glyphs (Python, Pillow, Inkscape)
 └── third_party/
     └── lvgl/                # Auto-fetched pinned LVGL v9.2.2 (gitignored)
 ```
@@ -35,8 +35,8 @@ open_fw/
 ### Memory & Dual-Core Architecture (SL6801 Cortex-M4F)
 - **Dedicated UI Core (`cpu1_ui.c`):** On SL6801 silicon, LVGL binding, software rasterization, animations, 20 Hz spectrogram FFTs, and `10.4 ms` ST7735S LCD blits run asynchronously on **CPU1 (96 MHz)** via a lock-free 2-slot double-buffered handoff. When the screen is static or asleep, CPU1 halts in hardware **`WFE` sleep** woken in `< 1 µs` via the SL6801 IPC Mailbox (`0x40070000`, IRQ `55` + `SEVONPEND`) with an automatic 250 ms CPU0 stall fallback; CPU1 is parked in reset (`WFI` then `rom_rst_hold`) on shutdown/reboot or when hardware `WFE` is unavailable. On host tests or single-core QEMU, it automatically falls back to synchronous CPU0 rendering.
 - **Flash and SRAM:** The UI and application share uncached XIP flash. Keep CPU1’s main loop, fault handlers and hot LVGL/LCD paths in SRAM. Check actual section sizes against the [linker layout](../open_fw/README.md#memory-layout-sl6801_firmld) for your build.
-- **LVGL SRAM:** Full-screen direct RGB565 draw buffer (`160 × 80 × 2 B = 25.6 KiB`, enabling the hardware-scroll screen push and dirty-rect partial LCD flushes) + built-in TLSF heap (`LV_OBJ_STYLE_CACHE` enabled, ~`7.6 KiB` live on silicon / `~13.4 KiB` peak on 64-bit host).
-- **Cached Nav Screens (`src/ui/eez/ui.c`):** High-frequency navigation screens (`HOME`, `FILES`, `SETTINGS`) stay cached in LVGL RAM for instant switching, with a contiguous-heap guard (`10 KiB`) that evicts inactive cached screens cleanly before loading modal/heavy screens.
+- **LVGL SRAM.** The direct RGB565 buffer uses 25 KiB (160 × 80 × 2 bytes). `BOARD_LVGL_MEM_SIZE` reserves a separate 24 KiB SRAM pool for the built-in allocator. It cannot grow. The Bluetooth-enabled renderer test on a 64-bit host peaked at 17,432 bytes out of 21,944 usable bytes. Use its heap report to check changes.
+- **Screen lifetime.** [The screen loader](../open_fw/src/ui/eez/ui.c) reuses the active screen for refreshes. When switching screens it deletes the previous tree before creating the next. The host tests and device use the same policy.
 - **`lv_layer_top()` Sizing Rule:** Because `LV_DPI_DEF = 160` in `lv_conf.h`, any manually created LVGL widget (`ui_box_create` / `lv_obj_create`) defaults to `160 × 160` px unless sized explicitly (`lv_obj_set_size(..., LV_SIZE_CONTENT, LV_SIZE_CONTENT)`). Always set explicit size on overlays such as `s_toast_pill`.
 - **`LV_LABEL_LONG_DOT` needs a fixed label width:** a `LONG_DOT` label left at `LV_SIZE_CONTENT` is dotted against its pre-layout width (0 px), so the whole text becomes `...` (every toast used to show a `...` pill). `ui_toast_update()` sets the toast label to its measured text width (`lv_text_get_size`, capped at 136 px) and one line height before `lv_label_set_text()`; `test_ui_render` checks the toast label text and pill width for every image.
 
@@ -75,21 +75,23 @@ If a panel scrolls the other way (the old page moves the wrong way and the anima
 
 The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw/zirmeto.eez-project`**:
 
-For reproducible source changes, edit [`gen_eez_project.py`](../open_fw/tools/gen_eez_project.py) and run `python3 open_fw/tools/gen_eez_project.py` from the repository root. It regenerates **both** the project and the C files; edits made only to those outputs will be overwritten. For visual inspection or prototyping:
+The [pinned Zirmeto colours](../assets/zirmeto-colors.json) supply the EEZ preview, `openfw_ui_colors.h` (RGB888, RGB565 and the recording spectrum) and `web_emu/colors.css`. The About glyph comes from the approved four-arc SVG at font generation time. The device reads no palette or artwork files.
+
+For reproducible source changes, edit [`gen_eez_project.py`](../open_fw/tools/gen_eez_project.py) and run `python3 open_fw/tools/gen_eez_project.py` from the repository root. It regenerates the project, UI sources and both palettes, preserving the single-screen loader in `eez/ui.c`. Run the same command with `--check` to detect stale outputs without writing. Use EEZ Studio for visual inspection and prototyping.
 
 1. Open **`open_fw/zirmeto.eez-project`** in [EEZ Studio](https://www.envox.eu/studio/studio-introduction/).
 2. Edit any of the 16 screens (`home`, `rec`, `rec_err`, `saved`, `files`, `files_empty`, `player`, `player_tr`, `delete_confirm`, `settings`, `about`, `usb`, `bt`, `charge`, `power`, `off`), adjust styles/colors in the Dark theme, or tweak widget positions visually at `160×80`.
 3. Click **Build** in EEZ Studio — it writes directly to **`open_fw/src/ui/eez/`** (`ui.c`, `screens.c`, `styles.c`, `images.c`, and headers).
 4. **Keep hardware & app logic decoupled:**
    - Leave `ui_port.c` (display flush, tick, keypad `indev`) and `openfw_ui.h` (`ui_model_t`) untouched.
-   - `open_fw/src/ui/ui_screens.c` is a thin, layout-free data binder that maps `ui_model_t` onto EEZ's generated `objects.*` widget handles.
+   - `open_fw/src/ui/ui_screens.c` binds `ui_model_t` to EEZ's generated `objects.*` widget handles and fits dynamic labels to the available space.
    - Rebuild and verify instantly on host with `make -C open_fw all test-host`.
 
 ---
 
 ## 5. UI Gallery & Text-Fit Audit
 
-`open_fw/tests/ui_gallery.c` renders about 280 UI states per language with the real UI code (the same LCD mock as `test_ui_render`, `open_fw/tests/ui_lcd_mock.h`). It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, every toast, and the player's overlays (volume in percent on each output, the `−10s` / `+10s` jump pill, every dial speed up to `64×`).
+`open_fw/tests/ui_gallery.c` renders 304 UI states per language with logging enabled and 298 in the production configuration using the firmware UI code and the same [LCD mock](../open_fw/tests/ui_lcd_mock.h) as `test_ui_render`. It covers every screen, every settings row and value, the error and empty states, long recordings, long file and device names, one-item libraries and mixed singular and plural counts, the six named speaker colours and the unnamed speaker, transfers with and without a known size, every toast, and the player's overlays (volume in percent on each output, the `−10s` / `+10s` jump pill, every dial speed up to `64×`).
 
 ```
 make -C open_fw ui-gallery                        # English screenshots

@@ -1,480 +1,152 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <link rel="icon" href="zirmeto.png" />
-  <title>Zirmeto OpenFW — SL6801 Browser Emulator</title>
-  <style>
-    :root {
-      --bg: #110c08;
-      --panel: #211b16;
-      --panel-hi: #27211c;
-      --border: #352f2a;
-      --text: #eee8dd;
-      --dim: #b6b0a7;
-      --accent: #eee8dd;
-      --red: #ff7b7f;
-      --green: #49ba71;
-      --amber: #fcb700;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      padding: 20px 16px 36px;
-    }
-    header {
-      width: 100%;
-      max-width: 1040px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 18px;
-    }
-    h1 {
-      margin: 0;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 18px;
-      font-weight: 500;
-      letter-spacing: -0.01em;
-    }
-    .subtitle {
-      font-size: 0.84rem;
-      color: var(--dim);
-      margin-top: 2px;
-    }
-    .badge {
-      font-size: 0.78rem;
-      padding: 5px 11px;
-      border-radius: 999px;
-      background: var(--panel-hi);
-      border: 1px solid var(--border);
-      color: var(--dim);
-      font-weight: 600;
-    }
-    .badge.ok { color: var(--green); border-color: rgba(73, 186, 113, 0.35); background: rgba(73, 186, 113, 0.1); }
-    .badge.err { color: var(--red); border-color: rgba(255, 123, 127, 0.4); background: rgba(255, 123, 127, 0.12); }
-
-    main {
-      width: 100%;
-      max-width: 1040px;
-      display: grid;
-      grid-template-columns: minmax(0, 1.35fr) minmax(290px, 0.9fr);
-      gap: 20px;
-      align-items: start;
-    }
-    @media (max-width: 860px) {
-      main { grid-template-columns: 1fr; }
-    }
-
-    /* Pocket Voice Recorder Chassis */
-    .device-shell {
-      background: linear-gradient(160deg, #352f2a 0%, #211b16 60%, #110c08 100%);
-      border: 1px solid #37312c;
-      border-radius: 26px;
-      padding: 22px 24px 24px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    }
-    .device-top-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 14px;
-      gap: 12px;
-    }
-    .brand {
-      font-size: 0.78rem;
-      letter-spacing: 0.16em;
-      text-transform: uppercase;
-      color: #948f87;
-      font-weight: 700;
-    }
-    .rec-slider-wrap {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      background: rgba(0, 0, 0, 0.35);
-      border: 1px solid #37312c;
-      padding: 6px 12px;
-      border-radius: 999px;
-    }
-    .rec-led {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: #3a1a1d;
-      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
-      transition: background 0.15s, box-shadow 0.15s;
-    }
-    .rec-led.on {
-      background: var(--red);
-      box-shadow: 0 0 10px var(--red);
-    }
-    .switch {
-      position: relative;
-      display: inline-block;
-      width: 44px;
-      height: 22px;
-    }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider {
-      position: absolute;
-      cursor: pointer;
-      inset: 0;
-      background: #37312c;
-      border-radius: 999px;
-      transition: 0.18s;
-      border: 1px solid #524a42;
-    }
-    .slider:before {
-      position: absolute;
-      content: "";
-      height: 16px;
-      width: 16px;
-      left: 2px;
-      bottom: 2px;
-      background: #eee8dd;
-      border-radius: 50%;
-      transition: 0.18s;
-    }
-    input:checked + .slider {
-      background: #c01c28;
-      border-color: var(--red);
-    }
-    input:checked + .slider:before {
-      transform: translateX(22px);
-      background: #fff;
-    }
-    #rec-label {
-      font-size: 0.75rem;
-      font-weight: 700;
-      letter-spacing: 0.06em;
-      min-width: 52px;
-    }
-
-    /* Display Bezel */
-    .bezel {
-      position: relative;
-      background: #110c08;
-      border-radius: 14px;
-      padding: 14px;
-      border: 2px solid #110c08;
-      box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06);
-      display: flex;
-      justify-content: center;
-      align-items: center;
-    }
-    canvas#lcd {
-      width: 100%;
-      max-width: 560px;
-      aspect-ratio: 2 / 1;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
-      border-radius: 4px;
-      background: #000;
-      display: block;
-    }
-    #lcd-off-overlay {
-      position: absolute;
-      inset: 14px;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.72);
-      color: var(--dim);
-      font-size: 0.9rem;
-      border-radius: 4px;
-      pointer-events: none;
-    }
-    #lcd-off-overlay.visible { display: flex; }
-
-    /* Tactile Buttons */
-    .controls-grid {
-      margin-top: 18px;
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 10px;
-    }
-    .hw-btn {
-      appearance: none;
-      background: linear-gradient(180deg, #352f2a 0%, #211b16 100%);
-      color: var(--text);
-      border: 1px solid #524a42;
-      border-radius: 12px;
-      padding: 11px 8px;
-      font-size: 0.85rem;
-      font-weight: 600;
-      cursor: pointer;
-      user-select: none;
-      touch-action: manipulation;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 2px;
-      box-shadow: 0 3px 0 #15100c;
-      transition: transform 0.05s, box-shadow 0.05s, background 0.1s;
-    }
-    .hw-btn kbd {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.68rem;
-      color: var(--dim);
-      font-weight: 500;
-    }
-    .hw-btn:hover { background: linear-gradient(180deg, #524a42 0%, #27211c 100%); }
-    .hw-btn.active, .hw-btn:active {
-      transform: translateY(2px);
-      box-shadow: 0 1px 0 #15100c;
-      background: #352f2a;
-      border-color: var(--accent);
-    }
-    .hw-btn.primary { border-color: rgba(238, 232, 221, 0.5); }
-    .hw-btn.power { border-color: rgba(252, 183, 0, 0.45); }
-
-    .hints {
-      margin-top: 14px;
-      font-size: 0.78rem;
-      color: var(--dim);
-      line-height: 1.5;
-    }
-
-    /* Right Hardware Bench */
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 14px 16px;
-      margin-bottom: 14px;
-    }
-    .card h2 {
-      margin: 0 0 10px;
-      font-size: 0.85rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--dim);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .prop-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 6px 0;
-      font-size: 0.85rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    }
-    .prop-row:last-child { border-bottom: none; }
-    select, input[type="range"] {
-      background: var(--panel-hi);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 4px 8px;
-      font-size: 0.82rem;
-    }
-    .pill-ind {
-      font-size: 0.75rem;
-      padding: 2px 8px;
-      border-radius: 6px;
-      background: var(--panel-hi);
-      color: var(--dim);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    .pill-ind.on { color: var(--green); background: rgba(73, 186, 113, 0.14); }
-    .btn-mini {
-      background: var(--panel-hi);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 4px 9px;
-      font-size: 0.75rem;
-      cursor: pointer;
-    }
-    .btn-mini:hover { border-color: var(--accent); color: var(--accent); }
-    .file-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 0;
-      font-size: 0.8rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    }
-    .file-row:last-child { border-bottom: none; }
-    .file-name {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      flex: 1;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .file-meta { color: var(--dim); font-size: 0.75rem; }
-    .muted { color: var(--dim); font-size: 0.78rem; }
-    .sd-dropzone {
-      border: 1px dashed var(--border);
-      border-radius: 10px;
-      padding: 8px 10px;
-      margin-bottom: 10px;
-      background: rgba(255, 255, 255, 0.02);
-      transition: border-color 0.15s, background 0.15s;
-    }
-    .sd-dropzone.dragover {
-      border-color: var(--accent);
-      background: rgba(238, 232, 221, 0.08);
-    }
-    .sd-import-bar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      margin-bottom: 4px;
-    }
-    .sd-import-bar select { flex: 1; min-width: 130px; }
-
-    pre#uart-log {
-      margin: 0;
-      height: 150px;
-      overflow: auto;
-      background: #15100c;
-      border: 1px solid #352f2a;
-      border-radius: 10px;
-      padding: 8px 10px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.72rem;
-      line-height: 1.45;
-      color: #b6b0a7;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-  </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/png" sizes="16x16" href="zirmeto-16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="zirmeto.png">
+  <link rel="stylesheet" href="colors.css">
+  <link rel="stylesheet" href="style.css">
+  <title>Zirmeto · OpenFW recorder emulator</title>
 </head>
 <body>
   <header>
-    <div>
-      <h1><img src="zirmeto.png" width="32" height="32" alt="" />Zirmeto OpenFW — SL6801 Browser Emulator</h1>
-      <div class="subtitle">Real C firmware + LVGL v9.2.2 + exFAT + DSP/Player compiled directly to WebAssembly</div>
+    <div class="identity">
+      <img src="zirmeto-48.png" width="44" height="44" alt="">
+      <h1>Zirmeto <span>Recorder emulator</span></h1>
     </div>
-    <div id="emu-status" class="badge">Booting openfw.wasm…</div>
+    <span id="emu-status" class="badge" role="status">Starting…</span>
   </header>
 
-  <main>
-    <section class="device-shell">
-      <div class="device-top-row">
-        <div class="brand">SL6801 · HW_76</div>
-        <div class="rec-slider-wrap" title="Hardware PB6 Record Slide Switch (Key: R)">
-          <span id="rec-led" class="rec-led"></span>
-          <label class="switch">
-            <input id="rec-switch" type="checkbox" />
-            <span class="slider"></span>
+  <p id="emu-alert" role="alert" hidden></p>
+  <main inert>
+    <section aria-label="Recorder">
+      <div class="device-shell">
+        <div class="device-top-row">
+          <button class="hw-btn" id="btn-power" type="button" aria-keyshortcuts="P Space" title="Hold for 2 seconds to turn off">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5.5a9 9 0 1 0 11 0"/></svg>
+            Power <kbd>P</kbd>
+          </button>
+          <div class="grille" aria-hidden="true"></div>
+          <label class="rec-switch" title="Record switch (R)">
+            <input id="rec-switch" type="checkbox" role="switch" aria-label="Record" aria-keyshortcuts="R" aria-describedby="mic-status">
+            <span id="rec-led" aria-hidden="true"></span>
+            <span id="rec-label">Record</span> <kbd>R</kbd>
           </label>
-          <span id="rec-label">STOP</span>
+        </div>
+
+        <div class="bezel">
+          <canvas id="lcd" width="160" height="80" role="img" aria-label="Recorder LCD, 160 by 80 pixels"></canvas>
+          <div id="lcd-off-overlay">Press Power or Record to turn on</div>
+        </div>
+
+        <div class="controls-grid">
+          <button class="hw-btn" data-key-bit="0" type="button" aria-keyshortcuts="ArrowLeft">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z"/></svg>
+            Prev <kbd>←</kbd>
+          </button>
+          <button class="hw-btn primary" data-key-bit="5" type="button" aria-keyshortcuts="Enter O">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l13-8z"/></svg>
+            OK / Play <kbd>Enter</kbd>
+          </button>
+          <button class="hw-btn" data-key-bit="1" type="button" aria-keyshortcuts="ArrowRight">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 5v14M5 5l11 7-11 7z"/></svg>
+            Next <kbd>→</kbd>
+          </button>
+          <button class="hw-btn" data-key-bit="4" type="button" aria-keyshortcuts="B Delete Backspace Escape">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M4 11h11a6 6 0 0 1 6 6v2"/></svg>
+            Back <kbd>B</kbd>
+          </button>
+          <button class="hw-btn" data-key-bit="3" type="button" aria-keyshortcuts="ArrowDown -" aria-label="Vol − (Volume down)">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 12h6"/></svg>
+            Vol − <kbd aria-hidden="true">↓</kbd>
+          </button>
+          <button class="hw-btn" data-key-bit="2" type="button" aria-keyshortcuts="ArrowUp +" aria-label="Vol + (Volume up)">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 12h6M19 9v6"/></svg>
+            Vol + <kbd aria-hidden="true">↑</kbd>
+          </button>
+        </div>
+
+        <div class="indicators">
+          <span class="model">OpenFW · SL6801</span>
+          <span title="PWM3">Backlight <b id="ind-bl">0%</b></span>
+          <span title="PB30">Speaker <b id="ind-pa">Off</b></span>
         </div>
       </div>
 
-      <div class="bezel">
-        <canvas id="lcd" width="160" height="80"></canvas>
-        <div id="lcd-off-overlay">Powered Off — Press Power or slide REC</div>
-      </div>
-
-      <div class="controls-grid">
-        <button class="hw-btn" data-key-bit="0" type="button">◀ Prev <kbd>←</kbd></button>
-        <button class="hw-btn primary" data-key-bit="5" type="button">OK / Play <kbd>Enter / O</kbd></button>
-        <button class="hw-btn" data-key-bit="1" type="button">Next ▶ <kbd>→</kbd></button>
-        <button class="hw-btn" data-key-bit="4" type="button">Back <kbd>B / Del</kbd></button>
-
-        <button class="hw-btn" data-key-bit="2" type="button">VOL + <kbd>↑</kbd></button>
-        <button class="hw-btn" data-key-bit="3" type="button">VOL − <kbd>↓</kbd></button>
-        <button class="hw-btn power" id="btn-power" type="button">Power <kbd>P / Space</kbd></button>
-        <button class="hw-btn" id="btn-reboot" type="button">Reboot <kbd>Keep SD</kbd></button>
-      </div>
-
-      <div class="hints">
-        <strong>Try it:</strong> Press <strong>OK</strong> (<code>Enter</code>/<code>O</code>) to open <em>Files</em> and play <code>cassini-final-moments.wav</code> (the Cassini mission's final moments with synced 4-speaker captions — tap <strong>← / →</strong> to jump 10 s, hold them to enter the speed dial at 2×, then tap for 4× and faster; OK returns to 1×), drop your own <code>.mp3</code> / <code>.m4a</code> / <code>.m4b</code> / <code>.wav</code> / <code>.cwx</code> files into the virtual microSD card on the right, or flip the <strong>REC</strong> switch (<code>R</code>) to record with the live 128-pt FFT Mel spectrogram. Hold <strong>Power</strong> (<code>P</code>/<code>Space</code>) for 2 s to power off.
+      <div class="guide">
+        <p>Press <strong>OK</strong> twice to play the Cassini sample with synced captions.</p>
+        <details>
+          <summary>Controls and shortcuts</summary>
+          <ul>
+            <li>Use <kbd>←</kbd> and <kbd>→</kbd> to move, <kbd>Enter</kbd> or <kbd>O</kbd> to select and <kbd>B</kbd> or <kbd>Esc</kbd> to go back.</li>
+            <li>During playback, tap Prev or Next to skip 10 seconds. Hold to change speed, then press OK to return to 1×.</li>
+            <li>Use <kbd>↑</kbd> and <kbd>↓</kbd> for volume. Press <kbd>R</kbd> to start or stop recording.</li>
+            <li>Hold Power, <kbd>P</kbd> or <kbd>Space</kbd> for 2 seconds to turn off. Reboot keeps the virtual card.</li>
+          </ul>
+          <p>OpenFW runs on a simulated HW_76 board using WebAssembly. Bluetooth radio functions are unavailable.</p>
+        </details>
       </div>
     </section>
 
-    <aside>
-      <div class="card">
-        <h2>Virtual Hardware</h2>
+    <aside aria-label="Emulator settings and files">
+      <section class="panel">
+        <div class="title-row">
+          <h2>Virtual hardware</h2>
+          <button id="btn-reboot" type="button" class="quiet" title="Restart the recorder and keep the virtual card">Reboot</button>
+        </div>
         <div class="prop-row">
-          <label for="audio-src">Mic Input (DMAC CH1)</label>
-          <select id="audio-src">
-            <option value="mic" selected>Live Browser Mic</option>
-            <option value="synth">Simulated Voice</option>
+          <label for="audio-src">Recording input</label>
+          <select id="audio-src" aria-describedby="mic-status">
+            <option value="mic" selected>Browser microphone</option>
+            <option value="synth">Simulated voice</option>
           </select>
         </div>
-        <div id="mic-status" class="muted" style="padding-bottom:6px;">Uses browser microphone on first interaction (auto-fallback if denied)</div>
-        <div class="prop-row">
-          <label for="hp-toggle">3.5 mm Headphones (PB11)</label>
-          <input id="hp-toggle" type="checkbox" />
+        <p id="mic-status" class="muted" role="status">The microphone turns on only when you press Record.</p>
+        <label class="prop-row" title="3.5 mm jack (PB11)">Headphones <input id="hp-toggle" type="checkbox" role="switch"></label>
+        <label class="prop-row" title="VBUS">USB-C cable <input id="usb-toggle" type="checkbox" role="switch"></label>
+        <label class="prop-row">Mute playback <input id="mute-toggle" type="checkbox" role="switch"></label>
+        <div class="prop-row battery">
+          <label for="vbat-slider">Battery</label>
+          <input id="vbat-slider" type="range" min="3400" max="4200" step="20" value="4020" aria-valuetext="4.02 volts">
+          <output id="vbat-val" for="vbat-slider">4.02 V</output>
         </div>
-        <div class="prop-row">
-          <label for="usb-toggle">USB-C Cable (VBUS)</label>
-          <input id="usb-toggle" type="checkbox" />
-        </div>
-        <div class="prop-row">
-          <label for="vbat-slider">Battery (<span id="vbat-val">4.02 V</span>)</label>
-          <input id="vbat-slider" type="range" min="3400" max="4200" step="20" value="4020" />
-        </div>
-        <div class="prop-row">
-          <label for="mute-toggle">Mute Browser Audio</label>
-          <input id="mute-toggle" type="checkbox" />
-        </div>
-        <div class="prop-row">
-          <span>Backlight (PWM3)</span>
-          <span id="ind-bl" class="pill-ind">0%</span>
-        </div>
-        <div class="prop-row">
-          <span>Speaker PA (PB30)</span>
-          <span id="ind-pa" class="pill-ind">OFF</span>
-        </div>
-      </div>
+      </section>
 
-      <div class="card" id="sd-card-panel">
-        <h2>
-          <span>Virtual microSD (exFAT)</span>
-          <span>
-            <button id="btn-refresh-sd" class="btn-mini" type="button">Refresh</button>
-            <button id="btn-wipe-sd" class="btn-mini" type="button">Reset SD</button>
-          </span>
-        </h2>
-        <div id="sd-dropzone" class="sd-dropzone">
+      <section class="panel" id="sd-card-panel">
+        <div class="title-row">
+          <h2>Virtual microSD <span>32 MiB</span></h2>
+          <button id="btn-refresh-sd" type="button" class="quiet">Refresh</button>
+        </div>
+        <div id="sd-dropzone">
           <div class="sd-import-bar">
-            <select id="sd-import-dir" aria-label="Target microSD folder">
-              <option value="/music/Imported/Tracks">Music (/music/…)</option>
-              <option value="/audiobooks/Imported/Book">Books (/audiobooks/…)</option>
-              <option value="/record">Recordings (/record)</option>
-              <option value="/record-ns">No-Sync (/record-ns)</option>
+            <select id="sd-import-dir" aria-label="Import destination">
+              <option value="/music/Imported/Tracks">Music</option>
+              <option value="/audiobooks/Imported/Book">Audiobooks</option>
+              <option value="/record">Recordings</option>
+              <option value="/record-ns">Recordings (no sync)</option>
             </select>
-            <button id="btn-import-sd" class="btn-mini" type="button">Import .mp3 / .m4b / .wav</button>
-            <input id="sd-file-input" type="file" accept=".mp3,.m4a,.m4b,.wav,.cwx,audio/mpeg,audio/mp4,audio/x-m4a,audio/x-m4b,audio/wav" multiple hidden />
+            <button id="btn-import-sd" type="button" class="primary">Import files</button>
+            <input id="sd-file-input" type="file" accept=".mp3,.m4a,.m4b,.wav,.cwx,audio/mpeg,audio/mp4,audio/x-m4a,audio/x-m4b,audio/wav" multiple hidden>
           </div>
-          <div class="muted">Drop <code>.mp3</code>, <code>.m4a</code>, <code>.m4b</code>, <code>.wav</code>, or <code>.cwx</code> files here to write to the 32 MiB exFAT card.</div>
+          <p class="muted">Drop MP3, M4A, M4B, WAV or CWX files up to 28 MiB each.</p>
         </div>
+        <p id="sd-status" class="muted" role="status"></p>
         <div id="sd-files" class="muted">Mounting exFAT volume…</div>
-      </div>
-
-      <div class="card">
-        <h2>
-          <span>UART0 / Telemetry Log</span>
-          <button id="btn-clear-log" class="btn-mini" type="button">Clear</button>
-        </h2>
-        <pre id="uart-log"></pre>
-      </div>
+        <div class="sd-footer">
+          <span class="muted">Reloading clears this card.</span>
+          <button id="btn-wipe-sd" class="quiet" type="button">Reset card</button>
+        </div>
+      </section>
+      <details class="panel telemetry">
+        <summary>UART log</summary>
+        <pre id="uart-log" tabindex="0" aria-label="UART log"></pre>
+        <button id="btn-clear-log" class="quiet" type="button">Clear log</button>
+      </details>
     </aside>
   </main>
 
-  <script src="./app.js"></script>
+  <script src="shared.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

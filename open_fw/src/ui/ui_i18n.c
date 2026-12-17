@@ -1,5 +1,5 @@
 /*
- * Zirmeto OpenFW — Internationalization String Tables (17 European Languages)
+ * Zirmeto OpenFW — Internationalization String Tables (18 European Languages)
  *
  * All strings live in .rodata (Quad XIP NOR flash, zero extra SRAM).
  * Concisely worded for the 160x80 landscape TFT display.
@@ -73,6 +73,95 @@ static const char *const k_months[UI_LANG_COUNT][12] = {
     [UI_LANG_RU] = { "Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек" },
 };
 
+/* Integer counts on Home and in the library. Keep the two numbers in a
+ * summary independent: one album can contain several tracks. The shorter
+ * "book" form shares a line with the author count on the 160 px panel. */
+typedef const char *count_words_t[UI_NOUN_COUNT];
+
+static const count_words_t k_counts[UI_LANG_COUNT][2] = {
+    /*                 recording       audiobook        book      author    track      album     chapter */
+    [UI_LANG_EN] = { { "recording", "audiobook", "book", "author", "track", "album", "chapter" },
+                     { "recordings", "audiobooks", "books", "authors", "tracks", "albums", "chapters" } },
+    [UI_LANG_IT] = { { "registrazione", "audiolibro", "libro", "autore", "brano", "album", "capitolo" },
+                     { "registrazioni", "audiolibri", "libri", "autori", "brani", "album", "capitoli" } },
+    [UI_LANG_FR] = { { "enregistr.", "livre audio", "livre", "auteur", "titre", "album", "chapitre" },
+                     { "enregistr.", "livres audio", "livres", "auteurs", "titres", "albums", "chapitres" } },
+    [UI_LANG_ES] = { { "grabación", "audiolibro", "libro", "autor", "pista", "álbum", "capítulo" },
+                     { "grabaciones", "audiolibros", "libros", "autores", "pistas", "álbumes", "capítulos" } },
+    [UI_LANG_DE] = { { "Aufnahme", "Hörbuch", "Buch", "Autor", "Titel", "Album", "Kapitel" },
+                     { "Aufnahmen", "Hörbücher", "Bücher", "Autoren", "Titel", "Alben", "Kapitel" } },
+    [UI_LANG_NL] = { { "opname", "luisterboek", "boek", "auteur", "nummer", "album", "hoofdstuk" },
+                     { "opnames", "luisterboeken", "boeken", "auteurs", "nummers", "albums", "hoofdstukken" } },
+    [UI_LANG_DA] = { { "optagelse", "lydbog", "bog", "forfatter", "nummer", "album", "kapitel" },
+                     { "optagelser", "lydbøger", "bøger", "forf.", "numre", "album", "kapitler" } },
+    [UI_LANG_PL] = { { "nagranie", "audiobook", "książka", "autor", "utwór", "album", "rozdział" },
+                     { "nagrań", "audiobooków", "książek", "aut.", "utworów", "alb.", "rozdz." } },
+    [UI_LANG_SK] = { { "nahrávka", "audiokniha", "kniha", "autor", "skladba", "album", "kapitola" },
+                     { "nahrávok", "audiokníh", "kníh", "aut.", "skladieb", "alb.", "kapitol" } },
+    [UI_LANG_SL] = { { "posnetek", "zvočna knjiga", "knjiga", "avtor", "skladba", "album", "poglavje" },
+                     { "posnetkov", "zvočnih knjig", "knjig", "avt.", "skladb", "alb.", "poglavij" } },
+    [UI_LANG_SV] = { { "inspelning", "ljudbok", "bok", "författare", "spår", "album", "kapitel" },
+                     { "inspelningar", "ljudböcker", "böcker", "förf.", "spår", "album", "kapitel" } },
+    [UI_LANG_FI] = { { "äänite", "äänikirja", "kirja", "tekijä", "raita", "albumi", "luku" },
+                     { "äänitettä", "äänikirjaa", "kirjaa", "tek.", "raitaa", "alb.", "lukua" } },
+    [UI_LANG_CS] = { { "nahrávka", "audiokniha", "kniha", "autor", "skladba", "album", "kapitola" },
+                     { "nahrávek", "audioknih", "knih", "aut.", "skladeb", "alb.", "kapitol" } },
+    [UI_LANG_ET] = { { "salvestis", "audioraamat", "raamat", "autor", "lugu", "album", "peatükk" },
+                     { "salvestist", "audioraamatut", "raam.", "aut.", "lugu", "alb.", "peatükki" } },
+    [UI_LANG_HU] = { { "felvétel", "hangoskönyv", "könyv", "szerző", "szám", "album", "fejezet" },
+                     { "felvétel", "hangoskönyv", "könyv", "szer.", "szám", "alb.", "fejezet" } },
+    [UI_LANG_BG] = { { "запис", "аудиокнига", "книга", "автор", "песен", "албум", "глава" },
+                     { "записа", "аудиокниги", "книги", "авт.", "песни", "алб.", "глави" } },
+    [UI_LANG_RO] = { { "înregistrare", "audiobook", "carte", "autor", "piesă", "album", "capitol" },
+                     { "înregistrări", "audiobookuri", "cărți", "aut.", "piese", "alb.", "capitole" } },
+    [UI_LANG_RU] = { { "запись", "аудиокнига", "книга", "автор", "трек", "альбом", "глава" },
+                     { "записей", "аудиокниг", "книг", "авт.", "треков", "алб.", "глав" } },
+};
+
+/* CLDR cardinal rules for the nonnegative integers the recorder displays.
+ * Only store extra forms for languages that use them. */
+const char *ui_count_word(uint8_t lang, ui_noun_t noun, uint32_t count)
+{
+    static const count_words_t pl_few = { "nagrania", "audiobooki", "książki", "aut.", "utwory", "alb.", "rozdz." };
+    static const count_words_t cs_sk_few = { "nahrávky", "audioknihy", "knihy", "aut.", "skladby", "alb.", "kapitoly" };
+    static const count_words_t sl_two = { "posnetka", "zvočni knjigi", "knjigi", "avt.", "skladbi", "alb.", "poglavji" };
+    static const count_words_t sl_few = { "posnetki", "zvočne knjige", "knjige", "avt.", "skladbe", "alb.", "poglavja" };
+    static const count_words_t ru_few = { "записи", "аудиокниги", "книги", "авт.", "трека", "алб.", "главы" };
+    static const count_words_t ro_other = { "de înregistrări", "de audiobookuri", "de cărți", "de aut.", "de piese", "de alb.", "de capitole" };
+
+    if ((unsigned)noun >= UI_NOUN_COUNT) return "";
+    if (lang >= UI_LANG_COUNT) lang = UI_LANG_EN;
+    uint32_t last = count % 10u, pair = count % 100u;
+    int one = count == 1u;
+    switch (lang) {
+    case UI_LANG_FR:
+        one = count <= 1u;
+        break;
+    case UI_LANG_RU:
+    case UI_LANG_PL:
+        if (lang == UI_LANG_RU) one = last == 1u && pair != 11u;
+        if (last >= 2u && last <= 4u && (pair < 12u || pair > 14u)) {
+            return lang == UI_LANG_RU ? ru_few[noun] : pl_few[noun];
+        }
+        break;
+    case UI_LANG_CS:
+    case UI_LANG_SK:
+        if (count >= 2u && count <= 4u) return cs_sk_few[noun];
+        break;
+    case UI_LANG_SL:
+        one = pair == 1u;
+        if (pair == 2u) return sl_two[noun];
+        if (pair == 3u || pair == 4u) return sl_few[noun];
+        break;
+    case UI_LANG_RO:
+        if (count && (pair == 0u || pair >= 20u)) return ro_other[noun];
+        break;
+    default:
+        break;
+    }
+    return k_counts[lang][one ? 0 : 1][noun];
+}
+
 static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
     /* =====================================================================
      * 0: English
@@ -94,11 +183,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Nothing played yet",
         [UI_STR_RESUME_AT_FMT]     = "Resume at %s",
         [UI_STR_PLAY_FROM_START]   = "Play from start",
-        [UI_STR_RECORDING_ONE]     = "recording",
-        [UI_STR_RECORDING_MANY]    = "recordings",
         [UI_STR_AUDIOBOOKS]        = "Audiobooks",
-        [UI_STR_BOOK_ONE]          = "audiobook",
-        [UI_STR_BOOK_MANY]         = "audiobooks",
         [UI_STR_GAIN]              = "Gain",
         [UI_STR_VOR_ON]            = "Voice trigger on",
         [UI_STR_VOR_OFF]           = "Voice trigger off",
@@ -185,7 +270,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK to mount as USB drive",
         [UI_STR_DESC_USB_PLUG]     = "Plug in USB cable first",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Storage %u.%u GB · %uh left",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Storage %s · %s left",
         [UI_STR_ABOUT_BATT_FMT]    = "Battery %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Hold OK Update mode",
         [UI_STR_USB_EJECT]         = "Hold BACK Eject",
@@ -227,13 +312,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "no",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u books · %u authors",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u tracks · %u albums",
         [UI_STR_SHUFFLE_ALL]       = "Shuffle all",
         [UI_STR_OTHER_GROUP]       = "Other",
         [UI_STR_LOOSE_TRACKS]      = "Loose tracks",
-        [UI_STR_CHAPTERS_FMT]      = "%u chapters",
-        [UI_STR_TRACKS_FMT]        = "%u tracks",
         [UI_STR_CH_OF_FMT]         = "ch %u of %u",
         [UI_STR_TRK_OF_FMT]        = "%u of %u",
         [UI_STR_OPEN]              = "Open",
@@ -263,11 +344,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Nessun ascolto",
         [UI_STR_RESUME_AT_FMT]     = "Riprendi da %s",
         [UI_STR_PLAY_FROM_START]   = "Riproduci dall'inizio",
-        [UI_STR_RECORDING_ONE]     = "registrazione",
-        [UI_STR_RECORDING_MANY]    = "registrazioni",
         [UI_STR_AUDIOBOOKS]        = "Audiolibri",
-        [UI_STR_BOOK_ONE]          = "audiolibro",
-        [UI_STR_BOOK_MANY]         = "audiolibri",
         [UI_STR_GAIN]              = "Gain",
         [UI_STR_VOR_ON]            = "Attiv. vocale attiva",
         [UI_STR_VOR_OFF]           = "Attiv. vocale spenta",
@@ -354,7 +431,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK per montare disco USB",
         [UI_STR_DESC_USB_PLUG]     = "Collega prima il cavo USB",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Memoria %u.%u GB · %uh lib.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Memoria %s · %s lib.",
         [UI_STR_ABOUT_BATT_FMT]    = "Batteria %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Tieni OK Aggiornamento",
         [UI_STR_USB_EJECT]         = "Tieni BACK Espelli",
@@ -396,13 +473,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "no",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u libri · %u autori",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u brani · %u album",
         [UI_STR_SHUFFLE_ALL]       = "Riproduci casuale",
         [UI_STR_OTHER_GROUP]       = "Altro",
         [UI_STR_LOOSE_TRACKS]      = "Brani singoli",
-        [UI_STR_CHAPTERS_FMT]      = "%u capitoli",
-        [UI_STR_TRACKS_FMT]        = "%u brani",
         [UI_STR_CH_OF_FMT]         = "cap. %u di %u",
         [UI_STR_TRK_OF_FMT]        = "%u di %u",
         [UI_STR_OPEN]              = "Apri",
@@ -432,11 +505,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Aucune lecture",
         [UI_STR_RESUME_AT_FMT]     = "Reprendre à %s",
         [UI_STR_PLAY_FROM_START]   = "Lire du début",
-        [UI_STR_RECORDING_ONE]     = "enregistr.",
-        [UI_STR_RECORDING_MANY]    = "enregistr.",
         [UI_STR_AUDIOBOOKS]        = "Livres audio",
-        [UI_STR_BOOK_ONE]          = "livre audio",
-        [UI_STR_BOOK_MANY]         = "livres audio",
         [UI_STR_GAIN]              = "Gain",
         [UI_STR_VOR_ON]            = "Détection vocale active",
         [UI_STR_VOR_OFF]           = "Détection vocale inactive",
@@ -523,7 +592,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK pour disque USB",
         [UI_STR_DESC_USB_PLUG]     = "Branchez le câble USB",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Stockage %u.%u GB · %uh lib.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Stockage %s · %s lib.",
         [UI_STR_ABOUT_BATT_FMT]    = "Batterie %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Tenir OK Mise à jour",
         [UI_STR_USB_EJECT]         = "Tenir BACK Éjecter",
@@ -565,13 +634,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "non",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u livres · %u auteurs",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u titres · %u albums",
         [UI_STR_SHUFFLE_ALL]       = "Lecture aléatoire",
         [UI_STR_OTHER_GROUP]       = "Autres",
         [UI_STR_LOOSE_TRACKS]      = "Titres isolés",
-        [UI_STR_CHAPTERS_FMT]      = "%u chapitres",
-        [UI_STR_TRACKS_FMT]        = "%u titres",
         [UI_STR_CH_OF_FMT]         = "ch. %u sur %u",
         [UI_STR_TRK_OF_FMT]        = "%u sur %u",
         [UI_STR_OPEN]              = "Ouvrir",
@@ -601,11 +666,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Nada reproducido",
         [UI_STR_RESUME_AT_FMT]     = "Seguir en %s",
         [UI_STR_PLAY_FROM_START]   = "Desde el inicio",
-        [UI_STR_RECORDING_ONE]     = "grabación",
-        [UI_STR_RECORDING_MANY]    = "grabaciones",
         [UI_STR_AUDIOBOOKS]        = "Audiolibros",
-        [UI_STR_BOOK_ONE]          = "audiolibro",
-        [UI_STR_BOOK_MANY]         = "audiolibros",
         [UI_STR_GAIN]              = "Gan.",
         [UI_STR_VOR_ON]            = "Act. por voz sí",
         [UI_STR_VOR_OFF]           = "Act. por voz no",
@@ -692,7 +753,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK para disco USB",
         [UI_STR_DESC_USB_PLUG]     = "Conecta el cable USB",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Memoria %u.%u GB · %uh lib.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Memoria %s · %s lib.",
         [UI_STR_ABOUT_BATT_FMT]    = "Batería %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Mant. OK Actualizar",
         [UI_STR_USB_EJECT]         = "Mant. BACK Expulsar",
@@ -734,13 +795,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "no",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u libros · %u autores",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u pistas · %u álbumes",
         [UI_STR_SHUFFLE_ALL]       = "Aleatorio",
         [UI_STR_OTHER_GROUP]       = "Otros",
         [UI_STR_LOOSE_TRACKS]      = "Pistas sueltas",
-        [UI_STR_CHAPTERS_FMT]      = "%u capítulos",
-        [UI_STR_TRACKS_FMT]        = "%u pistas",
         [UI_STR_CH_OF_FMT]         = "cap. %u de %u",
         [UI_STR_TRK_OF_FMT]        = "%u de %u",
         [UI_STR_OPEN]              = "Abrir",
@@ -770,11 +827,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Noch nichts gespielt",
         [UI_STR_RESUME_AT_FMT]     = "Weiter ab %s",
         [UI_STR_PLAY_FROM_START]   = "Ab Anfang spielen",
-        [UI_STR_RECORDING_ONE]     = "Aufnahme",
-        [UI_STR_RECORDING_MANY]    = "Aufnahmen",
         [UI_STR_AUDIOBOOKS]        = "Hörbücher",
-        [UI_STR_BOOK_ONE]          = "Hörbuch",
-        [UI_STR_BOOK_MANY]         = "Hörbücher",
         [UI_STR_GAIN]              = "Pegel",
         [UI_STR_VOR_ON]            = "Sprachstart ein",
         [UI_STR_VOR_OFF]           = "Sprachstart aus",
@@ -861,7 +914,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK für USB-Laufwerk",
         [UI_STR_DESC_USB_PLUG]     = "Zuerst USB-Kabel einstecken",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Speicher %u.%u GB · %uh frei",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Speicher %s · %s frei",
         [UI_STR_ABOUT_BATT_FMT]    = "Akku %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "OK halten Update-Modus",
         [UI_STR_USB_EJECT]         = "BACK halten Auswurf",
@@ -903,13 +956,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nein",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u Bücher · %u Autoren",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u Titel · %u Alben",
         [UI_STR_SHUFFLE_ALL]       = "Zufallswiedergabe",
         [UI_STR_OTHER_GROUP]       = "Sonstige",
         [UI_STR_LOOSE_TRACKS]      = "Einzeltitel",
-        [UI_STR_CHAPTERS_FMT]      = "%u Kapitel",
-        [UI_STR_TRACKS_FMT]        = "%u Titel",
         [UI_STR_CH_OF_FMT]         = "Kap. %u von %u",
         [UI_STR_TRK_OF_FMT]        = "%u von %u",
         [UI_STR_OPEN]              = "Öffnen",
@@ -939,11 +988,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Niets afgespeeld",
         [UI_STR_RESUME_AT_FMT]     = "Hervat op %s",
         [UI_STR_PLAY_FROM_START]   = "Speel vanaf begin",
-        [UI_STR_RECORDING_ONE]     = "opname",
-        [UI_STR_RECORDING_MANY]    = "opnames",
         [UI_STR_AUDIOBOOKS]        = "Luisterboeken",
-        [UI_STR_BOOK_ONE]          = "luisterboek",
-        [UI_STR_BOOK_MANY]         = "luisterboeken",
         [UI_STR_GAIN]              = "Gain",
         [UI_STR_VOR_ON]            = "Spraakstart aan",
         [UI_STR_VOR_OFF]           = "Spraakstart uit",
@@ -1030,7 +1075,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK voor USB-schijf",
         [UI_STR_DESC_USB_PLUG]     = "Sluit eerst USB-kabel aan",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Opslag %u.%u GB · %uh vrij",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Opslag %s · %s vrij",
         [UI_STR_ABOUT_BATT_FMT]    = "Accu %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Houd OK Updatemodus",
         [UI_STR_USB_EJECT]         = "Houd BACK Uitwerpen",
@@ -1072,13 +1117,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nee",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u boeken · %u auteurs",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u nummers · %u albums",
         [UI_STR_SHUFFLE_ALL]       = "Alles shufflen",
         [UI_STR_OTHER_GROUP]       = "Overig",
         [UI_STR_LOOSE_TRACKS]      = "Losse nummers",
-        [UI_STR_CHAPTERS_FMT]      = "%u hoofdstukken",
-        [UI_STR_TRACKS_FMT]        = "%u nummers",
         [UI_STR_CH_OF_FMT]         = "hfdst %u van %u",
         [UI_STR_TRK_OF_FMT]        = "%u van %u",
         [UI_STR_OPEN]              = "Open",
@@ -1108,11 +1149,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Intet afspillet",
         [UI_STR_RESUME_AT_FMT]     = "Fortsæt ved %s",
         [UI_STR_PLAY_FROM_START]   = "Afspil fra start",
-        [UI_STR_RECORDING_ONE]     = "optagelse",
-        [UI_STR_RECORDING_MANY]    = "optagelser",
         [UI_STR_AUDIOBOOKS]        = "Lydbøger",
-        [UI_STR_BOOK_ONE]          = "lydbog",
-        [UI_STR_BOOK_MANY]         = "lydbøger",
         [UI_STR_GAIN]              = "Gain",
         [UI_STR_VOR_ON]            = "Stemmestart til",
         [UI_STR_VOR_OFF]           = "Stemmestart fra",
@@ -1199,7 +1236,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK for USB-drev",
         [UI_STR_DESC_USB_PLUG]     = "Tilslut USB-kabel først",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Lager %u.%u GB · %uh fri",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Lager %s · %s fri",
         [UI_STR_ABOUT_BATT_FMT]    = "Batteri %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Hold OK Opdatering",
         [UI_STR_USB_EJECT]         = "Hold BACK Skub ud",
@@ -1241,13 +1278,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nej",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u bøger · %u forf.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u numre · %u album",
         [UI_STR_SHUFFLE_ALL]       = "Bland alle",
         [UI_STR_OTHER_GROUP]       = "Andet",
         [UI_STR_LOOSE_TRACKS]      = "Enkelte numre",
-        [UI_STR_CHAPTERS_FMT]      = "%u kapitler",
-        [UI_STR_TRACKS_FMT]        = "%u numre",
         [UI_STR_CH_OF_FMT]         = "kap. %u af %u",
         [UI_STR_TRK_OF_FMT]        = "%u af %u",
         [UI_STR_OPEN]              = "Åbn",
@@ -1277,11 +1310,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Brak odtwarzań",
         [UI_STR_RESUME_AT_FMT]     = "Wznów od %s",
         [UI_STR_PLAY_FROM_START]   = "Odtwórz od początku",
-        [UI_STR_RECORDING_ONE]     = "nagranie",
-        [UI_STR_RECORDING_MANY]    = "nagrań",
         [UI_STR_AUDIOBOOKS]        = "Audiobooki",
-        [UI_STR_BOOK_ONE]          = "audiobook",
-        [UI_STR_BOOK_MANY]         = "audiobooków",
         [UI_STR_GAIN]              = "Wzm.",
         [UI_STR_VOR_ON]            = "Start głosem wł.",
         [UI_STR_VOR_OFF]           = "Start głosem wył.",
@@ -1368,7 +1397,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK aby podłączyć dysk USB",
         [UI_STR_DESC_USB_PLUG]     = "Najpierw podłącz kabel USB",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Pamięć %u.%u GB · %uh wol.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Pamięć %s · %s wol.",
         [UI_STR_ABOUT_BATT_FMT]    = "Bateria %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Trzym. OK Aktualizacja",
         [UI_STR_USB_EJECT]         = "Trzym. BACK Wysuń",
@@ -1410,13 +1439,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nie",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u książek · %u aut.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u utworów · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Losowo wszystko",
         [UI_STR_OTHER_GROUP]       = "Inne",
         [UI_STR_LOOSE_TRACKS]      = "Luźne utwory",
-        [UI_STR_CHAPTERS_FMT]      = "%u rozdz.",
-        [UI_STR_TRACKS_FMT]        = "%u utworów",
         [UI_STR_CH_OF_FMT]         = "rozdz. %u z %u",
         [UI_STR_TRK_OF_FMT]        = "%u z %u",
         [UI_STR_OPEN]              = "Otwórz",
@@ -1446,11 +1471,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Zatiaľ neprehrané",
         [UI_STR_RESUME_AT_FMT]     = "Pokračovať od %s",
         [UI_STR_PLAY_FROM_START]   = "Prehrať od začiatku",
-        [UI_STR_RECORDING_ONE]     = "nahrávka",
-        [UI_STR_RECORDING_MANY]    = "nahrávok",
         [UI_STR_AUDIOBOOKS]        = "Audioknihy",
-        [UI_STR_BOOK_ONE]          = "audiokniha",
-        [UI_STR_BOOK_MANY]         = "audiokníh",
         [UI_STR_GAIN]              = "Zisk",
         [UI_STR_VOR_ON]            = "Hlas. spúšť zap.",
         [UI_STR_VOR_OFF]           = "Hlas. spúšť vyp.",
@@ -1537,7 +1558,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK pre pripojenie USB",
         [UI_STR_DESC_USB_PLUG]     = "Najprv pripoj USB kábel",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Pamäť %u.%u GB · %uh voľ.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Pamäť %s · %s voľ.",
         [UI_STR_ABOUT_BATT_FMT]    = "Batéria %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Drž OK Aktualizácia",
         [UI_STR_USB_EJECT]         = "Drž BACK Vysunúť",
@@ -1579,13 +1600,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nie",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u kníh · %u aut.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u skladieb · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Náhodne všetko",
         [UI_STR_OTHER_GROUP]       = "Ostatné",
         [UI_STR_LOOSE_TRACKS]      = "Voľné skladby",
-        [UI_STR_CHAPTERS_FMT]      = "%u kapitol",
-        [UI_STR_TRACKS_FMT]        = "%u skladieb",
         [UI_STR_CH_OF_FMT]         = "kap. %u z %u",
         [UI_STR_TRK_OF_FMT]        = "%u z %u",
         [UI_STR_OPEN]              = "Otvoriť",
@@ -1615,11 +1632,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Še nič predvajano",
         [UI_STR_RESUME_AT_FMT]     = "Nadaljuj pri %s",
         [UI_STR_PLAY_FROM_START]   = "Predvajaj od začetka",
-        [UI_STR_RECORDING_ONE]     = "posnetek",
-        [UI_STR_RECORDING_MANY]    = "posnetkov",
         [UI_STR_AUDIOBOOKS]        = "Zvočne knjige",
-        [UI_STR_BOOK_ONE]          = "zvočna knjiga",
-        [UI_STR_BOOK_MANY]         = "zvočnih knjig",
         [UI_STR_GAIN]              = "Ojač.",
         [UI_STR_VOR_ON]            = "Glas. zagon vkl.",
         [UI_STR_VOR_OFF]           = "Glas. zagon izkl.",
@@ -1706,7 +1719,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK za USB pogon",
         [UI_STR_DESC_USB_PLUG]     = "Najprej priklopi USB kabel",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Pomnil. %u.%u GB · %uh pr.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Pomnil. %s · %s pr.",
         [UI_STR_ABOUT_BATT_FMT]    = "Baterija %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Drži OK Posodobitev",
         [UI_STR_USB_EJECT]         = "Drži BACK Izvrzi",
@@ -1748,13 +1761,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "ne",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u knjig · %u avt.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u skladb · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Naključno vse",
         [UI_STR_OTHER_GROUP]       = "Drugo",
         [UI_STR_LOOSE_TRACKS]      = "Posamezne",
-        [UI_STR_CHAPTERS_FMT]      = "%u poglavij",
-        [UI_STR_TRACKS_FMT]        = "%u skladb",
         [UI_STR_CH_OF_FMT]         = "pogl. %u od %u",
         [UI_STR_TRK_OF_FMT]        = "%u od %u",
         [UI_STR_OPEN]              = "Odpri",
@@ -1784,11 +1793,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Inget spelat ännu",
         [UI_STR_RESUME_AT_FMT]     = "Fortsätt vid %s",
         [UI_STR_PLAY_FROM_START]   = "Spela från början",
-        [UI_STR_RECORDING_ONE]     = "inspelning",
-        [UI_STR_RECORDING_MANY]    = "inspelningar",
         [UI_STR_AUDIOBOOKS]        = "Ljudböcker",
-        [UI_STR_BOOK_ONE]          = "ljudbok",
-        [UI_STR_BOOK_MANY]         = "ljudböcker",
         [UI_STR_GAIN]              = "Nivå",
         [UI_STR_VOR_ON]            = "Röststart på",
         [UI_STR_VOR_OFF]           = "Röststart av",
@@ -1875,7 +1880,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK för USB-enhet",
         [UI_STR_DESC_USB_PLUG]     = "Anslut USB-kabel först",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Lagring %u.%u GB · %uh kvar",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Lagring %s · %s kvar",
         [UI_STR_ABOUT_BATT_FMT]    = "Batteri %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Håll OK Uppdatering",
         [UI_STR_USB_EJECT]         = "Håll BACK Mata ut",
@@ -1917,13 +1922,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nej",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u böcker · %u förf.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u spår · %u album",
         [UI_STR_SHUFFLE_ALL]       = "Blanda allt",
         [UI_STR_OTHER_GROUP]       = "Övrigt",
         [UI_STR_LOOSE_TRACKS]      = "Enstaka spår",
-        [UI_STR_CHAPTERS_FMT]      = "%u kapitel",
-        [UI_STR_TRACKS_FMT]        = "%u spår",
         [UI_STR_CH_OF_FMT]         = "kap. %u av %u",
         [UI_STR_TRK_OF_FMT]        = "%u av %u",
         [UI_STR_OPEN]              = "Öppna",
@@ -1953,11 +1954,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Ei toistettu vielä",
         [UI_STR_RESUME_AT_FMT]     = "Jatka %s",
         [UI_STR_PLAY_FROM_START]   = "Toista alusta",
-        [UI_STR_RECORDING_ONE]     = "äänite",
-        [UI_STR_RECORDING_MANY]    = "äänitettä",
         [UI_STR_AUDIOBOOKS]        = "Äänikirjat",
-        [UI_STR_BOOK_ONE]          = "äänikirja",
-        [UI_STR_BOOK_MANY]         = "äänikirjaa",
         [UI_STR_GAIN]              = "Taso",
         [UI_STR_VOR_ON]            = "Äänikäynnistys päällä",
         [UI_STR_VOR_OFF]           = "Äänikäynnistys pois",
@@ -2044,7 +2041,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK liitä USB-asema",
         [UI_STR_DESC_USB_PLUG]     = "Liitä USB-kaapeli ensin",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Muisti %u.%u GB · %uh jälj.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Muisti %s · %s jälj.",
         [UI_STR_ABOUT_BATT_FMT]    = "Akku %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Pidä OK Päivitystila",
         [UI_STR_USB_EJECT]         = "Pidä BACK Poista",
@@ -2086,13 +2083,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "ei",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u kirjaa · %u tek.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u raitaa · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Sekoita kaikki",
         [UI_STR_OTHER_GROUP]       = "Muut",
         [UI_STR_LOOSE_TRACKS]      = "Yksittäiset",
-        [UI_STR_CHAPTERS_FMT]      = "%u lukua",
-        [UI_STR_TRACKS_FMT]        = "%u raitaa",
         [UI_STR_CH_OF_FMT]         = "luku %u / %u",
         [UI_STR_TRK_OF_FMT]        = "%u / %u",
         [UI_STR_OPEN]              = "Avaa",
@@ -2122,11 +2115,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Zatím nepřehráno",
         [UI_STR_RESUME_AT_FMT]     = "Pokračovat v %s",
         [UI_STR_PLAY_FROM_START]   = "Přehrát od začátku",
-        [UI_STR_RECORDING_ONE]     = "nahrávka",
-        [UI_STR_RECORDING_MANY]    = "nahrávek",
         [UI_STR_AUDIOBOOKS]        = "Audioknihy",
-        [UI_STR_BOOK_ONE]          = "audiokniha",
-        [UI_STR_BOOK_MANY]         = "audioknih",
         [UI_STR_GAIN]              = "Zisk",
         [UI_STR_VOR_ON]            = "Hlas. spoušť zap.",
         [UI_STR_VOR_OFF]           = "Hlas. spoušť vyp.",
@@ -2213,7 +2202,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK pro připojení USB",
         [UI_STR_DESC_USB_PLUG]     = "Nejprve připoj USB kabel",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Paměť %u.%u GB · %uh vol.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Paměť %s · %s vol.",
         [UI_STR_ABOUT_BATT_FMT]    = "Baterie %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Drž OK Aktualizace",
         [UI_STR_USB_EJECT]         = "Drž BACK Vysunout",
@@ -2255,13 +2244,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "ne",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u knih · %u aut.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u skladeb · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Náhodně vše",
         [UI_STR_OTHER_GROUP]       = "Ostatní",
         [UI_STR_LOOSE_TRACKS]      = "Volné skladby",
-        [UI_STR_CHAPTERS_FMT]      = "%u kapitol",
-        [UI_STR_TRACKS_FMT]        = "%u skladeb",
         [UI_STR_CH_OF_FMT]         = "kap. %u z %u",
         [UI_STR_TRK_OF_FMT]        = "%u z %u",
         [UI_STR_OPEN]              = "Otevřít",
@@ -2291,11 +2276,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Midagi pole mängitud",
         [UI_STR_RESUME_AT_FMT]     = "Jätka %s",
         [UI_STR_PLAY_FROM_START]   = "Mängi algusest",
-        [UI_STR_RECORDING_ONE]     = "salvestis",
-        [UI_STR_RECORDING_MANY]    = "salvestist",
         [UI_STR_AUDIOBOOKS]        = "Audioraamatud",
-        [UI_STR_BOOK_ONE]          = "audioraamat",
-        [UI_STR_BOOK_MANY]         = "audioraamatut",
         [UI_STR_GAIN]              = "Tase",
         [UI_STR_VOR_ON]            = "Häälkäivitus sees",
         [UI_STR_VOR_OFF]           = "Häälkäivitus väljas",
@@ -2382,7 +2363,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK USB-ketta jaoks",
         [UI_STR_DESC_USB_PLUG]     = "Ühenda enne USB-kaabel",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Mälu %u.%u GB · %uh vaba",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Mälu %s · %s vaba",
         [UI_STR_ABOUT_BATT_FMT]    = "Aku %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Hoia OK Uuendusrežiim",
         [UI_STR_USB_EJECT]         = "Hoia BACK Väljuta",
@@ -2424,13 +2405,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "ei",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u raam. · %u aut.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u lugu · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Sega kõik",
         [UI_STR_OTHER_GROUP]       = "Muu",
         [UI_STR_LOOSE_TRACKS]      = "Üksikud lood",
-        [UI_STR_CHAPTERS_FMT]      = "%u peatükki",
-        [UI_STR_TRACKS_FMT]        = "%u lugu",
         [UI_STR_CH_OF_FMT]         = "ptk %u / %u",
         [UI_STR_TRK_OF_FMT]        = "%u / %u",
         [UI_STR_OPEN]              = "Ava",
@@ -2460,11 +2437,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Még nincs lejátszás",
         [UI_STR_RESUME_AT_FMT]     = "Folytatás %s",
         [UI_STR_PLAY_FROM_START]   = "Lejátszás elölről",
-        [UI_STR_RECORDING_ONE]     = "felvétel",
-        [UI_STR_RECORDING_MANY]    = "felvétel",
         [UI_STR_AUDIOBOOKS]        = "Hangoskönyvek",
-        [UI_STR_BOOK_ONE]          = "hangoskönyv",
-        [UI_STR_BOOK_MANY]         = "hangoskönyv",
         [UI_STR_GAIN]              = "Erős.",
         [UI_STR_VOR_ON]            = "Hangindítás be",
         [UI_STR_VOR_OFF]           = "Hangindítás ki",
@@ -2551,13 +2524,13 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK USB meghajtóhoz",
         [UI_STR_DESC_USB_PLUG]     = "Előbb csatl. az USB kábelt",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Tár %u.%u GB · %uh szab.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Tár %s · %s szab.",
         [UI_STR_ABOUT_BATT_FMT]    = "Akku %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Tart OK Frissítés mód",
         [UI_STR_USB_EJECT]         = "Tart BACK Kiadás",
         [UI_STR_BT_SYNC]           = "Bluetooth szink.",
         [UI_STR_BT_WAITING]        = "Telefonra vár…",
-        [UI_STR_BT_OPEN_APP]       = "Nyisd meg az appot",
+        [UI_STR_BT_OPEN_APP]       = "Zirmeto megnyitása",
         [UI_STR_BT_CONNECTED_FMT]  = "✓ Csatlakozva · %s",
         [UI_STR_PHONE]             = "Telefon",
         [UI_STR_BT_FOOTER]         = "BACK Szink. leáll.",
@@ -2593,13 +2566,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nem",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u könyv · %u szer.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u szám · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Összes keverése",
         [UI_STR_OTHER_GROUP]       = "Egyéb",
         [UI_STR_LOOSE_TRACKS]      = "Önálló számok",
-        [UI_STR_CHAPTERS_FMT]      = "%u fejezet",
-        [UI_STR_TRACKS_FMT]        = "%u szám",
         [UI_STR_CH_OF_FMT]         = "%u / %u fej.",
         [UI_STR_TRK_OF_FMT]        = "%u / %u",
         [UI_STR_OPEN]              = "Megnyit",
@@ -2629,11 +2598,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Няма пуснат файл",
         [UI_STR_RESUME_AT_FMT]     = "Продължи от %s",
         [UI_STR_PLAY_FROM_START]   = "Пусни от начало",
-        [UI_STR_RECORDING_ONE]     = "запис",
-        [UI_STR_RECORDING_MANY]    = "записа",
         [UI_STR_AUDIOBOOKS]        = "Аудиокниги",
-        [UI_STR_BOOK_ONE]          = "аудиокнига",
-        [UI_STR_BOOK_MANY]         = "аудиокниги",
         [UI_STR_GAIN]              = "Усил.",
         [UI_STR_VOR_ON]            = "Гласов старт вкл.",
         [UI_STR_VOR_OFF]           = "Гласов старт изкл.",
@@ -2720,7 +2685,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK за USB устройство",
         [UI_STR_DESC_USB_PLUG]     = "Първо свържи USB кабел",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Памет %u.%u GB · %uh св.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Памет %s · %s св.",
         [UI_STR_ABOUT_BATT_FMT]    = "Батерия %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Дръж OK Обновяване",
         [UI_STR_USB_EJECT]         = "Дръж BACK Извади",
@@ -2762,13 +2727,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "не",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u книги · %u авт.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u песни · %u алб.",
         [UI_STR_SHUFFLE_ALL]       = "Разбъркай всички",
         [UI_STR_OTHER_GROUP]       = "Други",
         [UI_STR_LOOSE_TRACKS]      = "Отделни песни",
-        [UI_STR_CHAPTERS_FMT]      = "%u глави",
-        [UI_STR_TRACKS_FMT]        = "%u песни",
         [UI_STR_CH_OF_FMT]         = "гл. %u от %u",
         [UI_STR_TRK_OF_FMT]        = "%u от %u",
         [UI_STR_OPEN]              = "Отвори",
@@ -2798,11 +2759,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Nimic redat încă",
         [UI_STR_RESUME_AT_FMT]     = "Reia de la %s",
         [UI_STR_PLAY_FROM_START]   = "Redă de la început",
-        [UI_STR_RECORDING_ONE]     = "înregistrare",
-        [UI_STR_RECORDING_MANY]    = "înregistrări",
         [UI_STR_AUDIOBOOKS]        = "Audiobookuri",
-        [UI_STR_BOOK_ONE]          = "audiobook",
-        [UI_STR_BOOK_MANY]         = "audiobookuri",
         [UI_STR_GAIN]              = "Gain",
         [UI_STR_VOR_ON]            = "Activare vocală pornită",
         [UI_STR_VOR_OFF]           = "Activare vocală oprită",
@@ -2889,7 +2846,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK pentru disc USB",
         [UI_STR_DESC_USB_PLUG]     = "Conectează cablul USB",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Stocare %u.%u GB · %uh lib.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Stocare %s · %s lib.",
         [UI_STR_ABOUT_BATT_FMT]    = "Baterie %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Ține OK Actualizare",
         [UI_STR_USB_EJECT]         = "Ține BACK Scoatere",
@@ -2931,13 +2888,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "nu",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u cărți · %u aut.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u piese · %u alb.",
         [UI_STR_SHUFFLE_ALL]       = "Amestecă tot",
         [UI_STR_OTHER_GROUP]       = "Altele",
         [UI_STR_LOOSE_TRACKS]      = "Piese separate",
-        [UI_STR_CHAPTERS_FMT]      = "%u capitole",
-        [UI_STR_TRACKS_FMT]        = "%u piese",
         [UI_STR_CH_OF_FMT]         = "cap. %u din %u",
         [UI_STR_TRK_OF_FMT]        = "%u din %u",
         [UI_STR_OPEN]              = "Deschide",
@@ -2967,11 +2920,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_NOTHING_PLAYED]    = "Ничего не играло",
         [UI_STR_RESUME_AT_FMT]     = "Продолжить с %s",
         [UI_STR_PLAY_FROM_START]   = "Играть с начала",
-        [UI_STR_RECORDING_ONE]     = "запись",
-        [UI_STR_RECORDING_MANY]    = "записей",
         [UI_STR_AUDIOBOOKS]        = "Аудиокниги",
-        [UI_STR_BOOK_ONE]          = "аудиокнига",
-        [UI_STR_BOOK_MANY]         = "аудиокниг",
         [UI_STR_GAIN]              = "Усил.",
         [UI_STR_VOR_ON]            = "Старт по голосу вкл.",
         [UI_STR_VOR_OFF]           = "Старт по голосу выкл.",
@@ -3058,7 +3007,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_DESC_USB_MOUNT]    = "OK для режима USB-диска",
         [UI_STR_DESC_USB_PLUG]     = "Сначала подключи USB",
 
-        [UI_STR_ABOUT_STORAGE_FMT] = "Память %u.%u GB · %uh св.",
+        [UI_STR_ABOUT_STORAGE_FMT] = "Память %s · %s св.",
         [UI_STR_ABOUT_BATT_FMT]    = "Батарея %u.%02u V · %u%%",
         [UI_STR_ABOUT_FOOTER]      = "Удерж. OK Обновление",
         [UI_STR_USB_EJECT]         = "Удерж. BACK Извлечь",
@@ -3100,13 +3049,9 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_HSP_PLUG_NO]       = "нет",
 #endif
 
-        [UI_STR_BOOKS_AUTHORS_FMT] = "%u книг · %u авт.",
-        [UI_STR_MUSIC_STATS_FMT]   = "%u треков · %u алб.",
         [UI_STR_SHUFFLE_ALL]       = "Перемешать всё",
         [UI_STR_OTHER_GROUP]       = "Другое",
         [UI_STR_LOOSE_TRACKS]      = "Отдельные треки",
-        [UI_STR_CHAPTERS_FMT]      = "%u глав",
-        [UI_STR_TRACKS_FMT]        = "%u треков",
         [UI_STR_CH_OF_FMT]         = "гл. %u из %u",
         [UI_STR_TRK_OF_FMT]        = "%u из %u",
         [UI_STR_OPEN]              = "Открыть",

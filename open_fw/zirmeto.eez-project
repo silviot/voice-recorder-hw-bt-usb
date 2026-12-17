@@ -94,8 +94,8 @@
         }
       },
       {
-        "objID": "4ad6da34-72c5-50fe-97d7-d02f6e96509d",
-        "name": "st_prog_cyan",
+        "objID": "6e3b6878-ffb1-58dc-9f48-972676db2860",
+        "name": "st_prog_transfer",
         "definition": {
           "MAIN": {
             "DEFAULT": {
@@ -154,8 +154,8 @@
         }
       },
       {
-        "objID": "0ea3d7b4-eb94-5fdd-b8fb-58c89c687012",
-        "name": "st_prog_white",
+        "objID": "4b11762c-006c-5051-be36-f432dbd395a2",
+        "name": "st_prog_ink",
         "definition": {
           "MAIN": {
             "DEFAULT": {
@@ -253,7 +253,7 @@
         {
           "objID": "efeac401-ce49-57f2-ad65-b43641592de8",
           "fileName": "ui.c",
-          "template": "#include \"ui.h\"\n#include \"ui_port.h\"\n#include \"images.h\"\n\nstatic int16_t currentScreen = -1;\n\nstatic lv_obj_t *getLvglObjectFromIndex(int32_t index) {\n    if (index < 0) {\n        return 0;\n    }\n    return ((lv_obj_t **)&objects)[index];\n}\n\nvoid loadScreen(enum ScreensEnum screenId) {\n    int16_t nextScreen = (int16_t)(screenId - 1);\n    if (nextScreen == currentScreen && getLvglObjectFromIndex(currentScreen) != 0) {\n        return;\n    }\n\n    enum ScreensEnum prevId = (currentScreen >= 0)\n        ? (enum ScreensEnum)(currentScreen + 1)\n        : (enum ScreensEnum)0;\n\n    if (currentScreen >= 0) {\n        delete_screen_by_id(prevId);\n    }\n    currentScreen = nextScreen;\n    create_screen_by_id(screenId);\n    lv_obj_t *screen = getLvglObjectFromIndex(currentScreen);\n    if (screen) {\n        lv_screen_load(screen);\n    }\n}\n\nvoid ui_init(void) {\n    loadScreen(SCREEN_ID_HOME);\n}\n\nvoid ui_tick(void) {\n    if (currentScreen >= 0) {\n        tick_screen(currentScreen);\n    }\n}\n"
+          "template": "#include \"ui.h\"\n#include \"ui_port.h\"\n#include \"images.h\"\n\nstatic int16_t currentScreen = -1;\n\nstatic lv_obj_t *getLvglObjectFromIndex(int32_t index) {\n    const int32_t count = (int32_t)(_SCREEN_ID_LAST - _SCREEN_ID_FIRST + 1);\n    if (index < 0 || index >= count) {\n        return 0;\n    }\n    return ((lv_obj_t **)&objects)[index];\n}\n\nvoid loadScreen(enum ScreensEnum screenId) {\n    if (screenId < _SCREEN_ID_FIRST || screenId > _SCREEN_ID_LAST) {\n        return;\n    }\n\n    int16_t nextScreen = (int16_t)(screenId - 1);\n    if (nextScreen == currentScreen && getLvglObjectFromIndex(currentScreen) != 0) {\n        return;\n    }\n\n    enum ScreensEnum prevId = (currentScreen >= 0)\n        ? (enum ScreensEnum)(currentScreen + 1)\n        : (enum ScreensEnum)0;\n    lv_obj_t *bootScreen = (currentScreen < 0) ? lv_screen_active() : 0;\n\n    /* Always delete the previous screen before building the next so target and\n     * ASan/UBSan host tests share an identical single-screen TLSF heap footprint. */\n    if (currentScreen >= 0) {\n        delete_screen_by_id(prevId);\n        currentScreen = -1;\n    } else if (bootScreen) {\n        lv_obj_delete(bootScreen);\n    }\n\n    lv_obj_t *screen = getLvglObjectFromIndex(nextScreen);\n    if (!screen) {\n        lv_obj_enable_style_refresh(false);\n        create_screen_by_id(screenId);\n        lv_obj_enable_style_refresh(true);\n        screen = getLvglObjectFromIndex(nextScreen);\n        if (screen) {\n            lv_obj_refresh_style(screen, LV_PART_ANY, LV_STYLE_PROP_ANY);\n        }\n    }\n\n    if (screen) {\n        currentScreen = nextScreen;\n        lv_screen_load(screen);\n    } else {\n        currentScreen = -1;\n    }\n}\n\nvoid ui_init(void) {\n    loadScreen(SCREEN_ID_HOME);\n}\n\nvoid ui_tick(void) {\n    if (currentScreen >= 0) {\n        tick_screen(currentScreen);\n    }\n}\n"
         }
       ],
       "destinationFolder": "src/ui/eez",
@@ -521,7 +521,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -595,7 +595,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -1660,7 +1660,7 @@
               "customOutputs": [],
               "style": {
                 "objID": "a5665c62-5420-54ba-9285-e0569c574543",
-                "useStyle": "st_prog_cyan",
+                "useStyle": "st_prog_transfer",
                 "conditionalStyles": [],
                 "childStyles": []
               },
@@ -1728,7 +1728,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#83cddf",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -2345,7 +2345,7 @@
                 }
               },
               "identifier": "home_detail_5_1",
-              "text": "Device name HW_76",
+              "text": "Device name Zirmeto_1D",
               "textType": "literal",
               "longMode": "DOT",
               "recolor": false
@@ -2457,7 +2457,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -2504,7 +2504,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -2551,7 +2551,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -2598,7 +2598,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#ffffff",
                       "text_align": "RIGHT"
                     }
                   }
@@ -2645,7 +2645,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -2719,7 +2719,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#ffffff",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -2750,7 +2750,7 @@
                       "bg_color": "#c01c28",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#b6b0a7"
+                      "border_color": "#ffffff"
                     }
                   }
                 }
@@ -2797,7 +2797,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#b6b0a7",
+                      "bg_color": "#ffffff",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -3985,7 +3985,7 @@
               "customOutputs": [],
               "style": {
                 "objID": "63c96ca8-f27f-5c93-83e5-e6f696f9cc81",
-                "useStyle": "st_prog_cyan",
+                "useStyle": "st_prog_ink",
                 "conditionalStyles": [],
                 "childStyles": []
               },
@@ -4383,7 +4383,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -4861,7 +4861,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#110c08",
                       "text_align": "LEFT"
                     }
                   }
@@ -4908,7 +4908,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#110c08",
                       "text_align": "RIGHT"
                     }
                   }
@@ -4955,7 +4955,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#110c08",
                       "text_align": "LEFT"
                     }
                   }
@@ -5029,7 +5029,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#110c08",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -5060,7 +5060,7 @@
                       "bg_color": "#49ba71",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#b6b0a7"
+                      "border_color": "#110c08"
                     }
                   }
                 }
@@ -5107,7 +5107,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#b6b0a7",
+                      "bg_color": "#110c08",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -5718,7 +5718,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -5895,7 +5895,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#83cddf",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -5939,7 +5939,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -5991,7 +5991,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#766f66",
+                      "bg_color": "#352f2a",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -6235,7 +6235,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#83cddf",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6279,7 +6279,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -6331,7 +6331,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#766f66",
+                      "bg_color": "#352f2a",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -6575,7 +6575,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#83cddf",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6619,7 +6619,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -6671,7 +6671,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#766f66",
+                      "bg_color": "#352f2a",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -6852,6 +6852,55 @@
             }
           },
           "identifier": "files_row_2"
+        },
+        {
+          "objID": "d7e7f5d1-3bdb-56b7-b678-9b736397bf6a",
+          "type": "LVGLPanelWidget",
+          "left": 0,
+          "top": 19,
+          "width": 2,
+          "height": 8,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "7b080aac-8947-5e82-a544-ebe98f512d55",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "626056c1-b593-50f5-9447-2373f101d615",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "border_width": 0,
+                  "pad_top": 0,
+                  "pad_bottom": 0,
+                  "pad_left": 0,
+                  "pad_right": 0,
+                  "bg_color": "#eee8dd",
+                  "bg_opa": 255,
+                  "radius": 1
+                }
+              }
+            }
+          },
+          "identifier": "files_focus_mark"
         },
         {
           "objID": "b1ac8970-d6ea-5756-8c8a-40c52bb26b2d",
@@ -7341,7 +7390,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -7677,7 +7726,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -7724,7 +7773,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -7939,7 +7988,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -8190,7 +8239,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#83cddf",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 255,
                   "radius": 6
                 }
@@ -8394,7 +8443,7 @@
           "customOutputs": [],
           "style": {
             "objID": "d8b4cb4b-ca93-57bc-8e4f-07fc6242b9ac",
-            "useStyle": "st_prog_cyan",
+            "useStyle": "st_prog_ink",
             "conditionalStyles": [],
             "childStyles": []
           },
@@ -8549,7 +8598,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -8648,7 +8697,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#83cddf",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -8692,7 +8741,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -8792,7 +8841,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#83cddf",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -8863,7 +8912,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -8993,7 +9042,7 @@
           "customOutputs": [],
           "style": {
             "objID": "d9e42ab8-fc07-5ba3-b9df-32e829fc2749",
-            "useStyle": "st_prog_cyan",
+            "useStyle": "st_prog_ink",
             "conditionalStyles": [],
             "childStyles": []
           },
@@ -9873,7 +9922,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -9920,7 +9969,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -9967,7 +10016,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -10014,7 +10063,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#ffffff",
                       "text_align": "RIGHT"
                     }
                   }
@@ -10061,7 +10110,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#ffffff",
                       "text_align": "LEFT"
                     }
                   }
@@ -10135,7 +10184,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#ffffff",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -10166,7 +10215,7 @@
                       "bg_color": "#c01c28",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#b6b0a7"
+                      "border_color": "#ffffff"
                     }
                   }
                 }
@@ -10213,7 +10262,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#b6b0a7",
+                      "bg_color": "#ffffff",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -10776,7 +10825,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -10995,7 +11044,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11139,7 +11188,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11283,7 +11332,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11322,6 +11371,55 @@
             }
           },
           "identifier": "set_row_2"
+        },
+        {
+          "objID": "cbfb7483-798e-5dba-9474-47eb0676b170",
+          "type": "LVGLPanelWidget",
+          "left": 0,
+          "top": 19,
+          "width": 2,
+          "height": 8,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "d95cb27b-70cc-5375-b09c-401ba49a5270",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "f7d9a335-d78d-576d-a12f-0a7d0789e497",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "border_width": 0,
+                  "pad_top": 0,
+                  "pad_bottom": 0,
+                  "pad_left": 0,
+                  "pad_right": 0,
+                  "bg_color": "#eee8dd",
+                  "bg_opa": 255,
+                  "radius": 1
+                }
+              }
+            }
+          },
+          "identifier": "set_focus_mark"
         },
         {
           "objID": "1000988a-e34c-5ecd-afa4-a8e9dc709dc8",
@@ -11742,7 +11840,7 @@
                 }
               },
               "identifier": "about_bar_l",
-              "text": "About",
+              "text": "\ue008 About",
               "textType": "literal",
               "longMode": "CLIP",
               "recolor": false
@@ -11950,7 +12048,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -12333,7 +12431,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -12380,7 +12478,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -12595,7 +12693,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -12738,7 +12836,7 @@
               "left": 0,
               "top": 5,
               "width": 30,
-              "height": 16,
+              "height": 20,
               "leftUnit": "px",
               "topUnit": "px",
               "widthUnit": "px",
@@ -12767,14 +12865,14 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
                 }
               },
               "identifier": "usb_badge_lbl",
-              "text": "USB",
+              "text": "\ue009",
               "textType": "literal",
               "longMode": "CLIP",
               "recolor": false
@@ -12890,7 +12988,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#83cddf",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
@@ -12937,7 +13035,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#fcb700",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
@@ -13385,7 +13483,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -13557,7 +13655,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#83cddf",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -13640,7 +13738,7 @@
             }
           },
           "identifier": "bt_name_lbl",
-          "text": "HW_76",
+          "text": "Zirmeto_1D",
           "textType": "literal",
           "longMode": "CLIP",
           "recolor": false
@@ -13754,7 +13852,7 @@
           "customOutputs": [],
           "style": {
             "objID": "da32011b-7069-5c80-8d01-b635195e9f8c",
-            "useStyle": "st_prog_cyan",
+            "useStyle": "st_prog_transfer",
             "conditionalStyles": [],
             "childStyles": []
           },
@@ -14097,7 +14195,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#49ba71",
                       "text_align": "LEFT"
                     }
                   }
@@ -14171,7 +14269,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#49ba71",
+                          "bg_color": "#eee8dd",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -14465,7 +14563,7 @@
           "customOutputs": [],
           "style": {
             "objID": "0ad34388-aef6-5016-80be-8800e2278286",
-            "useStyle": "st_prog_white",
+            "useStyle": "st_prog_ink",
             "conditionalStyles": [],
             "childStyles": []
           },
@@ -14548,7 +14646,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#000000",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -14599,16 +14697,8 @@
       "name": "pill"
     },
     {
-      "objID": "094254b6-7b93-5baa-99b1-3130e99578b2",
-      "name": "pill_hi"
-    },
-    {
       "objID": "214b0077-ffdf-5a36-aadc-0c6f08961534",
       "name": "off"
-    },
-    {
-      "objID": "5cafda90-12d2-56b4-a708-683f850c3421",
-      "name": "faint"
     },
     {
       "objID": "c055f72f-4168-56e0-9921-c02b7bfb16b6",
@@ -14619,6 +14709,10 @@
       "name": "dim"
     },
     {
+      "objID": "c6893c44-a139-5edc-a087-9e0a7e9d7eaf",
+      "name": "dim_sel"
+    },
+    {
       "objID": "9143fc5d-827e-5051-a66c-91398b0f27ae",
       "name": "text"
     },
@@ -14627,8 +14721,12 @@
       "name": "black"
     },
     {
-      "objID": "965c6014-9871-5bf6-89fb-456d4b2f78e8",
-      "name": "cyan"
+      "objID": "6381604e-bdd4-5bcf-85ad-4ef6ac5cae8e",
+      "name": "highlight"
+    },
+    {
+      "objID": "18ec23a7-b28f-54d1-997b-39f5ded4d73b",
+      "name": "progress"
     },
     {
       "objID": "621492f8-e99a-5864-8c6d-4004a0dc8afb",
@@ -14639,8 +14737,16 @@
       "name": "red_bar"
     },
     {
+      "objID": "7aa6dc64-e1f4-5497-a1ae-9bed0fa5c162",
+      "name": "on_red"
+    },
+    {
       "objID": "6d9dae51-e478-5e29-9fe6-5268b1277354",
       "name": "dred"
+    },
+    {
+      "objID": "c856f336-7b8c-5b91-b3a3-c8406f29100b",
+      "name": "rec_dim"
     },
     {
       "objID": "e10e97a6-1eb2-5c34-94e8-42d5962cf3e2",
@@ -14651,8 +14757,32 @@
       "name": "green"
     },
     {
-      "objID": "4397050f-4581-555f-8c30-9af7db8b258f",
-      "name": "pink"
+      "objID": "59f5dc93-b7fc-51ad-b0d1-92fcdf438b2a",
+      "name": "speaker_0"
+    },
+    {
+      "objID": "20724b43-c452-5bd8-8556-5baf77c0a5ae",
+      "name": "speaker_1"
+    },
+    {
+      "objID": "a97bef22-9c1c-5512-8937-5122bbd30553",
+      "name": "speaker_2"
+    },
+    {
+      "objID": "e86f6b6e-2e2c-5696-8182-5f63953a1775",
+      "name": "speaker_3"
+    },
+    {
+      "objID": "9d36d5dc-8583-5193-b1af-37877d7cf4fd",
+      "name": "speaker_4"
+    },
+    {
+      "objID": "71bb3ae6-a0be-50ba-a4d5-ab795d4a5aaf",
+      "name": "speaker_5"
+    },
+    {
+      "objID": "e51b4a5c-9bc8-5a84-a14e-8913fded2288",
+      "name": "speaker_6"
     }
   ],
   "themes": [
@@ -14664,20 +14794,28 @@
         "#211b16",
         "#27211c",
         "#352f2a",
-        "#524a42",
         "#352f2a",
-        "#766f66",
         "#948f87",
         "#b6b0a7",
         "#eee8dd",
+        "#eee8dd",
         "#110c08",
+        "#352f2a",
         "#83cddf",
         "#ff7b7f",
         "#c01c28",
+        "#ffffff",
         "#3a1a1d",
+        "#c01c28",
         "#fcb700",
         "#49ba71",
-        "#e96cad"
+        "#b8b3ab",
+        "#679cff",
+        "#e96cad",
+        "#09b4bb",
+        "#eb7c33",
+        "#b082f7",
+        "#7fa3c2"
       ]
     }
   ]

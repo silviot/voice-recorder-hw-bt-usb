@@ -5,16 +5,17 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/record/ — Device Recordings &amp; Phone Sync</title>
 <style>
-:root{color-scheme:dark light;--bg:#110c08;--fg:#eee8dd;--mut:#b6b0a7;--bd:#352f2a;--acc:#eee8dd;--card:#211b16}
-@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#211b16;--mut:#615950;--bd:#d9d3ca;--acc:#211b16;--card:#f7f4f0}}
-body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
-h1{margin-top:0;font-size:1.45rem}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+:root{color-scheme:dark light;--bg:#110c08;--fg:#eee8dd;--mut:#b6b0a7;--bd:#352f2a;--card:#211b16}
+@media(prefers-color-scheme:light){:root{--bg:#f7f4f0;--fg:#231c15;--mut:#625952;--bd:#e0ddd9;--card:#fff}}
+body{overflow-wrap:anywhere;font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+h1{margin-top:0;font-size:1.45rem}a{color:var(--fg);text-underline-offset:.2em}
 code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
-code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
+code{padding:.1em .3em}pre{padding:.75rem;white-space:pre-wrap}
 .nav{font-size:.9rem;color:var(--mut);margin-bottom:1rem}
 </style>
 </head>
 <body>
+<main>
 <div class="nav"><a href="../README.html">&larr; Card Overview</a></div>
 <h1><code>/record/</code> — Device Recordings &amp; Phone Sync</h1>
 <p>This folder stores recordings created on the device (<code>REC_0001.wav</code>, …), optional phone-uploaded compressed replacements (<code>REC_0001.mp3</code>), and synced timed transcripts (<code>REC_0001.cwx</code>).</p>
@@ -25,5 +26,6 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 <li><strong>Deletion:</strong> Holding <code>OK</code> on a recording in <strong>Files</strong> deletes the audio file and its matching <code>.cwx</code>.</li>
 </ul>
 <p>To keep external or pre-transcribed audio (such as <code>zirmeto_to_device.py</code> exports) out of Bluetooth phone sync while still showing them in <strong>Recordings</strong>, place them in <a href="../record-ns/README.html"><code>/record-ns/</code></a> instead.</p>
+</main>
 </body>
 </html>

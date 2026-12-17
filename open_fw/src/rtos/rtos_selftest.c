@@ -317,9 +317,10 @@ static void selftest_main(void *arg)
     {
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         extern uint32_t _sbt_data, _ebt_data;
-        extern volatile uint32_t g_bt_data_canary;
+        extern volatile uint16_t g_bt_data_canary;
         uintptr_t a = (uintptr_t)&g_bt_data_canary;
-        int ok = a >= (uintptr_t)&_sbt_data && a < (uintptr_t)&_ebt_data && g_bt_data_canary == 0xB7DA7A11u;
+        int ok = a >= (uintptr_t)&_sbt_data && a + sizeof(g_bt_data_canary) <= (uintptr_t)&_ebt_data
+                 && g_bt_data_canary == 0xB7DAu;
         report(T_BTDATA, ok, (uint32_t)((uintptr_t)&_ebt_data - (uintptr_t)&_sbt_data));
 #else
         report(T_BTDATA, 1, 0u);

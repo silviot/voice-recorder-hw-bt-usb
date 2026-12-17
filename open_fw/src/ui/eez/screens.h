@@ -180,6 +180,7 @@ typedef struct _objects_t {
     lv_obj_t *files_name_2;
     lv_obj_t *files_badge_2;
     lv_obj_t *files_dur_2;
+    lv_obj_t *files_focus_mark;
     lv_obj_t *files_scroll_track;
     lv_obj_t *files_scroll_thumb;
     lv_obj_t *files_footer;
@@ -271,6 +272,7 @@ typedef struct _objects_t {
     lv_obj_t *set_row_2;
     lv_obj_t *set_lbl_2;
     lv_obj_t *set_val_2;
+    lv_obj_t *set_focus_mark;
     lv_obj_t *set_scroll_track;
     lv_obj_t *set_scroll_thumb;
     lv_obj_t *set_foot_desc;

@@ -3,44 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Zirmeto OpenFW — microSD Card Layout</title>
+<title>Zirmeto OpenFW · microSD card</title>
 <style>
-:root{color-scheme:dark light;--bg:#110c08;--fg:#eee8dd;--mut:#b6b0a7;--bd:#352f2a;--acc:#eee8dd;--card:#211b16}
-@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#211b16;--mut:#615950;--bd:#d9d3ca;--acc:#211b16;--card:#f7f4f0}}
-body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
-h1,h2{line-height:1.25;margin-top:1.4em}h1{margin-top:0;font-size:1.5rem}
-a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
-table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.92rem}
-th,td{border:1px solid var(--bd);padding:.5rem .65rem;text-align:left;vertical-align:top}
-th{background:var(--card)}
-code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
-code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
-.note{padding:.7rem .9rem;border-left:3px solid var(--acc);background:var(--card);margin:1rem 0}
+:root{color-scheme:dark light;--bg:#110c08;--fg:#eee8dd;--mut:#b6b0a7;--bd:#352f2a;--card:#211b16}
+@media(prefers-color-scheme:light){:root{--bg:#f7f4f0;--fg:#231c15;--mut:#625952;--bd:#e0ddd9;--card:#fff}}
+body{font:15px/1.55 system-ui,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg);overflow-wrap:anywhere}
+h1,h2{line-height:1.25;font-size:1.2rem;margin-top:1.5em}h1{font-size:1.5rem;margin:0}
+a{color:inherit;text-underline-offset:.2em;font:600 1em ui-monospace,monospace}
+dl{display:grid;grid-template-columns:10rem 1fr;border-bottom:1px solid var(--bd)}
+dt,dd{margin:0;padding:1rem 0;border-top:1px solid var(--bd)}
+small{display:block;color:var(--mut);margin-top:.25rem}
+@media(max-width:36rem){dl{display:block}dt{display:flex;justify-content:space-between;padding-bottom:.25rem}dd{border:0;padding-top:0}}
+code,pre{font: .9em/1.55 ui-monospace,monospace;background:var(--card);border-radius:5px;padding:.1em .3em}
+pre{padding:.75rem;white-space:pre-wrap}
 </style>
 </head>
 <body>
-<h1>Zirmeto OpenFW — microSD Card Layout</h1>
-<p>In Zirmeto OpenFW, <strong>the top-level folder decides how audio behaves</strong>. Books remember each chapter; Recordings use the Home bookmark (an optional <code>.autoplay</code> file enables per-file memory and folder advance); Music remembers the track or shuffle cursor, not elapsed time.</p>
-<table>
-<thead><tr><th>Folder</th><th>Home Tile</th><th>Playback &amp; Resume</th><th>Delete (Hold OK)</th><th>Phone +XREC</th></tr></thead>
-<tbody>
-<tr><td><a href="record/README.html"><code>/record/</code></a></td><td>Recordings</td><td>Device <code>REC_*.wav</code> / <code>.mp3</code> + transcripts; newest-first; Home bookmark</td><td>Yes (.wav/.mp3 + .cwx)</td><td>Yes</td></tr>
-<tr><td><a href="record-ns/README.html"><code>/record-ns/</code></a></td><td>Recordings</td><td>No-sync recordings (<code>.wav</code>/<code>.mp3</code>); newest-first; Home bookmark</td><td>Yes (.wav/.mp3 + .cwx)</td><td>No</td></tr>
-<tr><td><a href="audiobooks/README.html"><code>/audiobooks/</code></a></td><td>Books*</td><td><code>Author/Book/Chapter.{wav,mp3,m4b}</code>; <code>.m4b</code> chapters, auto-continue + <code>.autoplay.state</code></td><td>Disabled</td><td>No</td></tr>
-<tr><td><a href="music/README.html"><code>/music/</code></a></td><td>Music*</td><td><code>Artist/Album/Track.{wav,mp3,m4a}</code>; album play + no-repeat <code>Shuffle all</code></td><td>Disabled</td><td>No</td></tr>
-<tr><td><a href="cassini/README.html"><code>/cassini/</code></a></td><td><em>Internal</em></td><td>Device state (<code>settings.bin</code>, <code>last_loc.bin</code>, <code>crash.log</code>); not scanned</td><td>—</td><td>Internal</td></tr>
-</tbody>
-</table>
-<p>* <strong>Books</strong> and <strong>Music</strong> tiles stay hidden until a playable <code>.wav</code>, <code>.mp3</code>, <code>.m4a</code>, or <code>.m4b</code> exists (<code>README.html</code> ignored).</p>
-<div class="note"><strong>Root files:</strong> <code>cassini.key</code>, <code>bt_*.bin</code>, and <code>update.up</code> stay at card root (<code>/</code>).</div>
-<h2>Formats &amp; Path Limits</h2>
-<ul>
-<li><strong>Audio:</strong> <code>.wav</code> (PCM / IMA-ADPCM <code>0x0011</code>), <code>.mp3</code> (8&ndash;48 kHz, Xing/LAME/VBRI), or <code>.m4a</code>/<code>.m4b</code> (AAC-LC, 8&ndash;48 kHz, chapters) + optional <code>.cwx</code> timed-text sidecar.</li>
-<li><strong>Limits:</strong> Filenames &le; 63 UTF-8 B (BMP); path &le; 159 UTF-8 B; avoid <code>/\:*?"&lt;&gt;|</code> and leading dots.</li>
-</ul>
-<h2>Host Conversion Tools</h2>
+<main>
+<h1>Zirmeto OpenFW · microSD card</h1>
+<p>Choose a folder for your audio. Open its guide for examples and playback controls.</p>
+<dl>
+<dt><a href="record/README.html">/record/</a><small>Recordings</small></dt>
+<dd>The recorder saves <code>REC_*.wav</code> here. Phone sync (+XREC) includes this folder. Recordings appear newest first and resume from the Home bookmark.</dd>
+<dt><a href="record-ns/README.html">/record-ns/</a><small>Recordings</small></dt>
+<dd>Put external WAV or MP3 recordings here to keep them out of phone sync and USB backup. They appear alongside device recordings.</dd>
+<dt><a href="audiobooks/README.html">/audiobooks/</a><small>Books</small></dt>
+<dd>Use <code>Author/Book/Chapter.mp3</code> or an M4B with chapters. Books advance automatically and save chapter positions in <code>.autoplay.state</code>.</dd>
+<dt><a href="music/README.html">/music/</a><small>Music</small></dt>
+<dd>Use <code>Artist/Album/Track.m4a</code>. Play an album or shuffle without repeats. Music remembers the track and restarts it from the beginning.</dd>
+<dt><a href="cassini/README.html">/cassini/</a><small>Internal</small></dt>
+<dd>Reserved for settings, bookmarks and crash logs. Leave <code>cassini.key</code>, <code>bt_*.bin</code> and <code>update.up</code> at the card root.</dd>
+</dl>
+<p>In either recording folder, add <code>.autoplay</code> for per-file resume and automatic advance. Hold OK in Files to delete a recording and its companions. Books and Music appear when playable audio is present and disable deletion and phone sync.</p>
+<h2>Formats and limits</h2>
+<p>Use PCM or IMA-ADPCM WAV, MP3 or AAC-LC M4A/M4B. Add a matching <code>.cwx</code> file for timed text. Keep names within 63 UTF-8 bytes and full paths within 159 bytes. Avoid leading dots and <code>/\:*?"&lt;&gt;|</code>.</p>
+<h2>Convert audio on your computer</h2>
 <pre>python3 tools/media_to_device.py --mode books --mp3 --mount /media/USER/OPENFW book.m4b
 python3 tools/media_to_device.py --mode music --mp3 --mount /media/USER/OPENFW ./AlbumDir
 python3 tools/zirmeto_to_device.py --mp3 --to-device meeting.zirmeto.opus</pre>
+</main>
 </body>
 </html>

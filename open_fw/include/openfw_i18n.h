@@ -1,7 +1,7 @@
 /*
  * Zirmeto OpenFW — Internationalization (i18n)
  *
- * 17 European languages stored in .rodata (Quad XIP NOR, 0 extra SRAM).
+ * 18 European languages stored in .rodata (Quad XIP NOR, 0 extra SRAM).
  * Language index is persisted in ui_settings_t.lang (/cassini/settings.bin).
  *
  * SPDX-License-Identifier: MIT
@@ -49,18 +49,14 @@ typedef enum {
     UI_STR_TILE_LAST,          /* "Resume": plays the last played item */
     UI_STR_TILE_FILES,         /* "Recordings" */
     UI_STR_TILE_BOOKS,
-    UI_STR_TILE_MUSIC,         /* reserved for future Music tile */
+    UI_STR_TILE_MUSIC,
     UI_STR_TILE_SYNC,          /* "Bluetooth": phone sync and headphones */
     UI_STR_STORAGE_ERROR,
     UI_STR_CONNECT_USB_CHECK,
     UI_STR_NOTHING_PLAYED,
     UI_STR_RESUME_AT_FMT,      /* "Resume at %s" */
     UI_STR_PLAY_FROM_START,
-    UI_STR_RECORDING_ONE,
-    UI_STR_RECORDING_MANY,
     UI_STR_AUDIOBOOKS,
-    UI_STR_BOOK_ONE,
-    UI_STR_BOOK_MANY,
     UI_STR_GAIN,
     UI_STR_VOR_ON,
     UI_STR_VOR_OFF,
@@ -154,7 +150,7 @@ typedef enum {
     UI_STR_DESC_USB_PLUG,
 
     /* About, USB, Bluetooth, Charge, Power */
-    UI_STR_ABOUT_STORAGE_FMT,  /* "Storage %u.%u GB · %uh left" */
+    UI_STR_ABOUT_STORAGE_FMT,  /* "Storage %s · %s left" */
     UI_STR_ABOUT_BATT_FMT,     /* "Battery %u.%02u V · %u%%" */
     UI_STR_ABOUT_FOOTER,
     UI_STR_USB_EJECT,
@@ -199,13 +195,9 @@ typedef enum {
 #endif
 
     /* M3: Home Books/Music/Sync, Grouped Library & Compact Footers */
-    UI_STR_BOOKS_AUTHORS_FMT,  /* "%u books · %u authors" */
-    UI_STR_MUSIC_STATS_FMT,    /* "%u tracks · %u albums" */
     UI_STR_SHUFFLE_ALL,        /* "Shuffle all" */
     UI_STR_OTHER_GROUP,        /* "Other" */
     UI_STR_LOOSE_TRACKS,       /* "Loose tracks" */
-    UI_STR_CHAPTERS_FMT,       /* "%u chapters" */
-    UI_STR_TRACKS_FMT,         /* "%u tracks" */
     UI_STR_CH_OF_FMT,          /* "ch %u of %u" */
     UI_STR_TRK_OF_FMT,         /* "%u of %u" */
     UI_STR_OPEN,               /* "Open" */
@@ -217,6 +209,19 @@ typedef enum {
     UI_STR_COUNT
 } ui_str_id_t;
 
+/* Each number in a library summary selects its own noun form. */
+typedef enum {
+    UI_NOUN_RECORDING,
+    UI_NOUN_AUDIOBOOK,
+    UI_NOUN_BOOK,
+    UI_NOUN_AUTHOR,
+    UI_NOUN_TRACK,
+    UI_NOUN_ALBUM,
+    UI_NOUN_CHAPTER,
+    UI_NOUN_COUNT
+} ui_noun_t;
+
+const char *ui_count_word(uint8_t lang, ui_noun_t noun, uint32_t count);
 void        ui_i18n_set_lang(uint8_t lang);
 uint8_t     ui_i18n_get_lang(void);
 const char *ui_lang_native_name(uint8_t lang);

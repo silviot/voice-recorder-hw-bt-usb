@@ -56,7 +56,7 @@ from openfw_wav import encode_ima_adpcm_mono  # noqa: E402
 from openfw_cwx import (  # noqa: E402
     CWX_MAGIC, CWX_FLAG_LOW_CONF, CWX_FLAG_TURN_START, CWX_MAX_LABEL_BYTES,
     CWX_MAX_SPEAKERS, CWX_MAX_TITLE_BYTES, CWX_MAX_WORD_BYTES,
-    CwxWriter, DEFAULT_SPEAKER_PALETTE_RGB, rgb565, sanitize_display_text,
+    CwxWriter, DEFAULT_SPEAKER_PALETTE_RGB, UNNAMED_SPEAKER_RGB, rgb565, sanitize_display_text,
 )
 import sd_provision  # noqa: E402
 import usb_sync  # noqa: E402
@@ -473,18 +473,28 @@ def build_cwx_bytes(
     )
     title_bytes = sanitize_display_text(str(raw_title), CWX_MAX_TITLE_BYTES)
 
-    # Collect declared speakers from manifest.
+    # Zirmeto R7 ranks first items by start time, breaking ties in file order.
+    # Only the colour/number lookup uses this rank. Preserve the CWX speaker
+    # table and the transcript's original (possibly overlapping) turn order.
+    items = transcript.get("items") or []
+    first_starts: Dict[str, float] = {}
+    for item in items:
+        if item.get("speaker") is not None:
+            sid = str(item["speaker"])
+            if sid not in first_starts:
+                first_starts[sid] = float(item.get("startMs") or 0)
+    positions = {sid: i for i, sid in enumerate(sorted(first_starts, key=first_starts.__getitem__))}
+
     speakers_meta: List[Dict[str, Any]] = list(manifest.get("speakers") or [])
     speaker_id_to_idx: Dict[str, int] = {}
     speaker_defs: List[Tuple[int, bytes]] = []
 
-    def add_speaker(sid: Optional[str], label: str, rgb_override: Optional[Tuple[int, int, int]] = None) -> int:
+    def add_speaker(sid: Optional[str], label: str, rgb: Tuple[int, int, int]) -> int:
         if sid is not None and sid in speaker_id_to_idx:
             return speaker_id_to_idx[sid]
         if len(speaker_defs) >= CWX_MAX_SPEAKERS:
             return CWX_MAX_SPEAKERS - 1
         idx = len(speaker_defs)
-        rgb = rgb_override or DEFAULT_SPEAKER_PALETTE_RGB[idx % len(DEFAULT_SPEAKER_PALETTE_RGB)]
         lbl_bytes = sanitize_display_text(label or f"Speaker {idx + 1}", CWX_MAX_LABEL_BYTES)
         speaker_defs.append((rgb565(*rgb), lbl_bytes))
         if sid is not None:
@@ -496,10 +506,24 @@ def build_cwx_bytes(
         sid = sp.get("id")
         if not sid:
             continue
-        lbl = sp.get("label") or sp.get("name") or str(sid)
-        rgb = _parse_hex_rgb(sp.get("color"))
+        position = positions.get(str(sid), len(speaker_defs))
+        slot = sp.get("colourIndex")
+        if type(slot) is not int or slot < 0:
+            slot = position
+        # A received recording can carry a generated "Speaker N" label
+        # without provenance. Its old number is not a user-supplied name.
+        lbl = str(sp.get("name") or "").strip()
+        if not lbl:
+            embedded = str(sp.get("label") or "").strip()
+            if not re.fullmatch(r"Speaker [0-9]+", embedded):
+                lbl = embedded
+        if sp.get("provenance") == "unnamed" or not lbl:
+            lbl = f"Speaker {position + 1}"
+            rgb = UNNAMED_SPEAKER_RGB
+        else:
+            rgb = _parse_hex_rgb(sp.get("color")) or DEFAULT_SPEAKER_PALETTE_RGB[slot % len(DEFAULT_SPEAKER_PALETTE_RGB)]
         if len(speaker_defs) < CWX_MAX_SPEAKERS - 1:
-            add_speaker(str(sid), str(lbl), rgb)
+            add_speaker(str(sid), lbl, rgb)
 
     unknown_idx: Optional[int] = None
 
@@ -509,10 +533,9 @@ def build_cwx_bytes(
         if key and key in speaker_id_to_idx:
             return speaker_id_to_idx[key]
         if unknown_idx is None:
-            unknown_idx = add_speaker(None, "Unknown", (184, 179, 171))
+            unknown_idx = add_speaker(None, "Unknown", UNNAMED_SPEAKER_RGB)
         return unknown_idx
 
-    items = transcript.get("items") or []
     writer = CwxWriter()
     prev_spk: Optional[int] = None
 
@@ -535,7 +558,7 @@ def build_cwx_bytes(
         writer.add_word(start_ms, end_ms, spk_idx, flags, text_bytes)
 
     if not speaker_defs:
-        add_speaker(None, "Speaker 1")
+        add_speaker(None, "Speaker 1", UNNAMED_SPEAKER_RGB)
 
     dur_val = (
         (manifest.get("meeting") or {}).get("durationMs")

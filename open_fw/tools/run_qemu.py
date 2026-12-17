@@ -9,7 +9,7 @@ pure-Python GDB RSP client (no arm-none-eabi-gdb required), and verifies:
   2. g_systick_ms > 0 and continues advancing across a 0.4s resume window.
   3. g_openfw_log SRAM ring contains valid 'OFLG' magic & Zirmeto OpenFW banner.
   4. g_sd_card / g_sd_mounted status over SL6801 SDIO (0x40003000) + exFAT.
-  5. ST7735S RGB565 framebuffer (0x50000000, x=26..105) is non-blank & saved to PNG.
+  5. The firmware replaced the emulator welcome screen with a non-blank RGB565 frame.
   6. Unless --skip-keys is set, boots a second short QEMU pass with kadc-raw-ch1=2850
      (KEY_ENTER) + sd-image and verifies transition into USB MSC mode (g_usb_active == 1).
 
@@ -256,6 +256,26 @@ class GdbRspClient:
         return self.send_interrupt()
 
 
+def sample_reset_lcd(client: GdbRspClient) -> dict[int, bytes]:
+    """Sample four columns of the visible panel while QEMU is stopped at reset."""
+    offsets = [(y * LCD_STRIDE + LCD_X_OFF) * 2 for y in range(LCD_H // 8, LCD_H, LCD_H // 4)]
+    return {off: client.read_mem(FB_ADDR + off, LCD_W * 2) for off in offsets}
+
+
+def check_lcd_redrawn(fb_raw: bytes, initial: dict[int, bytes]) -> None:
+    # QEMU starts with a colourful graphic. A broken LCDC model can pass
+    # nonblack/colour checks while changing just one pixel per burst.
+    changed = sum(
+        old[i:i+2] != fb_raw[off+i:off+i+2]
+        for off, old in initial.items() for i in range(0, len(old), 2)
+    )
+    if changed < LCD_W * len(initial) // 2:
+        raise RuntimeError(
+            "The LCD still shows QEMU's startup graphic. Rebuild the LCD model "
+            "with bash open_fw/tools/setup_qemu.sh and check the selected QEMU binary."
+        )
+
+
 def free_tcp_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -489,6 +509,7 @@ def main() -> int:
                                  missing=[t for t in args.expect_log if t not in text])
 
         def inspect_boot(client: GdbRspClient):
+            initial_lcd = sample_reset_lcd(client)
             _ = client.continue_for(args.boot_seconds)
             if "g_rtos_selftest" in syms:
                 read_selftest(client)
@@ -519,7 +540,7 @@ def main() -> int:
             return (
                 regs, systick_1, systick_2,
                 log_magic, log_size, log_widx, log_drop, log_text,
-                sd_init_ok, sd_sdhc, sd_rca, sd_sectors, sd_mounted, fb_raw,
+                sd_init_ok, sd_sdhc, sd_rca, sd_sectors, sd_mounted, fb_raw, initial_lcd,
             )
 
         try:
@@ -534,8 +555,13 @@ def main() -> int:
         (
             regs, systick_1, systick_2,
             log_magic, log_size, log_widx, log_drop, log_text,
-            sd_init_ok, sd_sdhc, sd_rca, sd_sectors, sd_mounted, fb_raw,
+            sd_init_ok, sd_sdhc, sd_rca, sd_sectors, sd_mounted, fb_raw, initial_lcd,
         ) = boot_res
+        try:
+            check_lcd_redrawn(fb_raw, initial_lcd)
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         sp, lr, pc = regs[13], regs[14], regs[15]
         xpsr = regs[16] if len(regs) > 16 else 0
 

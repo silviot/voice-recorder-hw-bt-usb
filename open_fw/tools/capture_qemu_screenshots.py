@@ -7,7 +7,7 @@ Generates 2x-scaled 160x80 landscape PNGs (320x160) directly from the emulated
 ST7735S RGB565 framebuffer into docs/assets/:
   - openfw_qemu_home.png      (Home 4/5/6-tile launcher)
   - openfw_qemu_files.png     (Files browser with sample recordings)
-  - openfw_qemu_settings.png  (Settings menu with Mic gain / BT options)
+  - openfw_qemu_settings.png  (Settings menu with Sound / Microphones)
   - openfw_qemu_about.png     (About screen with storage, battery, DFU hint)
   - openfw_qemu_bt.png        (Bluetooth sync screen, BT=1 builds)
   - openfw_qemu_usb.png       (USB disk mode with live TX/RX byte counters)
@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -167,8 +168,37 @@ def start_qemu(
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def capture_screen(gdb: run_qemu.GdbRspClient, out_png: Path, scale: int) -> None:
+def wait_for_panel(gdb: run_qemu.GdbRspClient, syms: dict[str, tuple[int, int]]) -> None:
+    # g_ui_screen changes before LVGL starts the slide. On single-core
+    # QEMU, radio startup can also pause the slide on its first column.
+    flags = [syms[name] for name in ("s_tr_pending", "s_tr_active") if name in syms]
+    for _ in range(60):
+        if not any(any(gdb.read_mem(addr, size)) for addr, size in flags):
+            return
+        gdb.continue_for(0.25)
+    raise TimeoutError("LCD transition did not finish")
+
+
+def check_panel_pixels(fb_raw: bytes, draw_buf: bytes) -> None:
+    """Compare the rotated GRAM window to LVGL's landscape RGB565 buffer."""
+    panel, drawn = memoryview(fb_raw).cast("H"), memoryview(draw_buf).cast("H")
+    for y in range(run_qemu.LCD_W):
+        for x in range(run_qemu.LCD_H):
+            offset = (run_qemu.LCD_H - 1 - x) * run_qemu.LCD_STRIDE + run_qemu.LCD_X_OFF + y
+            if panel[offset] != drawn[y * run_qemu.LCD_H + x]:
+                raise RuntimeError(f"LCD differs from the LVGL buffer at ({x}, {y})")
+
+
+def capture_screen(gdb: run_qemu.GdbRspClient, out_png: Path, scale: int, *,
+                   syms: dict[str, tuple[int, int]], initial_lcd: dict[int, bytes]) -> None:
+    expected = gdb.read_u32(syms["g_ui_screen"][0])
+    wait_for_panel(gdb, syms)
+    assert_screen(gdb, syms["g_ui_screen"][0], expected, out_png.stem)
     fb_raw = gdb.read_mem(run_qemu.FB_ADDR, run_qemu.LCD_H * run_qemu.LCD_STRIDE * 2)
+    run_qemu.check_lcd_redrawn(fb_raw, initial_lcd)
+    buf, size = syms.get("s_draw_buf", (0, 0))
+    if size == run_qemu.LCD_H * run_qemu.LCD_W * 2:
+        check_panel_pixels(fb_raw, gdb.read_mem(buf, size))
     w, h, rgb, nonblack, ncolors = run_qemu.decode_fb_to_rgb24(
         fb_raw, landscape=True, scale=scale
     )
@@ -242,14 +272,24 @@ def assert_screen(gdb: run_qemu.GdbRspClient, scr_addr: int, expected_scr: int, 
     return got
 
 
+def select_home_tile(qmp: QmpClient, gdb: run_qemu.GdbRspClient, tick_addr: int, tile: int) -> None:
+    # Home has four to six tiles and stops at either end.
+    for _ in range(5):
+        tap_key(qmp, gdb, tick_addr, KEY_LEFT, hold_ms=50, settle_ms=70)
+    for _ in range(tile):
+        tap_key(qmp, gdb, tick_addr, KEY_RIGHT)
+
+
 def run_pass1_tour(
     qmp: QmpClient,
     gdb: run_qemu.GdbRspClient,
     syms: dict[str, tuple[int, int]],
     out_dir: Path,
     scale: int,
-    capture_fn=capture_screen,
+    capture_fn=None,
 ) -> None:
+    if capture_fn is None:
+        capture_fn = partial(capture_screen, syms=syms, initial_lcd=run_qemu.sample_reset_lcd(gdb))
     tick_addr = syms["g_systick_ms"][0]
     scr_addr = syms["g_ui_screen"][0]
     is_bt = "ui_tr_bt" in syms
@@ -263,12 +303,8 @@ def run_pass1_tour(
     # 1. Home
     capture_fn(gdb, out_dir / "openfw_qemu_home.png", scale)
 
-    # Reset Home focus to tile 0 (Last) safely across 4..6 tiles:
-    for _ in range(5):
-        tap_key(qmp, gdb, tick_addr, KEY_LEFT, hold_ms=50, settle_ms=70)
-
     # 2. Files (tile 1)
-    tap_key(qmp, gdb, tick_addr, KEY_RIGHT)
+    select_home_tile(qmp, gdb, tick_addr, 1)
     tap_key(qmp, gdb, tick_addr, KEY_ENTER, settle_ms=200)
     scr = assert_screen(gdb, scr_addr, UI_SCR_FILES, "Files")
     print(f"  Files: g_ui_screen={scr}")
@@ -312,8 +348,10 @@ def run_pass2_usb(
     syms: dict[str, tuple[int, int]],
     out_dir: Path,
     scale: int,
-    capture_fn=capture_screen,
+    capture_fn=None,
 ) -> None:
+    if capture_fn is None:
+        capture_fn = partial(capture_screen, syms=syms, initial_lcd=run_qemu.sample_reset_lcd(gdb))
     tick_addr = syms["g_systick_ms"][0]
     scr_addr = syms["g_ui_screen"][0]
     usb_addr = syms["g_usb_active"][0]
@@ -321,6 +359,14 @@ def run_pass2_usb(
     print("Pass 2 (VBUS ON): waiting for boot, then entering USB Disk...")
     ms2 = wait_for_boot(gdb, tick_addr, 2600)
     if gdb.read_u32(usb_addr) == 0:
+        # QEMU models VBUS without a USB host handshake. Use the same
+        # Settings > USB disk action as a user on a charge-only cable.
+        assert_screen(gdb, scr_addr, UI_SCR_HOME, "Home before USB Disk")
+        select_home_tile(qmp, gdb, tick_addr, 2)
+        tap_key(qmp, gdb, tick_addr, KEY_ENTER, settle_ms=200)
+        assert_screen(gdb, scr_addr, UI_SCR_SETTINGS, "Settings before USB Disk")
+        for _ in range(8):  # USB disk is row 8 in both BT builds.
+            tap_key(qmp, gdb, tick_addr, KEY_RIGHT, hold_ms=50, settle_ms=70)
         tap_key(qmp, gdb, tick_addr, KEY_ENTER, settle_ms=250)
         for _ in range(8):
             if gdb.read_u32(usb_addr) == 1 and gdb.read_u32(scr_addr) == UI_SCR_USB:
@@ -397,7 +443,7 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 proc1.kill()
 
-        # Pass 2: VBUS ON + ENTER -> USB Disk screen
+        # Pass 2: VBUS ON, Settings > USB disk
         qmp_sock2 = str(td_path / "qmp2.sock")
         gdb_port2 = run_qemu.free_tcp_port()
         proc2 = start_qemu(qemu_bin, padded_rom, args.stub, args.flash, sd_img, False, qmp_sock2, gdb_port2)

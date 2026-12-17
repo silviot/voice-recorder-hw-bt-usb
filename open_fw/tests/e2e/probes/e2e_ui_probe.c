@@ -166,7 +166,7 @@ static void init_base_model(ui_model_t *m)
     m->sd_ok = 1;
     m->sd_total_mb = 4096u;
     m->sd_free_sec = 36000u;
-    snprintf(m->bt_name, sizeof(m->bt_name), "HW_76");
+    snprintf(m->bt_name, sizeof(m->bt_name), "Zirmeto_1D");
 }
 
 int main(int argc, char **argv)
@@ -178,7 +178,7 @@ int main(int argc, char **argv)
 
     if (strcmp(cmd, "fonts") == 0) {
         printf("{\"sm\":[");
-        for (uint32_t cp = 0xE000u; cp <= 0xE006u; cp++) {
+        for (uint32_t cp = 0xE000u; cp <= 0xE009u; cp++) {
             lv_font_glyph_dsc_t d;
             memset(&d, 0, sizeof(d));
             bool ok = lv_font_get_glyph_dsc(&ui_font_sm, &d, cp, 0u);
@@ -187,7 +187,7 @@ int main(int argc, char **argv)
                    (unsigned)cp, ok ? 1 : 0, (unsigned)d.box_w, (unsigned)d.box_h, (unsigned)d.adv_w);
         }
         printf("],\"md\":[");
-        for (uint32_t cp = 0xE000u; cp <= 0xE006u; cp++) {
+        for (uint32_t cp = 0xE000u; cp <= 0xE009u; cp++) {
             lv_font_glyph_dsc_t d;
             memset(&d, 0, sizeof(d));
             bool ok = lv_font_get_glyph_dsc(&ui_font_md, &d, cp, 0u);

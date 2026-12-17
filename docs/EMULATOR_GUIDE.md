@@ -35,11 +35,15 @@ python3 web_emu/serve.py --open
 Open `http://127.0.0.1:8080/`. After C or UI changes, rebuild with `make -C open_fw fetch-lvgl` followed by `make -C open_fw wasm` (Clang + `wasm-ld`). This runs the no-Bluetooth application in a Web Worker, not an emulated ARM CPU.
 
 Features included in the browser emulator:
-- Real `160×80` ST7735S RGB565 display + PWM3 backlight dimming + clickable/keyboard-mapped physical buttons (`R` REC slide switch, `←`/`→` Prev/Next, `↑`/`↓` Volume, `Enter`/`O` OK, `B`/`Delete`/`Esc` Back, `P`/`Space` Power).
+- Real `160×80` ST7735S RGB565 display + PWM3 backlight dimming + clickable/keyboard-mapped physical buttons (`R` Record / Stop, `←`/`→` Prev/Next, `↑`/`↓` Volume, `Enter`/`O` OK, `B`/`Delete`/`Esc` Back, `P`/`Space` Power).
 - Real 16 kHz stereo Web Audio API playback over a zero-allocation `SharedArrayBuffer` ring buffer (including the pitch-preserving `2×`/`4×`/reverse speed dial and `PB30` speaker PA / `PB11` headphone jack toggles).
 - Live browser microphone recording (or built-in synthetic voice/formant generator) into a real in-memory **32 MiB exFAT** microSD card preloaded with the Cassini mission's final moments (`cassini-final-moments.wav` + 4-speaker synced `.cwx` transcript) and 1-click `.wav` download.
-- Import WAV, MP3, AAC-LC M4A/M4B and `.cwx` sidecars from the page to try your own library.
+- Import WAV, MP3, AAC-LC M4A/M4B and `.cwx` sidecars into Recordings, Recordings (no sync), Music or Audiobooks. Imports wait for playback or recording to end. If a filename already exists, you can replace it or keep the original.
 - Works on static HTTPS hosts (such as GitHub Pages) via `web_emu/coi-serviceworker.js`.
+
+Press **OK** twice to play the sample. **Record** requests access to the browser microphone and **Stop** releases it. If access is denied, recording stays off. Choose **Simulated voice** to record test audio without a microphone. The file list updates after capture ends. Download recordings before reloading the page or resetting the card. **Reboot** keeps the files.
+
+The browser controls, keyboard focus, microphone lifecycle and file transfers have an optional [Playwright test](../open_fw/tests/test_web_emu.cjs). It starts an isolated loopback server and uses a fake audio device. With Node.js, Playwright and its Chromium browser installed, run `node open_fw/tests/test_web_emu.cjs`. Set `CHROME_BIN` to use an installed Chromium or Chrome executable.
 
 ---
 
@@ -51,6 +55,8 @@ The emulator is based on [`anton-veretenenko/smartlink-sl6801-emulator`](https:/
 # Clones QEMU 8.2.2 + smartlink-sl6801-emulator, applies our OpenFW patch, and builds qemu-system-arm
 bash open_fw/tools/setup_qemu.sh
 ```
+
+Run setup again if your emulator still shows the blue SL6801 welcome graphic after boot. The LCD controller must latch the length once per burst and send each word on `XFER_CTRL`. Setup upgrades the previous OpenFW model when it matches the original patched file. It leaves local edits intact.
 
 The setup script prints the binary path (normally under `/var/tmp/sl6801-emu` with a `/tmp/sl6801-emu` alias, or under `/tmp` directly). Set `QEMU_SL6801=/path/to/qemu-system-arm` to override auto-detection by the headless harness.
 
@@ -83,14 +89,26 @@ Build the firmware image and run the automated QEMU verification harness:
 ```bash
 # 1. Build open_fw and pack the 2 MB flash image
 make -C open_fw fetch-lvgl
-make -C open_fw all update-up qemu-stub
+make -C open_fw LOGS=1 all update-up qemu-stub
 
 # 2. Boot in QEMU, verify SysTick, SRAM log, SDIO/exFAT mount, and save a 3x landscape PNG
 python3 open_fw/tools/run_qemu.py --boot-seconds 3.5 --png-out /tmp/sl6801_openfw/qemu_home.png
+
+# 3. Exercise the keys and capture the actual ARM screens at 2x
+python3 open_fw/tools/capture_qemu_screenshots.py --out-dir /tmp/sl6801_openfw/tour
 ```
 
+Both tools sample the panel before the CPU starts and reject captures that still show the emulator's welcome graphic. The tour waits for each transition to finish and compares every LCD pixel with the LVGL draw buffer. The test card contains one recording and Italian language settings.
+
+| Library | Device | Connections |
+| --- | --- | --- |
+| ![Home showing one recording](assets/openfw_qemu_home.png) | ![Sound settings](assets/openfw_qemu_settings.png) | ![Bluetooth sync waiting for a phone](assets/openfw_qemu_bt.png) |
+| ![Recordings with a file selected](assets/openfw_qemu_files.png) | ![About with the Pinecone and firmware version](assets/openfw_qemu_about.png) | ![USB disk mode](assets/openfw_qemu_usb.png) |
+
+The second boot uses VBUS and selects **Settings → USB disk** if the firmware has not detected a host. This checks the controls and display. USB transfers and radio behaviour still need hardware tests.
+
 Useful flags for `open_fw/tools/run_qemu.py`:
-- `--boot-seconds 3.5` — wait past the 2.0 s Zirmeto boot animation to capture the Home screen (use `1.0` to capture mid-animation).
+- `--boot-seconds 3.5` — allow time for the roughly 0.6 s Zirmeto splash and startup before capturing Home.
 - `--landscape` (default) / `--portrait` — choose `160×80` landscape or raw `80×160` portrait output.
 - `--scale 3` — integer nearest-neighbor zoom factor (default `3` → `480×240`).
 - `--skip-keys` — skip the second pass that injects `KEY_ENTER` (`kadc-raw-ch1=2850`) to verify USB/key handling.
@@ -141,7 +159,7 @@ chromium --user-data-dir="$(mktemp -d)" --use-fake-device-for-media-stream \
   http://127.0.0.1:8080/
 ```
 
-Leave **Mic Input** on **Live Browser Mic**, click the page, and confirm the mic status says **Live browser mic active** (not *Simulated voice*). Slide **REC** on. After a few seconds of speech, run this in the page’s developer console to save the LCD without the surrounding browser controls:
+Leave **Recording input** on **Browser microphone**. Press **Record** and confirm the page says **Recording from the browser microphone**. After a few seconds of speech, press **OK** to drop a marker. Save the LCD at its native resolution from the page’s developer console.
 
 ```js
 const a = document.createElement('a');

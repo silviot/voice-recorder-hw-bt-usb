@@ -119,6 +119,9 @@ void ui_format_free_time(char *dst, int dst_len, uint32_t free_secs)
         fmt_puts(&fb, "h ");
         fmt_put_u32(&fb, mins);
         fmt_putc(&fb, 'm');
+    } else if (free_secs && !mins) {
+        fmt_put_u32(&fb, free_secs);
+        fmt_putc(&fb, 's');
     } else {
         fmt_put_u32(&fb, mins);
         fmt_putc(&fb, 'm');
@@ -276,8 +279,9 @@ const char *ui_icon_glyph(ui_icon_t icon)
     case UI_ICON_SETUP:   return "\xEE\x80\x83"; /* U+E003 PUA setup */
     case UI_ICON_BT:      return "\xEE\x80\x84"; /* U+E004 PUA Bluetooth */
     case UI_ICON_SHUFFLE: return "\xEE\x80\x85"; /* U+E005 PUA shuffle */
-    case UI_ICON_USB:     return "USB";
+    case UI_ICON_USB:     return "\xEE\x80\x89"; /* U+E009 PUA USB */
     case UI_ICON_MIC:     return "\xEE\x80\x87"; /* U+E007 PUA microphone */
+    case UI_ICON_PINECONE: return "\xEE\x80\x88"; /* U+E008 PUA Pinecone */
     default:              return "";
     }
 }

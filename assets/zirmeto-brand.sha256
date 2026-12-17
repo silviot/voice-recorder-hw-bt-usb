@@ -1,0 +1,8 @@
+# codemyriad/cassini-ux @ be9dc1e8947baeb80395e981c516d281be4f167e
+# Upstream paths in assets/README.md. Run sha256sum -c assets/zirmeto-brand.sha256 at the repository root.
+4f54a3a4b71756e74dad471bcbd110f10a8e5e8b4c3e132337ced91ae538176c  assets/zirmeto-colors.json
+0231e800a401214b1eeed40ec837afe41fdae72f4af3e56fd13c102abb6e498c  assets/zirmeto-icon.svg
+90e7f3d08e2f9a8a68f987965cd648219ace05b4980456d675570827ce797a85  assets/zirmeto-symbolic.svg
+0a78ef09c74b9f4d79364a51c2d5f9fbb7856f3eef37bd39fcbecd417772cfb7  web_emu/zirmeto-16.png
+c2313e803e0ef9626e192883a7254e6f928ea5db7f25d40f4a6bba1e6ec9b98e  web_emu/zirmeto-48.png
+a7c68bacfe09c38dd7d58d29c3e97b54c1734096940a9ad57e95943801ca91ee  web_emu/zirmeto.png

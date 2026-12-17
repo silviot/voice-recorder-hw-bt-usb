@@ -30,7 +30,7 @@ Run commands from the **repository root** (the folder containing this README). T
 python3 web_emu/serve.py --open
 ```
 
-This serves the checked-in WebAssembly image at `http://127.0.0.1:8080/`. Try the slide switch, play a sample, or import your own audio onto the virtual card. The browser build has no Bluetooth radio. To rebuild after changing C code, fetch LVGL and run `make -C open_fw wasm` (requires Clang and `wasm-ld`). See the [emulator guide](docs/EMULATOR_GUIDE.md) for the native simulator, UI renderer and ARM QEMU alternatives.
+This serves the checked-in WebAssembly image at `http://127.0.0.1:8080/`. Press **OK** twice to play the captioned sample, choose **Record** to capture audio, or import files onto the virtual card. The browser build has no Bluetooth radio. To rebuild after changing C code, fetch LVGL and run `make -C open_fw wasm` (requires Clang and `wasm-ld`). See the [emulator guide](docs/EMULATOR_GUIDE.md) for the native simulator, UI renderer and ARM QEMU alternatives.
 
 ### Build and test without a device
 
@@ -120,7 +120,7 @@ The recording screen shows the spectrogram the firmware drew while recording the
 | Control | Input | Behavior in `open_fw` |
 | :--- | :--- | :--- |
 | **Record Slide Switch** | `PB6` (active-low) | **Slide UP:** start mono/stereo WAV capture (subject to battery and storage checks). **Slide DOWN:** stop, finalize WAV, and show Saved screen. |
-| **OK / Play** | `PD0` KADC ladder | Open/confirm, play/pause, drop a cyan spectrogram marker while recording, or hold in Files to delete. |
+| **OK / Play** | `PD0` KADC ladder | Open/confirm, play/pause, drop a spectrogram marker while recording, or hold in Files to delete. |
 | **Back** | `PD0` KADC ladder | Navigate back, exit sync, or hold in USB mode to safely eject. |
 | **Prev / Next** | `PD0` KADC ladder | Navigate tiles/lists; during playback: a tap jumps 10 s back / forward, a hold (350 ms) enters the speed dial `−64× … −1×, 1× … 64×`, where each press steps the speed (OK returns to `1×`); in Music and with the *Skip: Track* setting a tap changes file and a hold scrubs instead. |
 | **VOL+ / VOL−** | `PD0` KADC ladder | Adjust speaker/headphone volume in 10 steps (`0–100%`, shown for 1.5 s) or Settings values. |

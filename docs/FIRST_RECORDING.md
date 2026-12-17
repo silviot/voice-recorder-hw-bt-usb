@@ -13,9 +13,9 @@ You need a copy of this repository, Python 3 and a modern browser. You don’t n
    ```
 
    If a tab doesn’t open, visit `http://127.0.0.1:8080/`. Use the server rather than opening `index.html` directly: it sends the headers the browser needs so the page and its background worker can share memory.
-2. Wait for the recorder’s Home screen. In **Virtual Hardware → Mic Input**, choose **Simulated Voice**. The emulator will supply the sound; you can decline a microphone prompt.
-3. Flip the **REC** switch on the picture of the recorder (or press **R**). Watch the recording time and the colored sound display. After a few seconds, flip **REC** off.
-4. Click **Refresh** under **Virtual microSD (exFAT)**. Look for a new file such as `REC_0001.wav`. That’s your recording; `cassini-final-moments.wav` is the example that came with the demo. When you’re done, press **Ctrl+C** in the terminal to stop the server.
+2. Wait for the recorder’s Home screen. Under **Virtual hardware → Recording input**, choose **Simulated voice**. It supplies test audio without requesting microphone access.
+3. Press **Record** on the recorder or use **R**. Watch the timer and the sound display. Press **OK** to add a marker. After a few seconds, press **Stop**.
+4. Look for a new file such as `REC_0001.wav` under **Virtual microSD**. Click **Download** to keep it. The card lives in this tab and clears when the page reloads. Press **Ctrl+C** in the terminal to stop the server when you’re done.
 
 ## Who made the file: JavaScript or C?
 

@@ -1,7 +1,7 @@
 /*
  * UI gallery and text-fit audit for the Zirmeto OpenFW 160x80 UI (host program).
  *
- * Renders about 280 UI states per language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
+ * Renders UI states in every language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
  * screens, lcd_st7735s.c behind the LCD mock) and, for every state:
  *   - optionally writes the panel as a 160x80 PPM (tools/ui_gallery_sheets.py turns them into contact sheets);
  *   - walks the LVGL object tree and reports every visible label whose text does not fit (see audit_label()).
@@ -481,7 +481,7 @@ static void init_base(void)
     b->sd_ok       = 1;
     b->sd_total_mb = 59596;
     b->sd_free_sec = 18u * 3600u + 20u * 60u;
-    strcpy(b->bt_name, "HW_76");
+    strcpy(b->bt_name, "Zirmeto_1D");
     b->home_focus      = 1;
     b->has_last        = 1;
     b->last_file       = k_recs[0];
@@ -536,14 +536,14 @@ static void tr_model(ui_model_t *m)
     m->play_file             = k_recs[1];
     m->play_file.duration_sec = 65u;
     m->tr_speaker            = 3u;
-    m->tr_speaker_color      = 0xFC15u;
+    m->tr_speaker_color      = UI_COL_SPEAKER_4;
     strcpy(m->tr_speaker_name, "Earl Maize");
-    m->tr_lines[0] = (cwx_tr_slot_t){ 0, 0x7792u, 2u, 1u, .text = "Okay, we call loss of" };
-    m->tr_lines[1] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, .text = "left, but just heard" };
-    m->tr_lines[2] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, .text = "the signal from the" };
-    m->tr_lines[3] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, .text = "spacecraft is gone," };
-    m->tr_lines[4] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, .text = "and within the next" };
-    m->tr_lines[5] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, .text = "forty-five seconds," };
+    m->tr_lines[0] = (cwx_tr_slot_t){ 0, UI_COL_SPEAKER_3, 2u, 1u, .text = "Okay, we call loss of" };
+    m->tr_lines[1] = (cwx_tr_slot_t){ 1, UI_COL_SPEAKER_4, 3u, 1u, .text = "left, but just heard" };
+    m->tr_lines[2] = (cwx_tr_slot_t){ 2, UI_COL_SPEAKER_4, 3u, 0u, .text = "the signal from the" };
+    m->tr_lines[3] = (cwx_tr_slot_t){ 3, UI_COL_SPEAKER_4, 3u, 0u, .text = "spacecraft is gone," };
+    m->tr_lines[4] = (cwx_tr_slot_t){ 4, UI_COL_SPEAKER_4, 3u, 0u, .text = "and within the next" };
+    m->tr_lines[5] = (cwx_tr_slot_t){ 5, UI_COL_SPEAKER_4, 3u, 0u, .text = "forty-five seconds," };
     m->tr_top_line_id = 1;
     m->tr_active_slot = 2;
     m->tr_spoken_len  = 10u;
@@ -660,6 +660,13 @@ static void sweep_home(uint8_t lang)
     m = fresh(lang);
     m.home_focus = 3;
     show(UI_SCR_HOME, &m, "home_bt_idle");
+    m.bt_unsynced_count = 99;
+    show(UI_SCR_HOME, &m, "home_bt_unsynced");
+    m.bt_bg_state = UI_BT_BG_XFER;
+    m.bt_xfer_up = 1u;
+    strcpy(m.bt_xfer_name, "REC_0043.cwx");
+    m.bt_xfer_done = 2048u;
+    show(UI_SCR_HOME, &m, "home_bt_unknown");
     for (int mon = 1; mon <= 12; mon++) {       /* every month and weekday name in the status bar */
         m = fresh(lang);
         m.batt_pct = (uint8_t)(mon * 8);
@@ -706,9 +713,12 @@ static void sweep_rec(uint8_t lang)
     m = fresh(lang);
     m.rec_vor_wait = 1;
     show(UI_SCR_REC, &m, "rec_vor");
+    m.batt_pct = 25;
+    show(UI_SCR_REC, &m, "rec_vor_battery");
     m = fresh(lang);
     snprintf(m.rec_warn, sizeof(m.rec_warn), "%s", ui_tr_lang(lang, UI_STR_LOW_BATTERY));
     m.rec_warn_col = UI_COL_AMBER;
+    m.batt_pct = 10;
     show(UI_SCR_REC, &m, "rec_warn");
     m = fresh(lang);
     m.rec_stopped = 1;
@@ -722,6 +732,9 @@ static void sweep_rec(uint8_t lang)
     show(UI_SCR_REC, &m, "rec_nosd");
     m = fresh(lang);
     show(UI_SCR_SAVED, &m, "saved");
+    m.charging = 1u;
+    show(UI_SCR_SAVED, &m, "saved_charging");
+    m.charging = 0u;
     m.saved_sec = 4 * 3600 + 2;
     m.saved_channels = 1;
     m.saved_dt = (rtc_datetime_t){ 2026, 9, 30, 3, 23, 59, 0 };
@@ -962,6 +975,20 @@ static void sweep_player(uint8_t lang)
     m = fresh(lang);
     tr_model(&m);
     show(UI_SCR_PLAYER, &m, "player_tr");
+    /* Audit all six fallback inks on the actual header, plus CWX stone. */
+    for (unsigned slot = 0; slot <= 6; ++slot) {
+        char speaker_tag[24];
+        m.tr_speaker = slot ? (uint8_t)(slot - 1) : 0;
+        m.tr_speaker_color = slot ? 0u : UI_COL_SPEAKER_0;
+        snprintf(m.tr_speaker_name, sizeof(m.tr_speaker_name), "Speaker %u", slot ? slot : 7u);
+        for (int line = 1; line < 6; ++line) {
+            m.tr_lines[line].speaker_idx = m.tr_speaker;
+            m.tr_lines[line].speaker_color = m.tr_speaker_color;
+        }
+        snprintf(speaker_tag, sizeof(speaker_tag), "player_tr_speaker_%u", slot);
+        show(UI_SCR_PLAYER, &m, speaker_tag);
+    }
+    tr_model(&m);
     m.play_vol_hi = 1;
     show(UI_SCR_PLAYER, &m, "player_tr_vol");
     m.cfg.spk_vol = 31;
@@ -1150,6 +1177,9 @@ static void sweep_bt(uint8_t lang)
 {
     ui_model_t m = fresh(lang);
     char tag[40];
+    m.bt_name[0] = '\0';
+    show(UI_SCR_BT, &m, "bt_starting");
+    m = fresh(lang);
     show(UI_SCR_BT, &m, "bt_wait");
     m.bt_window_s = 118;
     show(UI_SCR_BT, &m, "bt_window");
@@ -1350,7 +1380,7 @@ static void sweep_toasts(uint8_t lang)
         m = fresh(lang);
         snprintf(tag, sizeof(tag), "toast_bt_%u", k);
         set_toast(&m, ui_tr_bt_lang(lang, bt_toasts[k]), tag);
-        m.toast_col = UI_COL_CYAN;
+        m.toast_col = UI_COL_TEXT;
         show(UI_SCR_HOME, &m, tag);
     }
     m = fresh(lang);
@@ -1371,6 +1401,56 @@ static void sweep_toasts(uint8_t lang)
     settle();
 }
 
+/* A first import often leaves exactly one book or one track on the card. */
+static void sweep_small_library(uint8_t lang)
+{
+    ui_model_t m = fresh(lang);
+    m.books_count = m.books_authors = m.music_count = m.music_tracks = m.music_albums = 1u;
+    m.home_focus = 2u;
+    show(UI_SCR_HOME, &m, "home_one_book");
+    m.home_focus = 3u;
+    show(UI_SCR_HOME, &m, "home_one_track");
+    m.music_resume_shuffle = 1u;
+    show(UI_SCR_HOME, &m, "home_one_shuffle");
+    m.music_resume_shuffle = 0u;
+    m.books_count = m.music_tracks = 3u;
+    m.home_focus = 2u;
+    show(UI_SCR_HOME, &m, "home_one_author");
+    m.home_focus = 3u;
+    show(UI_SCR_HOME, &m, "home_one_album");
+
+    ui_file_entry_t rows[2] = {
+        { .filename = "R. L. Stevenson", .is_header = 1 },
+        { .filename = "Jekyll and Hyde", .is_dir = 1, .duration_sec = 1u },
+    };
+    m = fresh(lang);
+    m.files = rows;
+    m.file_count = m.files_cap = 2;
+    m.files_is_grouped = 1;
+    m.file_sel = m.file_sel_ord = m.file_sel_total = 1;
+    snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
+    show(UI_SCR_FILES, &m, "books_one_chapter");
+    strcpy(rows[0].filename, "Artist");
+    strcpy(rows[1].filename, "Album");
+    snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_MUSIC));
+    show(UI_SCR_FILES, &m, "music_one_track");
+}
+
+static void sweep_storage(uint8_t lang)
+{
+    ui_model_t m = fresh(lang);
+    m.sd_total_mb = 32u;
+    m.sd_free_sec = 8u * 60u;
+    show(UI_SCR_ABOUT, &m, "about_small_card");
+    m.sd_total_mb = 122000u;
+    m.sd_free_sec = 45u;
+    show(UI_SCR_ABOUT, &m, "about_low_space");
+    m.home_focus = 1u;
+    show(UI_SCR_HOME, &m, "home_low_space");
+    m.sd_ok = 0;
+    show(UI_SCR_ABOUT, &m, "about_no_card");
+}
+
 static void sweep(uint8_t lang)
 {
     sweep_home(lang);
@@ -1382,6 +1462,8 @@ static void sweep(uint8_t lang)
     sweep_bt(lang);
     sweep_hp_messages(lang);
     sweep_toasts(lang);
+    sweep_small_library(lang);
+    sweep_storage(lang);
 }
 
 static uint32_t parse_langs(const char *arg)

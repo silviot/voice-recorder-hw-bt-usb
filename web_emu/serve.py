@@ -43,8 +43,8 @@ def main() -> int:
     if not wasm_path.exists():
         print(f"Warning: {wasm_path} not found. Build it first with: make -C open_fw wasm")
 
-    url = f"http://{args.host}:{args.port}/"
     server = ThreadingHTTPServer((args.host, args.port), COOPCOEPHandler)
+    url = f"http://{args.host}:{server.server_port}/"
     print(f"Serving Zirmeto OpenFW Browser Emulator at {url}")
     print("Press Ctrl+C to stop.")
     if args.open:

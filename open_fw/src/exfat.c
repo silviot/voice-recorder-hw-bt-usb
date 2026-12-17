@@ -1911,13 +1911,40 @@ static int mkdir_impl(exfat_vol_t *vol, const char *name)
     while (*name == '/' || *name == '\\') {
         name++;
     }
+    const char *path = name;
+    uint32_t parent_cluster = vol->root_dir_cluster;
+    uint64_t parent_size = 0u;
+    uint8_t parent_nfc = 0u;
+    const exfat_parent_loc_t *parent_loc = 0;
+#if defined(OPENFW_WASM) && OPENFW_WASM
+    /* The emulator imports into Artist/Album and Author/Book folders.
+     * wasm_mkdir_p supplies one missing component at a time. On the device
+     * mkdir remains restricted to single names in the card root. */
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/') name = p + 1;
+    }
+    exfat_parent_loc_t loc;
+    if (name != path) {
+        char prefix[128];
+        uint32_t n = (uint32_t)(name - path - 1);
+        if (n >= sizeof(prefix)) return -1;
+        mem_copy(prefix, path, n);
+        prefix[n] = '\0';
+        exfat_entry_t parent;
+        if (find_path_with_loc(vol, prefix, &parent, &loc) != 0 || !parent.is_dir) return -1;
+        parent_cluster = parent.first_cluster;
+        parent_size = parent.size;
+        parent_nfc = parent.no_fat_chain;
+        parent_loc = &loc;
+    }
+#endif
     uint32_t name_len = ascii_len_checked(name, 30u);
     if (name_len == 0u) {
         return -1;
     }
 
     exfat_entry_t existing;
-    if (find_path_with_loc(vol, name, &existing, 0) == 0) {
+    if (find_path_with_loc(vol, path, &existing, 0) == 0) {
         return existing.is_dir ? 0 : -1;
     }
 
@@ -1937,8 +1964,7 @@ static int mkdir_impl(exfat_vol_t *vol, const char *name)
     uint8_t  total_ents = (name_len <= 15u) ? 3u : 4u;
     uint32_t slot_lba   = 0u;
     uint8_t  slot_idx   = 0u;
-    uint8_t  root_nfc   = 0u;
-    if (dir_alloc_slots(vol, vol->root_dir_cluster, &root_nfc, 0u, 0, total_ents,
+    if (dir_alloc_slots(vol, parent_cluster, &parent_nfc, parent_size, parent_loc, total_ents,
                         &slot_lba, &slot_idx) != 0) {
         (void)fat_set_entry(vol, dir_cls, 0u);
         (void)free_cluster_bit(vol, dir_cls);

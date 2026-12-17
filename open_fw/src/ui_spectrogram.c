@@ -4,8 +4,8 @@
  * Freestanding Cortex-M4F single-precision implementation with zero libm
  * dependencies: DC-removed Hann window (pre-scaled by 1/32768), 64-pt complex
  * FFT with real-FFT unpack, pre-baked Mel bin inverse counts, IEEE-754 fast
- * log2 approximation, 64-step magma RGB565 colormap LUT, and in-buffer
- * scrolling cyan markers visible directly to LVGL.
+ * log2 approximation, 64-step warm grey RGB565 colormap LUT, and in-buffer
+ * scrolling markers visible directly to LVGL.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -124,21 +124,8 @@ static const mel_bin_range_t k_mel_bins[UI_SPEC_H] = {
     {  1u,  1u, 1.0f        }, /* row 23:  125.0.. 210.1 Hz */
 };
 
-/*
- * 64-step Magma RGB565 LUT interpolated across the 8 stops:
- * [0,0,4], [40,11,84], [101,21,110], [159,42,99],
- * [212,72,66], [245,125,21], [250,193,39], [252,255,164]
- */
-static const uint16_t k_magma_lut[64] = {
-    0x0000u, 0x0001u, 0x0802u, 0x0823u, 0x1025u, 0x1026u, 0x1827u, 0x1848u,
-    0x2049u, 0x284Au, 0x286Au, 0x306Bu, 0x386Bu, 0x406Cu, 0x488Cu, 0x508Cu,
-    0x508Du, 0x58ADu, 0x60ADu, 0x68ADu, 0x70CDu, 0x78EDu, 0x78EDu, 0x810Du,
-    0x890Cu, 0x912Cu, 0x994Cu, 0x994Cu, 0xA16Bu, 0xA98Bu, 0xB1ABu, 0xB1AAu,
-    0xB9CAu, 0xC1E9u, 0xCA09u, 0xCA28u, 0xD248u, 0xDA67u, 0xDAA7u, 0xDAC6u,
-    0xE305u, 0xE325u, 0xEB44u, 0xEB83u, 0xF3A3u, 0xF3E2u, 0xF422u, 0xF463u,
-    0xF4A3u, 0xF4C3u, 0xFD03u, 0xFD44u, 0xFD84u, 0xFDC4u, 0xFE04u, 0xFE46u,
-    0xFE68u, 0xFEAAu, 0xFEEBu, 0xFF0Du, 0xFF4Fu, 0xFF91u, 0xFFD2u, 0xFFF4u,
-};
+/* Keep full ink for marker lines and their notches, even at peak level. */
+static const uint16_t k_level_lut[64] = UI_SPEC_LEVELS_565;
 
 /* Fast IEEE-754 single-precision log2 approximation (x > 0, no libm) */
 static float fast_log2f(float x)
@@ -261,7 +248,7 @@ void ui_spec_reset(ui_spectrogram_t *sp)
 
     for (r = 0u; r < UI_SPEC_H; r++) {
         for (c = 0u; c < UI_SPEC_W; c++) {
-            sp->pixels[r][c] = k_magma_lut[0];
+            sp->pixels[r][c] = k_level_lut[0];
         }
     }
     for (c = 0u; c < UI_SPEC_W; c++) {
@@ -350,13 +337,12 @@ void ui_spec_push_pcm(ui_spectrogram_t *sp, const int16_t *pcm, uint32_t frames,
     /* 128-pt real FFT -> magnitude-squared bins 0..63 in re[0..63] */
     rfft128_mag2_f32(re, im);
 
-    /* Map 64 bins into 24 Mel rows and look up magma RGB565 */
+    /* Map 64 bins into 24 Mel rows and look up the RGB565 level */
     for (r = 0u; r < UI_SPEC_H; r++) {
         uint32_t lo  = k_mel_bins[r].lo;
         uint32_t hi  = k_mel_bins[r].hi;
         float    sum = 0.0f;
         uint32_t idx;
-        uint16_t col;
 
         for (i = lo; i <= hi; i++) {
             sum += re[i];
@@ -378,20 +364,17 @@ void ui_spec_push_pcm(ui_spectrogram_t *sp, const int16_t *pcm, uint32_t frames,
             }
         }
 
-        col = k_magma_lut[idx];
-        if (vor_paused) {
-            col = (uint16_t)((col >> 1) & 0x7BEFu);
-        }
-        sp->pixels[r][UI_SPEC_W - 1u] = col;
+        /* Dim the signal in standby without changing the colour of silence. */
+        sp->pixels[r][UI_SPEC_W - 1u] = k_level_lut[vor_paused ? idx / 2u : idx];
     }
 
-    /* Complete the right half of any recently dropped cyan marker notch as it scrolls left */
+    /* Complete the right half of any recently dropped marker notch as it scrolls left */
     if (sp->markers[UI_SPEC_W - 2u]) {
-        sp->pixels[0][UI_SPEC_W - 1u] = UI_COL_CYAN;
-        sp->pixels[1][UI_SPEC_W - 1u] = UI_COL_CYAN;
+        sp->pixels[0][UI_SPEC_W - 1u] = UI_COL_TEXT;
+        sp->pixels[1][UI_SPEC_W - 1u] = UI_COL_TEXT;
     }
     if (sp->markers[UI_SPEC_W - 3u]) {
-        sp->pixels[0][UI_SPEC_W - 1u] = UI_COL_CYAN;
+        sp->pixels[0][UI_SPEC_W - 1u] = UI_COL_TEXT;
     }
 
     if (sp->col_count < 0xFFFFu) {
@@ -407,14 +390,14 @@ void ui_spec_drop_marker(ui_spectrogram_t *sp)
     const uint32_t col = UI_SPEC_W - 1u;
     sp->markers[col] = 1u;
 
-    /* Render 1x24 vertical cyan marker line + left half of top notch directly into pixels
+    /* Render 1x24 vertical marker line + left half of top notch directly into pixels
      * so markers scroll naturally inside sp->pixels and appear in LVGL. */
     for (uint32_t r = 0u; r < UI_SPEC_H; r++) {
-        sp->pixels[r][col] = UI_COL_CYAN;
+        sp->pixels[r][col] = UI_COL_TEXT;
     }
-    sp->pixels[0][col - 2u] = UI_COL_CYAN;
-    sp->pixels[0][col - 1u] = UI_COL_CYAN;
-    sp->pixels[1][col - 1u] = UI_COL_CYAN;
+    sp->pixels[0][col - 2u] = UI_COL_TEXT;
+    sp->pixels[0][col - 1u] = UI_COL_TEXT;
+    sp->pixels[1][col - 1u] = UI_COL_TEXT;
 }
 
 void ui_spec_blit(const ui_spectrogram_t *sp, int16_t x, int16_t y)
@@ -423,6 +406,6 @@ void ui_spec_blit(const ui_spectrogram_t *sp, int16_t x, int16_t y)
         return;
     }
 
-    /* Cyan marker lines & top notches are already baked into sp->pixels */
+    /* Marker lines & top notches are already baked into sp->pixels */
     lcd_blit_rgb565((uint16_t)x, (uint16_t)y, UI_SPEC_W, UI_SPEC_H, &sp->pixels[0][0]);
 }

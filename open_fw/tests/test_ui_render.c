@@ -28,6 +28,11 @@
 
 #include "ui_lcd_mock.h"
 
+static uint16_t pixel565(lv_color_t c)
+{
+    return (uint16_t)(((c.red >> 3) << 11) | ((c.green >> 2) << 5) | (c.blue >> 3));
+}
+
 #define NUM_SCREENS 14
 static uint16_t g_shots[NUM_SCREENS][80][160];
 static size_t   g_peak_heap_used = 0u;
@@ -242,6 +247,7 @@ static void check_bt_i18n(void)
         assert(k_bt_kinds[i].id == (ui_bt_str_id_t)i);
     }
     for (uint8_t lang = 0u; lang < (uint8_t)UI_LANG_COUNT; lang++) {
+        assert(strstr(ui_tr_lang(lang, UI_STR_BT_OPEN_APP), BOARD_PRODUCT_NAME) != NULL);
         for (unsigned i = 0; i < (unsigned)UI_BT_STR_COUNT; i++) {
             const char *s = ui_tr_bt_lang(lang, (ui_bt_str_id_t)i);
             char f[64];
@@ -505,7 +511,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
     assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
     assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Bluetooth") == 0);
-    assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "2 unsynced \xC2\xB7 HW_76") == 0);
+    assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "2 unsynced \xC2\xB7 Zirmeto_1D") == 0);
 
     b.bt_bg_state = UI_BT_BG_CONN;
     ui_render_screen(UI_SCR_HOME, &b);
@@ -532,7 +538,7 @@ static void check_bt_ui(ui_model_t *m)
     assert(strncmp(lv_label_get_text(objects.home_detail_3_1), "\xE2\x96\xBC REC_0056", 12) == 0);
     assert(strstr(lv_label_get_text(objects.home_detail_3_1), "420 / 1000 KB") != NULL);
 
-    /* Upload direction (amber bar + ▲) */
+    /* Upload direction (▲) */
     b.bt_xfer_up = 1u;
     strcpy(b.bt_xfer_name, "REC_0042.cwx");
     b.bt_xfer_done = 18u * 1024u;
@@ -541,6 +547,14 @@ static void check_bt_ui(ui_model_t *m)
     ui_render_screen(UI_SCR_HOME, &b);
     assert(strncmp(lv_label_get_text(objects.home_detail_3_1), "\xE2\x96\xB2 REC_0042", 12) == 0);
     assert(lv_bar_get_value(objects.home_sync_bar) == 50);
+    assert(pixel565(lv_obj_get_style_bg_color(objects.home_sync_bar, LV_PART_INDICATOR)) == UI_COL_PROGRESS);
+    b.bt_pct = 2u;
+    ui_render_screen(UI_SCR_HOME, &b);
+    assert(lv_bar_get_value(objects.home_sync_bar) == 2);
+    b.bt_xfer_total = 0u;
+    ui_render_screen(UI_SCR_HOME, &b);
+    assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
+    assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
 
     ui_render_screen(UI_SCR_FILES, &b);
     assert(strcmp(lv_label_get_text(objects.files_badge_2), "\xE2\x80\xA6") == 0);
@@ -569,12 +583,22 @@ static void check_bt_ui(ui_model_t *m)
     assert(lv_obj_has_flag(objects.home_sync_bar, LV_OBJ_FLAG_HIDDEN));
     assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Bluetooth") == 0);
     assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Transcribing\xE2\x80\xA6 \xC2\xB7 In queue: 2") == 0);
-    b.bt_state = 1u;
     b.bt_window_s = 0u;
     b.bt_prompt = 0u;
-    ui_render_screen(UI_SCR_BT, &b);
-    assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), "Transcribing\xE2\x80\xA6") == 0);
-    assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "In queue: 2") == 0);
+    for (uint8_t connected = 0u; connected <= 1u; ++connected) {
+        b.bt_state = connected;
+        ui_render_screen(UI_SCR_BT, &b);
+        assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), "Transcribing\xE2\x80\xA6") == 0);
+        assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "In queue: 2") == 0);
+        assert(pixel565(lv_obj_get_style_text_color(objects.bt_l1_lbl, LV_PART_MAIN)) == UI_COL_TEXT);
+        assert(pixel565(lv_obj_get_style_text_color(objects.bt_l2_lbl, LV_PART_MAIN)) == UI_COL_DIM);
+        assert(lv_obj_has_flag(objects.bt_prog, LV_OBJ_FLAG_HIDDEN));
+        ui_port_render_now();
+        px_before = g_written_pixels;
+        ui_render_screen(UI_SCR_BT, &b);
+        ui_port_render_now();
+        assert(g_written_pixels == px_before);
+    }
 
     /* 5-tile all-visible Home (Books visible): Sync moves to slot 4 while Setup stays on slot 3. */
     b.books_count = 3u;
@@ -595,10 +619,10 @@ static void check_bt_ui(ui_model_t *m)
 
 static void check_m3_ui(const ui_model_t *base)
 {
-    /* 1. PUA glyphs U+E000..U+E007 in sm/md fonts + excluded from lg + icon helpers */
+    /* 1. PUA glyphs U+E000..U+E009 in sm/md fonts + excluded from lg + icon helpers */
     {
         const lv_font_t *fonts[2] = { &ui_font_sm, &ui_font_md };
-        for (uint32_t cp = 0xE000u; cp <= 0xE007u; cp++) {
+        for (uint32_t cp = 0xE000u; cp <= 0xE009u; cp++) {
             lv_font_glyph_dsc_t gd;
             for (int fi = 0; fi < 2; fi++) {
                 assert(lv_font_get_glyph_dsc(fonts[fi], &gd, cp, 0u));
@@ -614,10 +638,12 @@ static void check_m3_ui(const ui_model_t *base)
         assert(strcmp(ui_icon_glyph(UI_ICON_SHUFFLE), "\xEE\x80\x85") == 0);
         assert(strcmp(ui_icon_glyph(UI_ICON_HP),      "\xEE\x80\x86") == 0);
         assert(strcmp(ui_icon_glyph(UI_ICON_MIC),     "\xEE\x80\x87") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_PINECONE), "\xEE\x80\x88") == 0);
+        assert(strcmp(ui_icon_glyph(UI_ICON_USB),     "\xEE\x80\x89") == 0);
         assert(strcmp(ui_icon_str(UI_ICON_SHUFFLE),   ui_icon_glyph(UI_ICON_SHUFFLE)) == 0);
     }
 
-    /* 2. Home: 6-tile AA icons, cyan focus bar y=43..44, Books/Music/Last resume, and 4-tile !sd_ok */
+    /* 2. Home: 6-tile AA icons, ink focus bar y=43..44, Books/Music/Last resume, and 4-tile !sd_ok */
     {
         ui_model_t hm = *base;
         hm.sd_ok = 1;
@@ -673,6 +699,26 @@ static void check_m3_ui(const ui_model_t *base)
         hm.music_resume_shuffle = 0u;
         ui_render_screen(UI_SCR_HOME, &hm);
         assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "248 tracks \xC2\xB7 21 albums") == 0);
+
+        hm.books_count = hm.books_authors = hm.music_tracks = hm.music_albums = 1u;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        assert(strcmp(lv_label_get_text(objects.home_detail_2_1), "1 book · 1 author") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "1 track · 1 album") == 0);
+        hm.books_count = hm.music_tracks = 3u;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        assert(strcmp(lv_label_get_text(objects.home_detail_2_1), "3 books · 1 author") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "3 tracks · 1 album") == 0);
+        hm.music_albums = 0u;
+        ui_render_screen(UI_SCR_HOME, &hm);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "3 tracks") == 0);
+
+        assert(strcmp(ui_count_word(UI_LANG_RU, UI_NOUN_BOOK, 21), "книга") == 0);
+        assert(strcmp(ui_count_word(UI_LANG_RU, UI_NOUN_BOOK, 12), "книг") == 0);
+        assert(strcmp(ui_count_word(UI_LANG_RU, UI_NOUN_BOOK, 22), "книги") == 0);
+        assert(strcmp(ui_count_word(UI_LANG_PL, UI_NOUN_TRACK, 21), "utworów") == 0);
+        assert(strcmp(ui_count_word(UI_LANG_PL, UI_NOUN_TRACK, 22), "utwory") == 0);
+        assert(strcmp(ui_count_word(UI_LANG_SL, UI_NOUN_CHAPTER, 102), "poglavji") == 0);
+        assert(strcmp(ui_count_word(UI_LANG_RO, UI_NOUN_TRACK, 20), "de piese") == 0);
 
         /* !sd_ok 4-tile state with red fault line on all 4 tiles */
         hm.sd_ok = 0;
@@ -751,6 +797,16 @@ static void check_m3_ui(const ui_model_t *base)
         ui_render_screen(UI_SCR_FILES, &gm);
         assert(strcmp(lv_label_get_text(objects.files_mark_0), "\xEE\x80\x85") == 0);
         assert(strcmp(lv_label_get_text(objects.files_footer), "OK Play \xC2\xB7 248 tracks") == 0);
+
+        mgrp[0].duration_sec = mgrp[1].duration_sec = 1u;
+        ui_render_screen(UI_SCR_FILES, &gm);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK Play · 1 track") == 0);
+        gm.file_sel = 1;
+        ui_render_screen(UI_SCR_FILES, &gm);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK Open · 1 track") == 0);
+        strcpy(gm.files_title, "Books");
+        ui_render_screen(UI_SCR_FILES, &gm);
+        assert(strcmp(lv_label_get_text(objects.files_footer), "OK Open · 1 chapter") == 0);
 
         /* statusMaxX() truncation on "War and Peace" + "2/135" + hp_plugged=1, title_off,
          * and >152 px compact footer across EN/FR/DE/RU */
@@ -1031,12 +1087,12 @@ static void check_m3_ui(const ui_model_t *base)
             sy.bt_auto_sync = 0u;
             sy.bt_unsynced_count = 3u;
             sy.bt_bg_state = UI_BT_BG_OFF;
-            strcpy(sy.bt_name, "HW_76");
+            strcpy(sy.bt_name, "Zirmeto_1D");
             sy.home_focus = 0u;
             ui_render_screen(UI_SCR_HOME, &sy);
             for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
             assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
-            assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "3 unsynced \xC2\xB7 HW_76") == 0);
+            assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "3 unsynced \xC2\xB7 Zirmeto_1D") == 0);
         }
 #endif
 
@@ -1200,7 +1256,7 @@ int main(int argc, char **argv)
     lcd_fill_rect(65530u, 65530u, 20u, 20u, UI_COL_BG);
     {
         uint16_t tmp_px[16];
-        for (int i = 0; i < 16; i++) tmp_px[i] = UI_COL_CYAN;
+        for (int i = 0; i < 16; i++) tmp_px[i] = UI_COL_TEXT;
         lcd_blit_rgb565_stride(158u, 78u, 4u, 4u, tmp_px, 4u);
         lcd_blit_rgb565_alpha(158u, 78u, 4u, 4u, tmp_px, 255u);
         lcd_blit_rgb565_alpha(158u, 78u, 4u, 4u, tmp_px, 0u);
@@ -1209,6 +1265,14 @@ int main(int argc, char **argv)
 
     ui_spectrogram_t spec;
     ui_spec_reset(&spec);
+    {
+        int16_t silent[128] = {0};
+        ui_spec_push_pcm(&spec, silent, 128u, 1u, 1);
+        for (unsigned row = 0; row < UI_SPEC_H; ++row) {
+            assert(spec.pixels[row][0] == UI_COL_BG);
+            assert(spec.pixels[row][UI_SPEC_W - 1] == UI_COL_BG);
+        }
+    }
     /* Feed realistic synthetic voice sweep into spectrogram + drop 2 markers */
     for (int col = 0; col < 144; col++) {
         int16_t pcm[128];
@@ -1224,6 +1288,19 @@ int main(int argc, char **argv)
         ui_spec_push_pcm(&spec, pcm, 128u, 1u, 0);
         if (col == 60 || col == 112) {
             ui_spec_drop_marker(&spec);
+        }
+    }
+
+    /* Markers keep the brightest ink. Spectral peaks stop at ink-2. */
+    for (unsigned row = 0; row < UI_SPEC_H; ++row) {
+        assert(spec.pixels[row][60] == UI_COL_TEXT);
+        assert(spec.pixels[row][112] == UI_COL_TEXT);
+        for (unsigned col = 0; col < UI_SPEC_W; ++col) {
+            if (spec.pixels[row][col] == UI_COL_TEXT) {
+                assert(row < 2 || spec.markers[col]);
+            } else {
+                assert(spec.pixels[row][col] <= UI_COL_DIM);
+            }
         }
     }
 
@@ -1245,7 +1322,7 @@ int main(int argc, char **argv)
     m.sd_ok        = 1;
     m.sd_total_mb  = 59596;
     m.sd_free_sec  = 18u * 3600u + 20u * 60u;
-    strcpy(m.bt_name, "HW_76");
+    strcpy(m.bt_name, "Zirmeto_1D");
     m.home_focus   = 1;
     m.has_last     = 1;
     m.last_file    = demo_files[0];
@@ -1436,9 +1513,16 @@ int main(int argc, char **argv)
     ui_render_screen(UI_SCR_REC, &m);
 
     /* 2: Recording VOR Wait */
+    /* Solid status bars must keep both battery fill and outline visible. */
+    m.batt_pct = 10;
+    ui_render_screen(UI_SCR_REC, &m);
+    assert(g_fb[7][144] == UI_COL_ON_RED && g_fb[7][142] == UI_COL_ON_RED);
+    m.batt_pct = 25;
     m.rec_vor_wait = 1;
     ui_render_screen(UI_SCR_REC, &m);
     capture_shot(2);
+    assert(g_fb[7][144] == UI_COL_BLACK && g_fb[7][142] == UI_COL_BLACK);
+    m.batt_pct = 72;
     m.rec_vor_wait = 0;
 
     /* 3: Saved card */
@@ -1454,6 +1538,11 @@ int main(int argc, char **argv)
     before = g_written_pixels;
     ui_render_screen(UI_SCR_SAVED, &m);
     assert(g_written_pixels == before);
+
+    m.charging = 1;
+    ui_render_screen(UI_SCR_SAVED, &m);
+    assert(g_fb[7][145] == UI_COL_BLACK && g_fb[7][142] == UI_COL_BLACK);
+    m.charging = 0;
 
     /* Final 5% SAVED countdown frame -> UI_SCR_HOME transition must complete hardware push
      * AND rebind home_scroll_event even if LVGL TLSF reuses the prior home_details pointer. */
@@ -1483,6 +1572,7 @@ int main(int argc, char **argv)
     /* 4: Files list */
     ui_render_screen(UI_SCR_FILES, &m);
     capture_shot(4);
+    assert(g_fb[22 + 17 * (m.file_sel - m.file_scroll)][0] == UI_COL_TEXT);
     before = g_written_pixels;
     ui_render_screen(UI_SCR_FILES, &m);
     assert(g_written_pixels == before);
@@ -1539,6 +1629,7 @@ int main(int argc, char **argv)
     m.play_has_transcript = 0;
     ui_render_screen(UI_SCR_PLAYER, &m);
     capture_shot(5);
+    assert(pixel565(lv_obj_get_style_bg_color(objects.player_prog, LV_PART_INDICATOR)) == UI_COL_TEXT);
     uint32_t player_pixels = g_written_pixels;
     ui_render_screen(UI_SCR_PLAYER, &m);
     assert(g_written_pixels == player_pixels);
@@ -1601,7 +1692,7 @@ int main(int argc, char **argv)
                 assert(lv_obj_get_style_width(objects.player_vol_lbl, LV_PART_MAIN) == pw);
                 assert(lv_obj_get_style_width(objects.player_date, LV_PART_MAIN) == px - 8);
                 assert(lv_color_eq(lv_obj_get_style_bg_color(objects.player_vol_pill, LV_PART_MAIN),
-                                   lv_color_hex(UI_HEX_CYAN)));
+                                   lv_color_hex(UI_HEX_TEXT)));
             }
         }
         /* the saved default (18, off the grid) reads 60 %; 1 reads 0 %, 30 reads 100 % */
@@ -1609,7 +1700,7 @@ int main(int argc, char **argv)
         ui_render_screen(UI_SCR_PLAYER, &vm);
         assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "SPK 60%") == 0);
 
-        /* a jump: "−10s" / "+10s" in cyan on the quiet pill; the volume wins while both are up, and so does
+        /* a jump: "−10s" / "+10s" in ink on the quiet pill; the volume wins while both are up, and so does
          * the dial's speed */
         vm.play_vol_hi = 0u;
         vm.play_jump   = -1;
@@ -1617,7 +1708,7 @@ int main(int argc, char **argv)
         assert(!lv_obj_has_flag(objects.player_vol_pill, LV_OBJ_FLAG_HIDDEN));
         assert(strcmp(lv_label_get_text(objects.player_vol_lbl), "\xE2\x88\x92" "10s") == 0);
         assert(lv_color_eq(lv_obj_get_style_bg_color(objects.player_vol_pill, LV_PART_MAIN), lv_color_hex(UI_HEX_TILE)));
-        assert(lv_color_eq(lv_obj_get_style_text_color(objects.player_vol_lbl, LV_PART_MAIN), lv_color_hex(UI_HEX_CYAN)));
+        assert(lv_color_eq(lv_obj_get_style_text_color(objects.player_vol_lbl, LV_PART_MAIN), lv_color_hex(UI_HEX_TEXT)));
         assert(strcmp(lv_label_get_text(objects.play_bar_l), "Playing") == 0);     /* still 1x: no dial header */
         vm.play_jump = 1;
         ui_render_screen(UI_SCR_PLAYER, &vm);
@@ -1817,15 +1908,15 @@ int main(int argc, char **argv)
     m.play_scrub_speed    = 0;
     m.play_vol_hi         = 0u;
     m.tr_speaker          = 3u;
-    m.tr_speaker_color    = 0xFC15u; /* Coral/Pink (Earl Maize) */
+    m.tr_speaker_color    = UI_COL_SPEAKER_4; /* Orange (Earl Maize) */
     strcpy(m.tr_speaker_name, "Earl Maize");
     memset(m.tr_lines, 0, sizeof(m.tr_lines));
-    m.tr_lines[0] = (cwx_tr_slot_t){ 0, 0x7792u, 2u, 1u, .text = "Okay, we call loss of" };
-    m.tr_lines[1] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, .text = "left, but just heard" };
-    m.tr_lines[2] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, .text = "the signal from the" };
-    m.tr_lines[3] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, .text = "spacecraft is gone," };
-    m.tr_lines[4] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, .text = "and within the next" };
-    m.tr_lines[5] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, .text = "forty-five seconds," };
+    m.tr_lines[0] = (cwx_tr_slot_t){ 0, UI_COL_SPEAKER_3, 2u, 1u, .text = "Okay, we call loss of" };
+    m.tr_lines[1] = (cwx_tr_slot_t){ 1, UI_COL_SPEAKER_4, 3u, 1u, .text = "left, but just heard" };
+    m.tr_lines[2] = (cwx_tr_slot_t){ 2, UI_COL_SPEAKER_4, 3u, 0u, .text = "the signal from the" };
+    m.tr_lines[3] = (cwx_tr_slot_t){ 3, UI_COL_SPEAKER_4, 3u, 0u, .text = "spacecraft is gone," };
+    m.tr_lines[4] = (cwx_tr_slot_t){ 4, UI_COL_SPEAKER_4, 3u, 0u, .text = "and within the next" };
+    m.tr_lines[5] = (cwx_tr_slot_t){ 5, UI_COL_SPEAKER_4, 3u, 0u, .text = "forty-five seconds," };
     m.tr_top_line_id = 1;
     m.tr_active_slot = 2; /* Row 1 = "the signal from the" */
     m.tr_spoken_len  = 10u; /* "the signal" */
@@ -1833,6 +1924,9 @@ int main(int argc, char **argv)
     m.tr_word_len    = 6u;
     ui_render_screen(UI_SCR_PLAYER, &m);
     capture_shot(6);
+    assert(pixel565(lv_obj_get_style_bg_color(objects.ptr_prog, LV_PART_INDICATOR)) == UI_COL_TEXT);
+    assert(pixel565(lv_obj_get_style_bg_color(objects.ptr_word_pill, LV_PART_MAIN)) == UI_COL_HIGHLIGHT);
+    assert(pixel565(lv_obj_get_style_text_color(objects.ptr_bar_sub, LV_PART_MAIN)) == UI_COL_SPEAKER_4);
 
     /* Verify spoken (white) vs upcoming (dim) color distinction on active line (Row 1: y=32..47)
      * and full 4-line utilization reaching the bottom of the screen (y=64..79) */
@@ -1858,6 +1952,8 @@ int main(int argc, char **argv)
     {
         ui_model_t rendered = m;
         rendered.tr_page = CWR_PLAYER + 1;
+        /* An explicit colour on a prepared transcript must leave the word highlight neutral. */
+        rendered.tr_speaker_color = rendered.tr_lines[2].speaker_color = 0xFC15u;
         memset(cwr_page(CWR_PLAYER), 255, CWR_PAGE_BYTES);
         rendered.tr_lines[2].geometry.count = 2;
         rendered.tr_lines[2].geometry.spans[0][0] = 80;
@@ -1869,6 +1965,8 @@ int main(int argc, char **argv)
         rendered.tr_word_len = 70;
         ui_render_screen(UI_SCR_PLAYER, &rendered);
         assert(g_fb[40][120] == UI_COL_TEXT && g_fb[40][20] == UI_COL_DIM);
+        assert(pixel565(lv_obj_get_style_bg_color(objects.ptr_word_pill, LV_PART_MAIN)) == UI_COL_HIGHLIGHT);
+        assert(pixel565(lv_obj_get_style_text_color(objects.ptr_bar_sub, LV_PART_MAIN)) == 0xFC15u);
         before = g_written_pixels;
         ui_render_screen(UI_SCR_PLAYER, &rendered);
         assert(g_written_pixels == before);
@@ -1895,12 +1993,12 @@ int main(int argc, char **argv)
     assert(lv_obj_get_style_x(objects.ptr_word_pill, LV_PART_MAIN) > pill_x0 + 20);
 
     /* Advance top_line_id by +1 locally -> vertical scroll animation on ptr_track */
-    m.tr_lines[0] = (cwx_tr_slot_t){ 1, 0xFC15u, 3u, 1u, .text = "left, but just heard" };
-    m.tr_lines[1] = (cwx_tr_slot_t){ 2, 0xFC15u, 3u, 0u, .text = "the signal from the" };
-    m.tr_lines[2] = (cwx_tr_slot_t){ 3, 0xFC15u, 3u, 0u, .text = "spacecraft is gone," };
-    m.tr_lines[3] = (cwx_tr_slot_t){ 4, 0xFC15u, 3u, 0u, .text = "and within the next" };
-    m.tr_lines[4] = (cwx_tr_slot_t){ 5, 0xFC15u, 3u, 0u, .text = "forty-five seconds," };
-    m.tr_lines[5] = (cwx_tr_slot_t){ 6, 0xFC15u, 3u, 0u, .text = "so will be the" };
+    m.tr_lines[0] = (cwx_tr_slot_t){ 1, UI_COL_SPEAKER_4, 3u, 1u, .text = "left, but just heard" };
+    m.tr_lines[1] = (cwx_tr_slot_t){ 2, UI_COL_SPEAKER_4, 3u, 0u, .text = "the signal from the" };
+    m.tr_lines[2] = (cwx_tr_slot_t){ 3, UI_COL_SPEAKER_4, 3u, 0u, .text = "spacecraft is gone," };
+    m.tr_lines[3] = (cwx_tr_slot_t){ 4, UI_COL_SPEAKER_4, 3u, 0u, .text = "and within the next" };
+    m.tr_lines[4] = (cwx_tr_slot_t){ 5, UI_COL_SPEAKER_4, 3u, 0u, .text = "forty-five seconds," };
+    m.tr_lines[5] = (cwx_tr_slot_t){ 6, UI_COL_SPEAKER_4, 3u, 0u, .text = "so will be the" };
     m.tr_top_line_id = 2;
     m.tr_active_slot = 2;
     m.tr_spoken_len  = 10u; /* "spacecraft" */
@@ -1956,13 +2054,13 @@ int main(int argc, char **argv)
     m.play_bt_audio    = 0u;
     m.play_bt_vol      = 0u;
     m.play_vol_hi      = 0u;
-    /* a jump shows where the dial shows its speed, in cyan; the volume pill wins over it */
+    /* a jump shows where the dial shows its speed, in ink; the volume pill wins over it */
     m.play_jump = -1;
     ui_render_screen(UI_SCR_PLAYER, &m);
     assert(lv_obj_has_flag(objects.ptr_vol_pill, LV_OBJ_FLAG_HIDDEN));
     assert(!lv_obj_has_flag(objects.ptr_bar_sub, LV_OBJ_FLAG_HIDDEN));
     assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "\xE2\x97\x80\xE2\x97\x80 10s") == 0);
-    assert(lv_color_eq(lv_obj_get_style_text_color(objects.ptr_bar_sub, LV_PART_MAIN), lv_color_hex(UI_HEX_CYAN)));
+    assert(lv_color_eq(lv_obj_get_style_text_color(objects.ptr_bar_sub, LV_PART_MAIN), lv_color_hex(UI_HEX_TEXT)));
     m.play_jump = 1;
     ui_render_screen(UI_SCR_PLAYER, &m);
     assert(strcmp(lv_label_get_text(objects.ptr_bar_sub), "\xE2\x96\xB6\xE2\x96\xB6 10s") == 0);
@@ -2021,6 +2119,7 @@ int main(int argc, char **argv)
     m.set_scroll = 0;
     ui_render_screen(UI_SCR_SETTINGS, &m);
     capture_shot(8);
+    assert(g_fb[22][0] == UI_COL_TEXT);
     before = g_written_pixels;
     ui_render_screen(UI_SCR_SETTINGS, &m);
     assert(g_written_pixels == before);
@@ -2038,15 +2137,39 @@ int main(int argc, char **argv)
     m.set_edit_m     = 32;
     ui_render_screen(UI_SCR_SETTINGS, &m);
     capture_shot(9);
+    assert(g_fb[39][0] == UI_COL_TEXT && g_fb[22][0] != UI_COL_TEXT);
     m.set_edit_clock = 0;
 
     /* 10: About + verify about_title matches BOARD_FW_TITLE_STR */
+    m.set_sel = UI_SET_ROW_ABOUT;
+    m.set_scroll = UI_SET_ROW_ABOUT - 2;
+    ui_render_screen(UI_SCR_SETTINGS, &m);
+    assert(strstr(lv_label_get_text(objects.set_lbl_2), ui_icon_glyph(UI_ICON_PINECONE)) != NULL);
+    m.set_sel = 5;
+    m.set_scroll = 4;
     ui_render_screen(UI_SCR_ABOUT, &m);
     capture_shot(10);
+    assert(strcmp(lv_label_get_text(objects.about_bar_ic), ui_icon_glyph(UI_ICON_PINECONE)) == 0);
     assert(strcmp(lv_label_get_text(objects.about_title), BOARD_FW_TITLE_STR) == 0);
     before = g_written_pixels;
     ui_render_screen(UI_SCR_ABOUT, &m);
     assert(g_written_pixels == before);
+    {
+        ui_model_t card = m;
+        card.sd_total_mb = 32u;
+        card.sd_free_sec = 8u * 60u;
+        ui_render_screen(UI_SCR_ABOUT, &card);
+        assert(strcmp(lv_label_get_text(objects.about_storage), "Storage 32.0 MB · 8m left") == 0);
+        card.sd_free_sec = 59u;
+        ui_render_screen(UI_SCR_ABOUT, &card);
+        assert(strstr(lv_label_get_text(objects.about_storage), "59s left"));
+        card.sd_free_sec = 0u;
+        ui_render_screen(UI_SCR_ABOUT, &card);
+        assert(strstr(lv_label_get_text(objects.about_storage), "0m left"));
+        card.sd_ok = 0;
+        ui_render_screen(UI_SCR_ABOUT, &card);
+        assert(strcmp(lv_label_get_text(objects.about_storage), ui_tr_lang(card.cfg.lang, UI_STR_STORAGE_ERROR)) == 0);
+    }
 
     /* 11: USB Disk */
     m.charging      = 1;
@@ -2056,6 +2179,7 @@ int main(int argc, char **argv)
     m.usb_rx_bytes  = 262144ull;   /* 256 KB */
     ui_render_screen(UI_SCR_USB, &m);
     capture_shot(11);
+    assert(strcmp(lv_label_get_text(objects.usb_badge_lbl), ui_icon_glyph(UI_ICON_USB)) == 0);
     assert(strcmp(lv_label_get_text(objects.usb_tx_lbl), "\xE2\x96\xBC 14.1 MB") == 0);
     assert(strcmp(lv_label_get_text(objects.usb_rx_lbl), "\xE2\x96\xB2 256 KB") == 0);
     before = g_written_pixels;
@@ -2077,10 +2201,17 @@ int main(int argc, char **argv)
     assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "1.2 / 7.5 MB") == 0);
     assert(!lv_obj_has_flag(objects.bt_l2_lbl, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(objects.bt_prog, LV_OBJ_FLAG_HIDDEN));
     assert(lv_bar_get_value(objects.bt_prog) == 16);
+    assert(pixel565(lv_obj_get_style_bg_color(objects.bt_prog, LV_PART_INDICATOR)) == UI_COL_PROGRESS);
+    assert(pixel565(lv_obj_get_style_bg_color(objects.bt_prog, LV_PART_MAIN)) == UI_COL_OFF);
+    assert(strcmp(lv_label_get_text(objects.bt_name_lbl), "Zirmeto_1D") == 0);
     capture_shot(12);
     before = g_written_pixels;
     ui_render_screen(UI_SCR_BT, &m);
     assert(g_written_pixels == before);
+    m.bt_name[0] = '\0';
+    ui_render_screen(UI_SCR_BT, &m);
+    assert(strcmp(lv_label_get_text(objects.bt_name_lbl), BOARD_PRODUCT_NAME) == 0);
+    strcpy(m.bt_name, "Zirmeto_1D");
 
     /* Headset button probe screen (About layout) incl. prompt + unknown plug, then About
      * must render exactly as before (probe binder must not leak label state). */
@@ -2389,7 +2520,8 @@ int main(int argc, char **argv)
         for (uint8_t lang = 0u; lang < (uint8_t)UI_LANG_COUNT; lang++) {
             const char *lname = ui_lang_native_name(lang);
             assert(lname && lname[0] != '\0');
-            const char *check_list[UI_STR_COUNT + 1 + 7 + 12];
+            static const uint32_t counts[] = { 1u, 2u, 3u, 5u, 20u };
+            const char *check_list[UI_STR_COUNT + 1 + 7 + 12 + UI_NOUN_COUNT * (sizeof(counts) / sizeof(counts[0]))];
             size_t ncheck = 0u;
             check_list[ncheck++] = lname;
             for (uint8_t w = 0u; w < 7u; w++) {
@@ -2400,6 +2532,11 @@ int main(int argc, char **argv)
             }
             for (unsigned id = 0u; id < (unsigned)UI_STR_COUNT; id++) {
                 check_list[ncheck++] = ui_tr_lang(lang, (ui_str_id_t)id);
+            }
+            for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); ++c) {
+                for (unsigned id = 0; id < UI_NOUN_COUNT; ++id) {
+                    check_list[ncheck++] = ui_count_word(lang, (ui_noun_t)id, counts[c]);
+                }
             }
             for (size_t si = 0u; si < ncheck; si++) {
                 const uint8_t *p = (const uint8_t *)check_list[si];
@@ -2464,12 +2601,14 @@ int main(int argc, char **argv)
                 assert(0);
             }
             char buf[64];
-            snprintf(buf, sizeof(buf), ui_tr_lang(lang, UI_STR_BOOKS_AUTHORS_FMT), 6u, 4u);
+            snprintf(buf, sizeof(buf), "6 %s · 4 %s", ui_count_word(lang, UI_NOUN_BOOK, 6u),
+                     ui_count_word(lang, UI_NOUN_AUTHOR, 4u));
             if (lv_text_get_width(buf, (uint32_t)strlen(buf), &ui_font_sm, 0) > 154) {
                 fprintf(stderr, "Books stats overflow for lang=%u (%s): \"%s\"\n", (unsigned)lang, nam, buf);
                 assert(0);
             }
-            snprintf(buf, sizeof(buf), ui_tr_lang(lang, UI_STR_MUSIC_STATS_FMT), 248u, 21u);
+            snprintf(buf, sizeof(buf), "248 %s · 21 %s", ui_count_word(lang, UI_NOUN_TRACK, 248u),
+                     ui_count_word(lang, UI_NOUN_ALBUM, 21u));
             if (lv_text_get_width(buf, (uint32_t)strlen(buf), &ui_font_sm, 0) > 154) {
                 fprintf(stderr, "Music stats overflow for lang=%u (%s): \"%s\"\n", (unsigned)lang, nam, buf);
                 assert(0);

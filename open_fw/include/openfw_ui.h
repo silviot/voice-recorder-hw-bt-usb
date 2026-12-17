@@ -15,30 +15,7 @@
 #include "openfw_cwx.h"
 #include "openfw_i18n.h"
 
-/* =========================================================================
- * 14-Color RGB565 Palette (exact hardware panel values)
- * ========================================================================= */
-#define UI_COL_BG       0x1061u /* #110C08 Background everywhere */
-#define UI_COL_BAR      0x20C2u /* #211B16 Status bar, transcript footer */
-#define UI_COL_TILE     0x2103u /* #27211C Unfocused tiles, quiet pills */
-#define UI_COL_PILL     0x3165u /* #352F2A Focus and selection pill */
-#define UI_COL_PILL_HI  0x5248u /* #524A42 Highlighted pill */
-#define UI_COL_OFF      0x3165u /* #352F2A Tracks, unlit meter segments */
-#define UI_COL_FAINT    0x736Cu /* #766F66 Prev transcript line, idle arrows */
-#define UI_COL_MUTE     0x9470u /* #948F87 Tertiary text, upcoming words */
-#define UI_COL_DIM      0xB594u /* #B6B0A7 Secondary text, hint labels */
-#define UI_COL_DIM_SEL  0xEF5Bu /* #EEE8DD Secondary text on the selection pill */
-#define UI_COL_TEXT     0xEF5Bu /* #EEE8DD Primary text, hint keys */
-#define UI_COL_BLACK    0x1061u /* #110C08 Text on bright pills/bars */
-#define UI_COL_CYAN     0x867Bu /* #83CDDF Playback progress and status */
-#define UI_COL_RED      0xFBCFu /* #FF7B7F Red text and marks on dark: errors, overload, low battery */
-#define UI_COL_RED_BAR  0xC0E5u /* #C01C28 Red behind text: REC and Delete bars, red toasts and warnings */
-#define UI_COL_ON_RED   0xFFFFu /* #FFFFFF Text on UI_COL_RED_BAR */
-#define UI_COL_DRED     0x38C3u /* #3A1A1D Not-recording storage fault bar */
-#define UI_COL_REC_DIM  0xC0E5u /* #C01C28 Blinking REC dot dim phase */
-#define UI_COL_AMBER    0xFDA0u /* #FCB700 Paused, VOR wait, warnings */
-#define UI_COL_GREEN    0x4DCEu /* #49BA71 Saved, charging, good level */
-#define UI_COL_PINK     0xEB75u /* #E96CAD Speaker 2 (S2) */
+#include "openfw_ui_colors.h"
 
 #define UI_W            160
 #define UI_H            80
@@ -72,6 +49,7 @@ typedef enum {
     UI_ICON_BOOK,
     UI_ICON_MUSIC,
     UI_ICON_SHUFFLE,
+    UI_ICON_PINECONE,
 } ui_icon_t;
 
 /* =========================================================================
@@ -94,7 +72,7 @@ void ui_format_date_label_lang(char *dst, int dst_len,
 
 typedef struct {
     uint16_t pixels[UI_SPEC_H][UI_SPEC_W]; /* scrolling RGB565 framebuffer */
-    uint8_t  markers[UI_SPEC_W];           /* 1 if a cyan marker sits at column x */
+    uint8_t  markers[UI_SPEC_W];           /* 1 if a marker sits at column x */
     uint16_t col_count;
 } ui_spectrogram_t;
 
@@ -436,7 +414,7 @@ typedef struct {
     uint8_t        list_n, list_sel, list_scroll;
     char           list_lbl[UI_LIST_ROWS][34];
     char           list_val[UI_LIST_ROWS][14];
-    uint8_t        list_val_col[UI_LIST_ROWS];   /* 0 dim, 1 cyan, 2 green, 3 amber */
+    uint8_t        list_val_col[UI_LIST_ROWS];   /* 0 dim, 1 ink, 2 green, 3 amber */
     char           list_foot[64];
     uint8_t        bt_out_mode;     /* Settings "Audio output": 0 Speaker, 1 Headphones, 2 Both */
     uint8_t        bt_auto_sync;    /* Settings "Auto sync": 0 Off, 1 On (default) */
@@ -453,7 +431,7 @@ typedef struct {
     /* Active Toast overlay */
     char           toast_msg[40];      /* UTF-8; keep every toast under 40 bytes (Cyrillic: 2 bytes a letter),
                                         * cpu1_ui_slot_t has no room for a longer one */
-    uint16_t       toast_col;       /* UI_COL_AMBER / UI_COL_CYAN / UI_COL_GREEN */
+    uint16_t       toast_col;       /* UI_COL_AMBER / UI_COL_TEXT / UI_COL_GREEN */
 
     /* Headset button probe (Settings > Headset button test) */
     uint8_t        hsp_secs_left;

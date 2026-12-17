@@ -537,22 +537,22 @@ def t4_08(w: Path) -> Tuple[bool, str]:
         snaps["unsync"]["bt_unsynced_count"] >= 1
         and _chk_pip(snaps["unsync"], ec.UI_COL_AMBER)
         and snaps["conn"]["bt_bg_state"] == 1
-        and _chk_pip(snaps["conn"], ec.UI_COL_CYAN)
+        and _chk_pip(snaps["conn"], ec.UI_COL_TEXT)
         and "connecting" in snaps["conn"]["home_d1"][5].lower()
         and snaps["queue"]["bt_bg_state"] == 3 and snaps["queue"]["bt_sync_pending"] == 2
-        and _chk_pip(snaps["queue"], ec.UI_COL_CYAN)
+        and _chk_pip(snaps["queue"], ec.UI_COL_TEXT)
         and "transcribing" in snaps["queue"]["home_d1"][5].lower()
         and snaps["dn_unf"]["focus"] != 5 and snaps["dn_unf"]["bt_bg_state"] == 2
-        and _chk_bar(snaps["dn_unf"], ec.UI_COL_CYAN, foc=False, want_val=42)
+        and _chk_bar(snaps["dn_unf"], ec.UI_COL_PROGRESS, foc=False, want_val=42)
         and "REC_0042" in snaps["dn_unf"]["home_d1"][5]
         and snaps["dn_foc"]["focus"] == 5 and snaps["dn_foc"]["bt_bg_state"] == 2
-        and _chk_bar(snaps["dn_foc"], ec.UI_COL_CYAN, foc=True, want_val=42)
+        and _chk_bar(snaps["dn_foc"], ec.UI_COL_PROGRESS, foc=True, want_val=42)
         and snaps["up_foc"]["focus"] == 5 and snaps["up_foc"]["bt_xfer_up"] == 1
-        and _chk_bar(snaps["up_foc"], ec.UI_COL_AMBER, foc=True, want_val=50)
+        and _chk_bar(snaps["up_foc"], ec.UI_COL_PROGRESS, foc=True, want_val=50)
         and snaps["up_foc"]["sync_bar"]["fb_px"] > snaps["dn_foc"]["sync_bar"]["fb_px"]
         and snaps["idle"]["bt_bg_state"] == 0
         and snaps["idle"]["sync_bar"]["vis"] == 0 and snaps["idle"]["sync_pip"]["vis"] == 0
-        and "HW_76" in snaps["idle"]["home_d1"][5]
+        and "Zirmeto_1D" in snaps["idle"]["home_d1"][5]
     )
     return ok, f"states={ {k: (v['bt_bg_state'], v['sync_bar']['vis'], v['sync_pip']['vis'], v['home_d1'][5]) for k, v in snaps.items()} }"
 

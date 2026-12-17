@@ -1130,7 +1130,7 @@ def t2_f14_04(w: Path) -> Tuple[bool, str]:
 def t2_f14_05(w: Path) -> Tuple[bool, str]:
     r = ec.run_json_cmd([str(ec.PROBES.get_ui_probe(0)), "home", "1", "3", "5", "5"])
     sync = r["tiles"][5]
-    ok = r["vis_n"] == 6 and "HW_76" in (sync["d0"] + " " + sync["d1"])
+    ok = r["vis_n"] == 6 and "Zirmeto_1D" in (sync["d0"] + " " + sync["d1"])
     return ok, f"vis_n={r['vis_n']}, sync={sync}"
 
 
@@ -1231,7 +1231,7 @@ def t2_f16_02(w: Path) -> Tuple[bool, str]:
     m3 = ec.run_json_cmd([str(ec.PROBES.get_ui_m3_probe(1))])
     v4_lbl = m3.get("vol4_lbl", "")
     m3_ok = (
-        m3.get("vol4_bg") == ec.UI_COL_CYAN
+        m3.get("vol4_bg") == ec.UI_COL_TEXT
         and m3.get("vol4_fg") == ec.UI_COL_BLACK
         and ("\ue006 " in v4_lbl or "HP " in v4_lbl or "SPK " in v4_lbl)
         and m3.get("scrub4_lbl") == "4\u00d7"
@@ -1260,7 +1260,7 @@ def t2_f16_02(w: Path) -> Tuple[bool, str]:
         and s_vol["pstate"] == 0 and s_aft["pstate"] == 0
         and s_vol["pscrub"] == 4 and s_aft["pscrub"] == 4
         and s_vol["play_vol_hi"] == 1
-        and s_vol["vol_pill_bg"] == ec.UI_COL_CYAN
+        and s_vol["vol_pill_bg"] == ec.UI_COL_TEXT
         and s_vol["vol_pill_fg"] == ec.UI_COL_BLACK
         and ("\ue006 " in sv_lbl or "SPK " in sv_lbl or "HP " in sv_lbl)
         and s_aft["play_vol_hi"] == 0

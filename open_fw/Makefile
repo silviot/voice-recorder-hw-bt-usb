@@ -514,7 +514,7 @@ test-host: test-checkpoint build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblv
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render_bt
 	$(BUILD_DIR)/test_ui_render_bt $(BUILD_DIR)/ui_all_screens_bt.ppm
-	@# Text-fit gate: every visible label of ~280 UI states in all 18 languages (tests/ui_gallery.c; `make ui-gallery`
+	@# Check every visible label in all 18 languages (tests/ui_gallery.c; `make ui-gallery`
 	@# renders the same states as contact sheets). Any clipped, shortened, overlapping or glyph-less text fails here.
 	$(MAKE) --no-print-directory $(BUILD_DIR)/ui_gallery_bin
 	@mkdir -p $(UI_GALLERY_DIR)
@@ -581,7 +581,7 @@ UI_GALLERY_LANGS ?= EN
 UI_GALLERY_SRCS  := tests/ui_gallery.c $(HOST_RENDER_BT_SRCS)
 
 $(BUILD_DIR)/ui_gallery_bin: $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a $(UI_GALLERY_SRCS) tests/ui_lcd_mock.h \
-		include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h | $(BUILD_DIR)
+		include/openfw_ui.h include/openfw_ui_colors.h include/openfw_i18n.h include/openfw_i18n_bt.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 $(UI_GALLERY_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a -lm -o $@
 

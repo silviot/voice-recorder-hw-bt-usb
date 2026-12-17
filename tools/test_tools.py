@@ -36,6 +36,7 @@ import dev_cycle  # noqa: E402
 import fix_exfat_boundary  # noqa: E402
 import flash_ranges  # noqa: E402
 import media_to_device  # noqa: E402
+import openfw_cwx  # noqa: E402
 import openfw_usb  # noqa: E402
 import openfw_wav  # noqa: E402
 import sd_provision  # noqa: E402
@@ -1505,6 +1506,50 @@ def test_cassini_to_device_mount_record_ns() -> None:
     print("[PASS] cassini_to_device.py --mount, collision/rollback & overlong bounds")
 
 
+def test_zirmeto_speaker_colours() -> None:
+    root = TOOLS_DIR.parent
+    subprocess.run([sys.executable, root / "open_fw/tools/gen_eez_project.py", "--check"], check=True)
+    tokens = json.loads((root / "assets/zirmeto-colors.json").read_text(encoding="utf-8"))["tokens"]
+    colours = [tuple(bytes.fromhex(tokens[f"speaker-{i}"]["dark"][1:])) for i in range(7)]
+    assert colours[0] == openfw_cwx.UNNAMED_SPEAKER_RGB
+    assert tuple(colours[1:]) == openfw_cwx.DEFAULT_SPEAKER_PALETTE_RGB
+    pixels = [openfw_cwx.rgb565(*rgb) for rgb in colours]
+
+    def speakers(data: bytes) -> list[tuple[int, str]]:
+        count = struct.unpack_from("<H", data, 6)[0]
+        start = struct.unpack_from("<I", data, 16)[0]
+        rows = [struct.unpack_from("<Hxx20s", data, start + i * 24) for i in range(count)]
+        return [(colour, name.rstrip(b"\0").decode()) for colour, name in rows]
+
+    sample = (root / "web_emu/samples/cassini-final-moments.cwx").read_bytes()
+    assert [colour for colour, _ in speakers(sample)] == pixels[1:5]
+    people = [
+        {"id": "b", "name": "Bob"},
+        {"id": "a", "label": "Alice"},
+        {"id": "c", "name": "Chris", "colourIndex": 10},
+        {"id": "d", "provenance": "unnamed", "colourIndex": 5, "label": "Stale"},
+        {"id": "e", "label": "Eve", "color": "#FF82AA"},
+    ]
+    # B is first in file order. A's first word starts earlier and C ties B.
+    words = [{"speaker": sid, "startMs": at, "endMs": at + 50, "text": sid}
+             for sid, at in (("b", 200), ("a", 100), ("c", 200), ("d", 300), ("e", 400))]
+    data = cassini_to_device.build_cwx_bytes({"speakers": people}, {"items": words})
+    assert speakers(data) == [(pixels[2], "Bob"), (pixels[1], "Alice"), (pixels[5], "Chris"),
+                              (pixels[0], "Speaker 4"), (openfw_cwx.rgb565(255, 130, 170), "Eve")]
+    people[3].update(name="Dave", provenance="user")
+    named = cassini_to_device.build_cwx_bytes({"speakers": people}, {"items": words})
+    assert speakers(named)[3] == (pixels[6], "Dave")
+    # Received recordings may have a generic label with stale numbering, or
+    # a real name that takes precedence over that label.
+    people[1].update(label="Speaker 9", colourIndex=7, color="#FF82AA")
+    received = cassini_to_device.build_cwx_bytes({"speakers": people}, {"items": words})
+    assert speakers(received)[1] == (pixels[0], "Speaker 1")
+    people[1].update(name="Alice", color=None)
+    renamed = cassini_to_device.build_cwx_bytes({"speakers": people}, {"items": words})
+    assert speakers(renamed)[1] == (pixels[2], "Alice")
+    print("[PASS] Zirmeto speaker slots, first speech, unnamed, explicit colours and sample")
+
+
 def test_converter_format_parity() -> None:
     """The two import paths produced these exact device files before sharing writers."""
     # One full IMA block and a partial one: exercise step carry, padding, and fact count.
@@ -2874,6 +2919,41 @@ def test_qemu_tools_offline() -> None:
     ).strip()
     assert out_bd == "/tmp/custom_openfw_build_dir", out_bd
 
+    # A colourful QEMU welcome panel used to pass the non-black test even
+    # when only the first two pixels of every firmware burst were written.
+    class _ResetLCD:
+        def read_mem(self, addr: int, size: int) -> bytes:
+            assert (addr - run_qemu.FB_ADDR) % (run_qemu.LCD_STRIDE * 2) == run_qemu.LCD_X_OFF * 2
+            return bytes(range(size))
+
+    initial = run_qemu.sample_reset_lcd(_ResetLCD())  # type: ignore[arg-type]
+    fb = bytearray(run_qemu.LCD_H * run_qemu.LCD_STRIDE * 2)
+    for offset, row in initial.items():
+        fb[offset:offset + len(row)] = row
+        fb[offset:offset + 4] = b"\x00" * 4
+    try:
+        run_qemu.check_lcd_redrawn(bytes(fb), initial)
+    except RuntimeError as err:
+        assert "startup graphic" in str(err)
+    else:
+        raise AssertionError("accepted QEMU's placeholder as the recorder display")
+    run_qemu.check_lcd_redrawn(b"\xe8\x10" * (len(fb) // 2), initial)
+
+    # Check all four corners after the ST7735S landscape rotation.
+    panel = bytearray(run_qemu.LCD_STRIDE * run_qemu.LCD_H * 2)
+    draw = bytearray(160 * 80 * 2)
+    for pixel, (x, y) in enumerate(((0, 0), (159, 0), (0, 79), (159, 79)), 1):
+        draw[(y * 160 + x) * 2] = pixel
+        panel[((159 - x) * 128 + 26 + y) * 2] = pixel
+    cqs.check_panel_pixels(bytes(panel), bytes(draw))
+    draw[-1] = 1
+    try:
+        cqs.check_panel_pixels(bytes(panel), bytes(draw))
+    except RuntimeError as err:
+        assert "(159, 79)" in str(err)
+    else:
+        raise AssertionError("a partially presented frame must not be captured")
+
     # 2. wait_for_boot & tap_key timeout enforcement + KEY_NONE cleanup
     class _StallGdb:
         def __init__(self, tick: int = 100) -> None:
@@ -2912,6 +2992,7 @@ def test_qemu_tools_offline() -> None:
             self.home_focus = 1
             self.set_row = 0
             self.usb_active = 0
+            self.vbus = False
             self.bt = bt
             self.fail_about = fail_about
             self.key_log: list[int] = []
@@ -2946,7 +3027,10 @@ def test_qemu_tools_offline() -> None:
                     self.screen = cqs.UI_SCR_HOME
                 elif adc == cqs.KEY_ENTER:
                     about_target = 12 if self.bt else 9
-                    if self.set_row == about_target and not self.fail_about:
+                    if self.set_row == 8 and self.vbus:
+                        self.usb_active = 1
+                        self.screen = cqs.UI_SCR_USB
+                    elif self.set_row == about_target and not self.fail_about:
                         self.screen = cqs.UI_SCR_ABOUT
                     else:
                         self.screen = cqs.UI_SCR_SETTINGS
@@ -3023,6 +3107,17 @@ def test_qemu_tools_offline() -> None:
             usb_ok, usb_ok, syms_bt1, qdir, 1,  # type: ignore[arg-type]
             capture_fn=lambda _g, out_p, _sc: (usb_caps.append(out_p.name), out_p.write_bytes(b"PNG")),
         )
+        assert usb_caps == ["openfw_qemu_usb.png"]
+
+        assert not usb_ok.key_log
+        usb_menu = _SimTour(bt=True)
+        usb_menu.vbus = True
+        usb_caps.clear()
+        cqs.run_pass2_usb(
+            usb_menu, usb_menu, syms_bt1, qdir, 1,  # type: ignore[arg-type]
+            capture_fn=lambda _g, out_p, _sc: usb_caps.append(out_p.name),
+        )
+        assert usb_menu.right_count_in_settings == 8 and usb_menu.usb_active == 1
         assert usb_caps == ["openfw_qemu_usb.png"]
 
     print("[PASS] capture_qemu_screenshots.py & run_qemu.py offline QMP/GDB tour & assertion tests")
@@ -3541,6 +3636,7 @@ def main() -> int:
     test_bootrom_pid_guard_and_selftests()
     test_sdcard_skeleton_and_provisioning()
     test_cassini_to_device_mount_record_ns()
+    test_zirmeto_speaker_colours()
     test_converter_format_parity()
     test_media_to_device()
     test_qemu_tools_offline()

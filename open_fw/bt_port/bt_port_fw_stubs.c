@@ -13,8 +13,9 @@
 #include "nvs_flash.h"
 #include "esp_log.h"
 
-/* Initialised-data canary: the RTOS self-test (T_BTDATA) checks it lies in .bt_data and was copied from flash. */
-volatile uint32_t g_bt_data_canary = 0xB7DA7A11u;
+/* T_BTDATA checks the flash-to-SRAM copy. A halfword fits beside the two
+ * byte-sized port flags without taking an aligned block from heap_5. */
+volatile uint16_t g_bt_data_canary = 0xB7DAu;
 
 void openfw_rtos_fatal(uint32_t code, uint32_t a, uint32_t b) __attribute__((noreturn));
 #define BT_STUB_FATAL(n) openfw_rtos_fatal(0xB0u, (n), 0u)

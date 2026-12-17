@@ -9,36 +9,6 @@
  */
 "use strict";
 
-const CTRL_WAKE_SEQ    = 0;
-const CTRL_KEY_MASK    = 1;
-const CTRL_REC_SW      = 2;
-const CTRL_HP_PLUG     = 3;
-const CTRL_VBUS        = 4;
-const CTRL_VBAT_MV     = 5;
-const CTRL_PWR_DOWN    = 6;
-const CTRL_PWR_SEQ     = 7;
-const CTRL_AUDIO_SRC   = 8;
-const CTRL_CMD         = 9;
-const CTRL_POWERED_OFF = 10;
-const CTRL_BACKLIGHT   = 11;
-const CTRL_SPEAKER_PA  = 12;
-const CTRL_FB_VER      = 13;
-const CTRL_MIC_WR      = 14;
-const CTRL_MIC_RD      = 15;
-const CTRL_DAC_WR      = 16;
-const CTRL_DAC_RD      = 17;
-const CTRL_DAC_RATE    = 18;
-
-const FB_OFFSET_BYTES  = 256;
-const FB_PIXELS        = 160 * 80;
-const MIC_OFFSET_BYTES = FB_OFFSET_BYTES + FB_PIXELS * 2;
-const MIC_RING_SAMPLES = 32768;
-const MIC_RING_MASK    = MIC_RING_SAMPLES - 1;
-const DAC_OFFSET_BYTES = MIC_OFFSET_BYTES + MIC_RING_SAMPLES * 2;
-const DAC_RING_FRAMES  = 32768;
-const DAC_RING_MASK    = DAC_RING_FRAMES - 1;
-const SAB_TOTAL_BYTES  = DAC_OFFSET_BYTES + DAC_RING_FRAMES * 4;
-
 const $ = (id) => document.getElementById(id);
 
 const canvas    = $("lcd");
@@ -48,15 +18,18 @@ const rgba32    = new Uint32Array(imgData.data.buffer);
 const logEl     = $("uart-log");
 const filesEl   = $("sd-files");
 const statusEl  = $("emu-status");
+const controls  = document.querySelector("main");
 
 let worker      = null;
 let ctrl        = null;
 let sabFb       = null;
 let sabMic      = null;
 let sabDac      = null;
+let sabFile     = null;
 let lastFbVer   = -1;
 let lastBl      = -1;
-let keyMask     = 0;
+let lastPowerOff = -1;
+let lastSpeaker = -1;
 
 // Persistent zero-allocation Web Audio playback node
 let audioCtx    = null;
@@ -74,8 +47,9 @@ let micStream   = null;
 let micNode     = null;
 let micSource   = null;
 let micZeroGain = null;
-let micStarting = false;
-let micWanted   = true;
+let recRequest  = 0;
+let recording   = false;
+let startTimer  = null;
 
 function initDacNode() {
   if (!audioCtx || dacNode) return;
@@ -181,9 +155,6 @@ function ensureAudioCtx() {
   if (audioCtx && audioCtx.state === "suspended") {
     audioCtx.resume().catch(() => {});
   }
-  if (micWanted && !micStream && !micStarting && $("audio-src").value === "mic") {
-    enableBrowserMic(true);
-  }
 }
 
 function wakeWorker() {
@@ -192,53 +163,154 @@ function wakeWorker() {
   Atomics.notify(ctrl, CTRL_WAKE_SEQ);
 }
 
-function setKeyBit(bit, down) {
-  ensureAudioCtx();
-  if (down) keyMask |= 1 << bit;
-  else keyMask &= ~(1 << bit);
-  if (ctrl) {
-    Atomics.store(ctrl, CTRL_KEY_MASK, keyMask);
-    wakeWorker();
+// The six keys share one resistor ladder. Power has its own input. Give
+// each tap and the gap before the next tap time to reach the debouncer.
+const ladder = { queue: [], timer: 0 };
+const power = { queue: [], timer: 0 };
+const held = new Map();
+const keyBindings = new Map();
+
+function writeButton(btn, down) {
+  btn.classList.toggle("active", down);
+  if (!ctrl) return;
+  if (btn.id === "btn-power") {
+    Atomics.store(ctrl, CTRL_PWR_DOWN, down ? 1 : 0);
+    Atomics.add(ctrl, CTRL_PWR_SEQ, 1);
+  } else {
+    Atomics.store(ctrl, CTRL_KEY_MASK, down ? 1 << Number(btn.dataset.keyBit) : 0);
   }
-  const btn = document.querySelector(`[data-key-bit="${bit}"]`);
-  if (btn) btn.classList.toggle("active", down);
+  wakeWorker();
+}
+
+function advanceButton(line) {
+  const press = line.queue[0];
+  if (line.timer || !press || (press.down && !press.released)) return;
+  press.down = !press.down;
+  writeButton(press.btn, press.down);
+  if (!press.down) line.queue.shift();
+  line.timer = setTimeout(() => {
+    line.timer = 0;
+    advanceButton(line);
+  }, press.down ? 60 : 40);
+}
+
+function pressButton(btn) {
+  if (held.has(btn) || controls.inert) return;
+  ensureAudioCtx();
+  const line = btn.id === "btn-power" ? power : ladder;
+  const press = { btn, line, down: false, released: false };
+  held.set(btn, press);
+  line.queue.push(press);
+  advanceButton(line);
+}
+
+function releaseButton(btn) {
+  const press = held.get(btn);
+  if (!press) return;
+  held.delete(btn);
+  press.released = true;
+  advanceButton(press.line);
 }
 
 function releaseAllKeys() {
-  if (keyMask !== 0) {
-    keyMask = 0;
-    if (ctrl) {
-      Atomics.store(ctrl, CTRL_KEY_MASK, 0);
-      wakeWorker();
-    }
-    document.querySelectorAll("[data-key-bit].active").forEach((b) => b.classList.remove("active"));
-  }
-  const pwrBtn = $("btn-power");
-  if (pwrBtn && pwrBtn.classList.contains("active")) {
-    setPowerButton(false);
+  keyBindings.clear();
+  held.clear();
+  for (const line of [ladder, power]) {
+    clearTimeout(line.timer);
+    line.timer = 0;
+    if (line.queue[0]?.down) writeButton(line.queue[0].btn, false);
+    line.queue.length = 0;
   }
 }
 
-function setPowerButton(down) {
-  ensureAudioCtx();
-  if (ctrl) {
-    Atomics.store(ctrl, CTRL_PWR_DOWN, down ? 1 : 0);
-    Atomics.add(ctrl, CTRL_PWR_SEQ, 1);
-    wakeWorker();
-  }
-  const btn = $("btn-power");
-  if (btn) btn.classList.toggle("active", down);
+function micStatus(text, state = "") {
+  $("mic-status").textContent = text;
+  $("mic-status").className = ("muted " + state).trim();
 }
 
-function setRecSwitch(on) {
-  ensureAudioCtx();
+function inputHint() {
+  micStatus($("audio-src").value === "mic"
+    ? "The microphone turns on only when you press Record."
+    : "Simulated voice uses no microphone.");
+}
+
+function releaseMic() {
+  if (micNode) { micNode.onaudioprocess = null; micNode.disconnect(); micNode = null; }
+  if (micZeroGain) { micZeroGain.disconnect(); micZeroGain = null; }
+  if (micSource) { micSource.disconnect(); micSource = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
   if (ctrl) {
-    Atomics.store(ctrl, CTRL_REC_SW, on ? 1 : 0);
-    wakeWorker();
+    Atomics.store(ctrl, CTRL_MIC_RD, Atomics.load(ctrl, CTRL_MIC_WR));
+    // Keep an empty live ring until firmware stops to avoid a synthetic audio tail.
+    if (!recording) Atomics.store(ctrl, CTRL_AUDIO_SRC, 0);
   }
+}
+
+async function setRecSwitch(on) {
+  const request = ++recRequest;
+  clearTimeout(startTimer);
   $("rec-switch").checked = on;
   $("rec-led").classList.toggle("on", on);
-  $("rec-label").textContent = on ? "REC ON" : "STOP";
+  updateCardButtons();
+  $("rec-label").textContent = on ? "Cancel" : recording ? "Saving…" : "Record";
+  if (!on) {
+    if (ctrl) { Atomics.store(ctrl, CTRL_REC_SW, 0); wakeWorker(); }
+    releaseMic();
+    inputHint();
+    return;
+  }
+  try {
+    ensureAudioCtx();
+    if ($("audio-src").value === "mic") {
+      micStatus("Waiting for microphone access…");
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+      if (request !== recRequest) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      micStream = stream;
+      stream.getAudioTracks()[0].addEventListener("ended", () => {
+        if (micStream !== stream) return;
+        setRecSwitch(false);
+        micStatus("Microphone disconnected. Recording stopped.", "err");
+      });
+      connectBrowserMic();
+    }
+    micStatus("Starting recording…");
+    Atomics.store(ctrl, CTRL_AUDIO_SRC, micStream ? 1 : 0);
+    Atomics.store(ctrl, CTRL_REC_SW, 1);
+    wakeWorker();
+    startTimer = setTimeout(() => {
+      if (request !== recRequest || recording) return;
+      setRecSwitch(false);
+      micStatus("Recording could not start. Check the recorder display.", "err");
+    }, 4000);
+  } catch (error) {
+    if (request !== recRequest) return;
+    setRecSwitch(false);
+    appendLog("[EMU] " + error.message + "\n");
+    micStatus("Microphone unavailable. Allow access or choose Simulated voice.", "err");
+  }
+}
+
+function recordingChanged(active) {
+  recording = active;
+  updateCardButtons();
+  if (active && $("rec-switch").checked) {
+    clearTimeout(startTimer);
+    $("rec-label").textContent = "Stop";
+    micStatus(micStream ? "Recording from the browser microphone." : "Recording simulated voice.", "active");
+  } else if (!active) {
+    if ($("rec-switch").checked) {
+      setRecSwitch(false);
+      micStatus("Recording stopped. Check the recorder display.", "err");
+    }
+    $("rec-label").textContent = "Record";
+    Atomics.store(ctrl, CTRL_AUDIO_SRC, 0);
+    requestFileList();
+  }
 }
 
 function appendLog(text) {
@@ -264,13 +336,14 @@ function renderFiles(files) {
     nameEl.title = f.name;
     const metaEl = document.createElement("span");
     metaEl.className = "file-meta";
-    metaEl.textContent = `${(f.size / 1024).toFixed(1)} KB`;
+    metaEl.textContent = f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + " MiB"
+      : (f.size / 1024).toFixed(1) + " KiB";
     const btn = document.createElement("button");
-    btn.className = "btn-mini";
+    btn.setAttribute("aria-label", "Download " + f.name);
     btn.type = "button";
     btn.textContent = "Download";
     btn.addEventListener("click", () => {
-      if (worker) worker.postMessage({ type: "download", name: f.name });
+      enqueueFile({ name: f.name });
     });
     row.append(nameEl, metaEl, btn);
     filesEl.appendChild(row);
@@ -307,121 +380,94 @@ function sanitizeSdFilename(rawName, usedSet) {
   return candidate;
 }
 
-async function importFilesToSd(fileList) {
-  if (!worker || !fileList || fileList.length === 0) return;
-  const targetDir = ($("sd-import-dir") && $("sd-import-dir").value) || "/music/Imported/Tracks";
-  const payloads = [];
-  const transfers = [];
-  const usedNames = new Set();
-  for (const file of Array.from(fileList)) {
-    const safeName = sanitizeSdFilename(file.name, usedNames);
-    if (!safeName) {
-      appendLog(`[EMU] Skipped ${file.name}: only .mp3, .m4a, .m4b, .wav, and .cwx files are supported.\n`);
-      continue;
+// Only one request owns the shared file chunk. Read files in order so a
+// multi-file import only needs enough memory for the current file.
+const fileQueue = [];
+function sdStatus(message, failed = false) {
+  $("sd-status").textContent = message;
+  $("sd-status").classList.toggle("err", failed);
+  appendLog("[EMU] " + message + "\n");
+}
+
+function sendChunk(bytes) {
+  sabFile.set(bytes);
+  Atomics.store(ctrl, CTRL_FILE_BYTES, bytes.length);
+  wakeWorker();
+}
+
+async function sendFile() {
+  const item = fileQueue[0];
+  updateCardButtons();
+  if (!item) return;
+  const { name, dir, file } = item;
+  if (file) {
+    sdStatus("Importing " + name + "…");
+    try {
+      item.bytes = new Uint8Array(await file.arrayBuffer());
+    } catch (err) {
+      finishFile("Unable to read " + name + ". " + err.message, true);
+      return;
     }
-    if (file.size === 0 || file.size > 28 * 1024 * 1024) {
-      appendLog(`[EMU] Skipped ${file.name}: size (${(file.size / (1024 * 1024)).toFixed(1)} MiB) must be > 0 and <= 28 MiB.\n`);
-      continue;
-    }
-    const buffer = await file.arrayBuffer();
-    payloads.push({ dir: targetDir, name: safeName, buffer });
-    transfers.push(buffer);
   }
-  if (payloads.length > 0) {
-    worker.postMessage({ type: "upload", files: payloads }, transfers);
+  sendChunk(new TextEncoder().encode(JSON.stringify({ name, dir, size: file?.size })));
+}
+
+function finishFile(message, failed = false) {
+  fileQueue.shift();
+  if (message) sdStatus(message, failed);
+  sendFile();
+}
+
+function enqueueFile(item) {
+  fileQueue.push(item);
+  if (fileQueue.length === 1) sendFile();
+}
+
+function importFilesToSd(fileList) {
+  const dir = $("sd-import-dir").value;
+  const usedNames = new Set();
+  for (const file of fileList) {
+    const name = sanitizeSdFilename(file.name, usedNames);
+    if (!name || !file.size || file.size > MAX_IMPORT_BYTES) {
+      sdStatus("Skipped " + file.name + ". Choose a supported, nonempty file up to 28 MiB.", true);
+      continue;
+    }
+    enqueueFile({ dir, name, file });
   }
 }
 
 function requestFileList() {
   if (!ctrl) return;
-  Atomics.store(ctrl, CTRL_CMD, 1);
+  Atomics.compareExchange(ctrl, CTRL_CMD, 0, 1);
   wakeWorker();
 }
 
-async function enableBrowserMic(enable) {
-  micWanted = enable;
-  if (!enable) {
-    micStarting = false;
-    if (micNode) { micNode.onaudioprocess = null; micNode.disconnect(); micNode = null; }
-    if (micZeroGain) { micZeroGain.disconnect(); micZeroGain = null; }
-    if (micSource) { micSource.disconnect(); micSource = null; }
-    if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
-    if (ctrl) { Atomics.store(ctrl, CTRL_AUDIO_SRC, 0); wakeWorker(); }
-    $("mic-status").textContent = "Simulated voice + pauses (fallback mode)";
-    return;
-  }
+function connectBrowserMic() {
+  micSource = audioCtx.createMediaStreamSource(micStream);
+  micNode = audioCtx.createScriptProcessor(2048, 1, 1);
+  const ratio = audioCtx.sampleRate / 16000;
+  let fracPos = 0;
 
-  if (micStream || micStarting) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    micWanted = false;
-    $("audio-src").value = "synth";
-    $("mic-status").textContent = "Browser mic API unavailable; using simulated voice";
-    return;
-  }
-
-  micStarting = true;
-  if (!audioCtx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) {
-      audioCtx = new AC();
-      initDacNode();
+  micNode.onaudioprocess = (e) => {
+    if (!ctrl || !sabMic) return;
+    const input = e.inputBuffer.getChannelData(0);
+    let wr = Atomics.load(ctrl, CTRL_MIC_WR) >>> 0;
+    while (fracPos < input.length) {
+      const idx = Math.floor(fracPos);
+      const s = Math.max(-32767, Math.min(32767, Math.round(input[idx] * 32767)));
+      sabMic[wr & MIC_RING_MASK] = s;
+      wr = (wr + 1) >>> 0;
+      fracPos += ratio;
     }
-  }
-  if (audioCtx && audioCtx.state === "suspended") {
-    audioCtx.resume().catch(() => {});
-  }
-  $("mic-status").textContent = "Requesting browser microphone…";
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-      },
-    });
-    if (!micWanted) {
-      stream.getTracks().forEach((t) => t.stop());
-      micStarting = false;
-      return;
-    }
-    micStream = stream;
-    micSource = audioCtx.createMediaStreamSource(micStream);
-    micNode = audioCtx.createScriptProcessor(2048, 1, 1);
-    const ratio = audioCtx.sampleRate / 16000;
-    let fracPos = 0;
-
-    micNode.onaudioprocess = (e) => {
-      if (!ctrl || !sabMic) return;
-      const input = e.inputBuffer.getChannelData(0);
-      let wr = Atomics.load(ctrl, CTRL_MIC_WR) >>> 0;
-      while (fracPos < input.length) {
-        const idx = Math.floor(fracPos);
-        const s = Math.max(-32767, Math.min(32767, Math.round(input[idx] * 32767)));
-        sabMic[wr & MIC_RING_MASK] = s;
-        wr = (wr + 1) >>> 0;
-        fracPos += ratio;
-      }
-      fracPos -= input.length;
-      Atomics.store(ctrl, CTRL_MIC_WR, wr | 0);
-    };
-    micSource.connect(micNode);
-    // Keep ScriptProcessor alive without echoing mic to speakers
-    micZeroGain = audioCtx.createGain();
-    micZeroGain.gain.value = 0;
-    micNode.connect(micZeroGain);
-    micZeroGain.connect(audioCtx.destination);
-
-    micStarting = false;
-    if (ctrl) { Atomics.store(ctrl, CTRL_AUDIO_SRC, 1); wakeWorker(); }
-    $("mic-status").textContent = `Live browser mic active (${audioCtx.sampleRate} Hz → 16 kHz)`;
-  } catch (err) {
-    micStarting = false;
-    micWanted = false;
-    $("audio-src").value = "synth";
-    if (ctrl) { Atomics.store(ctrl, CTRL_AUDIO_SRC, 0); wakeWorker(); }
-    $("mic-status").textContent = `Mic unavailable (${err.message}); using simulated voice`;
-  }
+    fracPos -= input.length;
+    Atomics.store(ctrl, CTRL_MIC_WR, wr | 0);
+  };
+  micSource.connect(micNode);
+  // Keep ScriptProcessor alive without echoing mic to speakers
+  micZeroGain = audioCtx.createGain();
+  micZeroGain.gain.value = 0;
+  micNode.connect(micZeroGain);
+  micZeroGain.connect(audioCtx.destination);
 }
 
 function renderLoop() {
@@ -431,10 +477,20 @@ function renderLoop() {
     const pwrOff = Atomics.load(ctrl, CTRL_POWERED_OFF);
     const spkPa = Atomics.load(ctrl, CTRL_SPEAKER_PA);
 
-    $("ind-bl").textContent = pwrOff ? "OFF" : `${bl}%`;
-    $("ind-pa").textContent = spkPa ? "ON (Speaker)" : "OFF";
-    $("ind-pa").classList.toggle("on", !!spkPa);
-    $("lcd-off-overlay").classList.toggle("visible", pwrOff !== 0);
+    if (bl !== lastBl || pwrOff !== lastPowerOff) {
+      if (!controls.inert && pwrOff !== lastPowerOff) {
+        statusEl.textContent = pwrOff ? "Powered off" : "Running";
+        statusEl.classList.toggle("ok", !pwrOff);
+      }
+      $("ind-bl").textContent = pwrOff ? "Off" : bl + "%";
+      $("lcd-off-overlay").classList.toggle("visible", !!pwrOff);
+      lastPowerOff = pwrOff;
+    }
+    if (spkPa !== lastSpeaker) {
+      $("ind-pa").textContent = spkPa ? "On" : "Off";
+      $("ind-pa").classList.toggle("on", !!spkPa);
+      lastSpeaker = spkPa;
+    }
 
     if (fbVer !== lastFbVer || bl !== lastBl) {
       lastFbVer = fbVer;
@@ -456,193 +512,168 @@ function renderLoop() {
   requestAnimationFrame(renderLoop);
 }
 
+function updateCardButtons() {
+  const busy = recording || $("rec-switch").checked;
+  $("rec-switch").disabled = recording && !$("rec-switch").checked;
+  $("audio-src").disabled = busy;
+  $("btn-reboot").disabled = busy;
+  $("btn-wipe-sd").disabled = busy || fileQueue.length > 0;
+}
+
 function bindControls() {
-  document.addEventListener("pointerdown", ensureAudioCtx, { passive: true });
+  const keys = Array.from(document.querySelectorAll("[data-key-bit], #btn-power"));
+  for (const btn of keys) {
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      document.activeElement?.blur();
+      btn.setPointerCapture(e.pointerId);
+      pressButton(btn);
+    });
+    btn.addEventListener("lostpointercapture", () => releaseButton(btn));
+    // Assistive technology can activate a button without a pointer or key.
+    btn.addEventListener("click", (e) => {
+      if (e.detail === 0) { pressButton(btn); releaseButton(btn); }
+    });
+  }
 
-  // Tactile buttons (blur on press so Space/Enter never double-trigger a focused HTML button)
-  document.querySelectorAll("[data-key-bit]").forEach((btn) => {
-    const bit = parseInt(btn.dataset.keyBit, 10);
-    const down = (e) => { e.preventDefault(); btn.blur(); btn.setPointerCapture?.(e.pointerId); setKeyBit(bit, true); };
-    const up   = (e) => { e.preventDefault(); setKeyBit(bit, false); };
-    btn.addEventListener("pointerdown", down);
-    btn.addEventListener("pointerup", up);
-    btn.addEventListener("pointercancel", up);
-  });
-
-  const pwrBtn = $("btn-power");
-  pwrBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); pwrBtn.blur(); pwrBtn.setPointerCapture?.(e.pointerId); setPowerButton(true); });
-  pwrBtn.addEventListener("pointerup", (e) => { e.preventDefault(); setPowerButton(false); });
-  pwrBtn.addEventListener("pointercancel", () => setPowerButton(false));
-
-  $("rec-switch").addEventListener("change", (e) => { e.target.blur(); setRecSwitch(e.target.checked); });
-
-  $("hp-toggle").addEventListener("change", (e) => {
-    e.target.blur();
-    ensureAudioCtx();
-    if (ctrl) { Atomics.store(ctrl, CTRL_HP_PLUG, e.target.checked ? 1 : 0); wakeWorker(); }
-  });
-
-  $("usb-toggle").addEventListener("change", (e) => {
-    e.target.blur();
-    ensureAudioCtx();
-    if (ctrl) { Atomics.store(ctrl, CTRL_VBUS, e.target.checked ? 1 : 0); wakeWorker(); }
-  });
-
+  $("rec-switch").addEventListener("change", (e) => setRecSwitch(e.target.checked));
+  $("audio-src").addEventListener("change", inputHint);
+  for (const [id, index] of [["hp-toggle", CTRL_HP_PLUG], ["usb-toggle", CTRL_VBUS]]) {
+    $(id).addEventListener("change", (e) => {
+      Atomics.store(ctrl, index, Number(e.target.checked));
+      wakeWorker();
+    });
+  }
   $("vbat-slider").addEventListener("input", (e) => {
-    const mv = parseInt(e.target.value, 10);
-    $("vbat-val").textContent = `${(mv / 1000).toFixed(2)} V`;
-    if (ctrl) { Atomics.store(ctrl, CTRL_VBAT_MV, mv); wakeWorker(); }
+    const mv = Number(e.target.value);
+    const volts = (mv / 1000).toFixed(2);
+    $("vbat-val").textContent = volts + " V";
+    e.target.setAttribute("aria-valuetext", volts + " volts");
+    Atomics.store(ctrl, CTRL_VBAT_MV, mv);
+    wakeWorker();
   });
-
-  $("audio-src").addEventListener("change", (e) => { e.target.blur(); enableBrowserMic(e.target.value === "mic"); });
-
   $("mute-toggle").addEventListener("change", (e) => {
-    e.target.blur();
     audioMuted = e.target.checked;
     if (!audioMuted) ensureAudioCtx();
   });
 
-  $("btn-refresh-sd").addEventListener("click", (e) => { e.target.blur(); requestFileList(); });
+  $("btn-refresh-sd").addEventListener("click", requestFileList);
   const fileInput = $("sd-file-input");
-  const importBtn = $("btn-import-sd");
-  const dropzone  = $("sd-dropzone");
-  if (importBtn && fileInput) {
-    importBtn.addEventListener("click", (e) => {
-      e.target.blur();
-      fileInput.value = "";
-      fileInput.click();
-    });
-    fileInput.addEventListener("change", () => {
-      if (fileInput.files && fileInput.files.length > 0) {
-        importFilesToSd(fileInput.files);
-      }
-    });
-  }
-  if (dropzone) {
-    const prevent = (e) => { e.preventDefault(); e.stopPropagation(); };
-    ["dragenter", "dragover"].forEach((evName) => {
-      dropzone.addEventListener(evName, (e) => { prevent(e); dropzone.classList.add("dragover"); });
-    });
-    ["dragleave", "dragend"].forEach((evName) => {
-      dropzone.addEventListener(evName, (e) => { prevent(e); dropzone.classList.remove("dragover"); });
-    });
-    dropzone.addEventListener("drop", (e) => {
-      prevent(e);
-      dropzone.classList.remove("dragover");
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        importFilesToSd(e.dataTransfer.files);
-      }
+  $("btn-import-sd").addEventListener("click", () => {
+    fileInput.value = "";
+    fileInput.click();
+  });
+  fileInput.addEventListener("change", () => importFilesToSd(fileInput.files));
+  const dropzone = $("sd-dropzone");
+  for (const name of ["dragenter", "dragover", "dragleave", "drop"]) {
+    dropzone.addEventListener(name, (e) => {
+      e.preventDefault();
+      dropzone.classList.toggle("dragover", name === "dragenter" || name === "dragover");
+      if (name === "drop") importFilesToSd(e.dataTransfer.files);
     });
   }
-  $("btn-reboot").addEventListener("click", (e) => {
-    e.target.blur();
-    if (!ctrl) return;
-    setRecSwitch(false);
+  $("btn-reboot").addEventListener("click", () => {
+    releaseAllKeys();
     Atomics.store(ctrl, CTRL_CMD, 3);
     wakeWorker();
   });
-  $("btn-wipe-sd").addEventListener("click", (e) => {
-    e.target.blur();
-    if (!ctrl) return;
-    setRecSwitch(false);
+  $("btn-wipe-sd").addEventListener("click", () => {
+    if (!confirm("Reset the virtual microSD card? This deletes all recordings and imported files and restores the sample.")) return;
+    releaseAllKeys();
+    $("sd-status").textContent = "";
     Atomics.store(ctrl, CTRL_CMD, 4);
     wakeWorker();
-    setTimeout(requestFileList, 800);
+    setTimeout(requestFileList, 1200);
   });
-  $("btn-clear-log").addEventListener("click", (e) => { e.target.blur(); logEl.textContent = ""; });
+  $("btn-clear-log").addEventListener("click", () => { logEl.textContent = ""; });
+  $("uart-log").parentElement.addEventListener("toggle", () => { logEl.scrollTop = logEl.scrollHeight; });
 
-  // Keyboard shortcuts:
-  //   ArrowLeft / ArrowRight     -> Prev / Next
-  //   ArrowUp / ArrowDown (+ / -) -> VOL+ / VOL-
-  //   B / Delete / Backspace / Esc -> Back
-  //   Enter / O                  -> OK / Play
-  //   P / Space                  -> Power
-  //   R                          -> Record slide switch
-  const keyMap = {
-    ArrowLeft: 0,
-    ArrowRight: 1,
-    ArrowUp: 2,
-    "+": 2,
-    "=": 2,
-    ArrowDown: 3,
-    "-": 3,
-    b: 4,
-    B: 4,
-    Delete: 4,
-    Backspace: 4,
-    Escape: 4,
-    Enter: 5,
-    o: 5,
-    O: 5,
-  };
-
-  const isPowerKey = (key) => key === "p" || key === "P" || key === " ";
-
+  const keyMap = new Map([
+    ["ArrowLeft", 0], ["ArrowRight", 1], ["ArrowUp", 2], ["+", 2], ["=", 2],
+    ["ArrowDown", 3], ["-", 3], ["b", 4], ["Delete", 4], ["Backspace", 4],
+    ["Escape", 4], ["Enter", 5], ["o", 5], ["p", "power"], [" ", "power"]
+  ]);
   window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.target.tagName === "SELECT" || (e.target.tagName === "INPUT" && e.target.type === "range")) return;
-
-    if (e.key === "r" || e.key === "R") {
-      if (!e.repeat) setRecSwitch(!$("rec-switch").checked);
+    if (controls.inert || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.defaultPrevented) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    // Keep native form navigation and Space/Enter activation intact.
+    if (e.target.matches("select, input[type=range], pre")) return;
+    let btn;
+    if ((k === " " || k === "Enter") && e.target.matches("input, button, summary, a")) {
+      if (!keys.includes(e.target)) return;
+      btn = e.target;
+    } else if (k === "r") {
       e.preventDefault();
+      if (!e.repeat && !$("rec-switch").disabled) setRecSwitch(!$("rec-switch").checked);
       return;
+    } else {
+      const bit = keyMap.get(k);
+      if (bit === undefined) return;
+      btn = bit === "power" ? $("btn-power") : document.querySelector('[data-key-bit="' + bit + '"]');
     }
-    if (isPowerKey(e.key)) {
-      if (!e.repeat) setPowerButton(true);
-      e.preventDefault();
-      return;
-    }
-    if (e.key in keyMap) {
-      e.preventDefault();
-      if (!e.repeat) setKeyBit(keyMap[e.key], true);
-    }
+    e.preventDefault();
+    if (e.repeat) return;
+    keyBindings.set(e.code || k, btn);
+    pressButton(btn);
   });
-
   window.addEventListener("keyup", (e) => {
-    if (isPowerKey(e.key)) {
-      setPowerButton(false);
-      e.preventDefault();
-      return;
-    }
-    if (e.key in keyMap) {
-      setKeyBit(keyMap[e.key], false);
-      e.preventDefault();
-    }
+    const code = e.code || e.key;
+    const btn = keyBindings.get(code);
+    if (!btn) return;
+    keyBindings.delete(code);
+    releaseButton(btn);
+    e.preventDefault();
   });
-
   window.addEventListener("blur", releaseAllKeys);
-
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("pagehide", (e) => {
+    releaseAllKeys();
+    setRecSwitch(false);
+    if (e.persisted) return;
     if (worker) { worker.terminate(); worker = null; }
     if (dacNode) { dacNode.onaudioprocess = null; dacNode.disconnect(); dacNode = null; }
-    if (micNode) { micNode.onaudioprocess = null; micNode.disconnect(); micNode = null; }
-    if (micZeroGain) { micZeroGain.disconnect(); micZeroGain = null; }
-    if (micSource) { micSource.disconnect(); micSource = null; }
-    if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
     if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
   });
 }
 
-async function start() {
-  bindControls();
+function emulatorFailed(message) {
+  controls.inert = true;
+  releaseAllKeys();
+  setRecSwitch(false);
+  if (worker) { worker.terminate(); worker = null; }
+  statusEl.textContent = "Emulator error";
+  statusEl.className = "badge err";
+  $("emu-alert").textContent = String(message || "The emulator stopped. Reload the page to try again.").split("\n")[0];
+  $("emu-alert").hidden = false;
+  appendLog("\n[ERROR] " + message + "\n");
+}
 
-  // Register COI service worker automatically if served on a plain static HTTPS host
+async function start() {
+  // On static hosts, registration can finish before the service worker is
+  // active. Only reload when the next navigation can receive its headers.
   if (!window.crossOriginIsolated) {
-    if ("serviceWorker" in navigator && location.protocol !== "file:") {
-      statusEl.textContent = "Enabling SharedArrayBuffer (reloading once)...";
+    const sw = navigator.serviceWorker;
+    const url = new URL("./coi-serviceworker.js", location.href);
+    if (sw && location.protocol !== "file:" && sw.controller?.scriptURL !== url.href) {
+      statusEl.textContent = "Preparing emulator…";
+      let timeout;
       try {
-        await navigator.serviceWorker.register("./coi-serviceworker.js");
-        if (!sessionStorage.getItem("coi_reloaded")) {
-          sessionStorage.setItem("coi_reloaded", "1");
-          location.reload();
-          return;
-        }
+        await sw.register(url);
+        await Promise.race([
+          sw.ready,
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error("Service worker did not activate")), 10000);
+          })
+        ]);
+        location.reload();
+        return;
       } catch (err) {
-        console.warn("COI SW failed:", err);
+        console.warn("Cross-origin isolation unavailable", err);
+      } finally {
+        clearTimeout(timeout);
       }
     }
-    statusEl.textContent = "Requires COOP/COEP headers — run: python3 web_emu/serve.py";
-    statusEl.className = "badge err";
+    emulatorFailed("This page needs cross-origin isolation. From the project folder run python3 web_emu/serve.py and open the address it prints.");
     return;
   }
 
@@ -651,23 +682,45 @@ async function start() {
   sabFb  = new Uint16Array(sab, FB_OFFSET_BYTES, FB_PIXELS);
   sabMic = new Int16Array(sab, MIC_OFFSET_BYTES, MIC_RING_SAMPLES);
   sabDac = new Int16Array(sab, DAC_OFFSET_BYTES, DAC_RING_FRAMES * 2);
+  sabFile = new Uint8Array(sab, FILE_OFFSET_BYTES, FILE_CHUNK_BYTES);
   Atomics.store(ctrl, CTRL_VBAT_MV, 4020);
 
   worker = new Worker("./worker.js");
+  worker.onerror = (error) => emulatorFailed(error.message);
   worker.onmessage = (ev) => {
     const msg = ev.data;
     if (msg.type === "ready") {
-      statusEl.textContent = "Running openfw.wasm (SL6801)";
+      bindControls();
+      controls.inert = false;
+      statusEl.textContent = "Running";
       statusEl.className = "badge ok";
       setTimeout(requestFileList, 1200);
     } else if (msg.type === "uart") {
       appendLog(msg.text);
-      if (msg.text.includes("Saved") || msg.text.includes("SD: OK")) {
-        setTimeout(requestFileList, 250);
-      }
+    } else if (msg.type === "recording") {
+      recordingChanged(msg.active);
+    } else if (msg.type === "poweredOff") {
+      recordingChanged(false);
+    } else if (msg.type === "fileNext") {
+      sendChunk(fileQueue[0].bytes.subarray(msg.offset, msg.offset + FILE_CHUNK_BYTES));
+    } else if (msg.type === "importQueued") {
+      sdStatus("Import queued. Stop playback or recording to continue.");
+    } else if (msg.type === "fileExists") {
+      const replace = confirm("Replace " + msg.path + " on the virtual microSD card? Cancel keeps the existing file.");
+      Atomics.store(ctrl, CTRL_REPLACE, replace ? 1 : -1);
+      wakeWorker();
+    } else if (msg.type === "skipped") {
+      finishFile("Kept the existing " + msg.name + ".");
+    } else if (msg.type === "imported") {
+      finishFile(msg.ok ? "Imported " + msg.name : "Import failed for " + msg.name + ". Check available space.", !msg.ok);
     } else if (msg.type === "files") {
       renderFiles(msg.files);
     } else if (msg.type === "fileData") {
+      if (!msg.data.byteLength) {
+        finishFile("Unable to download " + msg.name + ". Refresh the file list and try again.", true);
+        return;
+      }
+      finishFile();
       const blob = new Blob([msg.data], { type: "application/octet-stream" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -676,9 +729,7 @@ async function start() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } else if (msg.type === "error") {
-      statusEl.textContent = "Emulator Error";
-      statusEl.className = "badge err";
-      appendLog(`\n[ERROR] ${msg.message}\n`);
+      emulatorFailed(msg.message);
     }
   };
 
@@ -686,4 +737,4 @@ async function start() {
   requestAnimationFrame(renderLoop);
 }
 
-start();
+start().catch((err) => emulatorFailed(err.message));

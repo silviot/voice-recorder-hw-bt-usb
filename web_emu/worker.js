@@ -10,35 +10,7 @@
  */
 "use strict";
 
-// SharedArrayBuffer Int32 control indices (must match app.js)
-const CTRL_WAKE_SEQ    = 0;
-const CTRL_KEY_MASK    = 1;
-const CTRL_REC_SW      = 2;
-const CTRL_HP_PLUG     = 3;
-const CTRL_VBUS        = 4;
-const CTRL_VBAT_MV     = 5;
-const CTRL_PWR_DOWN    = 6;
-const CTRL_PWR_SEQ     = 7;
-const CTRL_AUDIO_SRC   = 8;  // 0 = synthetic voice/melody, 1 = live browser mic
-const CTRL_CMD         = 9;  // 0 = none, 1 = list SD, 2 = read file, 3 = power-on/reboot, 4 = hard reset
-const CTRL_POWERED_OFF = 10;
-const CTRL_BACKLIGHT   = 11;
-const CTRL_SPEAKER_PA  = 12;
-const CTRL_FB_VER      = 13;
-const CTRL_MIC_WR      = 14;
-const CTRL_MIC_RD      = 15;
-const CTRL_DAC_WR      = 16;
-const CTRL_DAC_RD      = 17;
-const CTRL_DAC_RATE    = 18;
-
-const FB_OFFSET_BYTES  = 256;
-const FB_PIXELS        = 160 * 80;
-const MIC_OFFSET_BYTES = FB_OFFSET_BYTES + FB_PIXELS * 2;
-const MIC_RING_SAMPLES = 32768; // ~2 s @ 16 kHz mono (Int16)
-const MIC_RING_MASK    = MIC_RING_SAMPLES - 1;
-const DAC_OFFSET_BYTES = MIC_OFFSET_BYTES + MIC_RING_SAMPLES * 2;
-const DAC_RING_FRAMES  = 32768; // ~2 s @ 16 kHz stereo (Int16 pairs)
-const DAC_RING_MASK    = DAC_RING_FRAMES - 1;
+importScripts("./shared.js");
 
 const SAMPLE_FILENAMES = [
   "cassini-final-moments.wav",
@@ -53,9 +25,8 @@ let sabMic = null;
 let sabDac = null;
 
 let savedSdImage = null;
-let pendingDownloadName = null;
-let pendingUploads = [];
-let uploadWaitNotified = false;
+let sabFile = null;
+let transfer = null;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -150,6 +121,7 @@ function runSession(keepSd) {
   let lastVbat = -1;
   let lastPwrSeq = Atomics.load(ctrl, CTRL_PWR_SEQ);
   let poweredOff = false;
+  let recording = false;
 
   // Cached typed-array views over WASM linear memory (zero per-frame allocations)
   let cachedBuf = null;
@@ -220,6 +192,11 @@ function runSession(keepSd) {
     }
     Atomics.store(ctrl, CTRL_BACKLIGHT, inst.exports.wasm_get_backlight());
     Atomics.store(ctrl, CTRL_SPEAKER_PA, inst.exports.wasm_get_speaker_pa());
+    const active = !!inst.exports.wasm_recording_active();
+    if (active !== recording) {
+      recording = active;
+      self.postMessage({ type: "recording", active });
+    }
     flushUart();
   };
 
@@ -237,102 +214,106 @@ function runSession(keepSd) {
     self.postMessage({ type: "files", files });
   };
 
-  const servicePendingUploads = () => {
-    if (pendingUploads.length === 0) return;
-    if (!inst.exports.wasm_import_file_begin || !inst.exports.wasm_sd_can_import) {
-      pendingUploads = [];
-      return;
+  const downloadFile = (name) => {
+    const enc = textEncoder.encode(name);
+    const chunks = [];
+    let offset = 0;
+    while (true) {
+      wasmXfer.set(enc);
+      const n = inst.exports.wasm_read_record_chunk(enc.length, offset, wasmXfer.length);
+      if (!n) break;
+      chunks.push(wasmXfer.slice(0, n));
+      offset += n;
+      if (n < wasmXfer.length) break;
     }
-    if (inst.exports.wasm_sd_can_import() !== 1) {
-      if (!uploadWaitNotified) {
-        uploadWaitNotified = true;
-        self.postMessage({
-          type: "uart",
-          text: "[EMU] Import queued — stop playback or recording so microSD can be updated safely.\n",
-        });
-      }
-      return;
-    }
-    uploadWaitNotified = false;
-    ensureViews();
-    let attemptedCount = 0;
-    while (pendingUploads.length > 0) {
-      const item = pendingUploads.shift();
-      const dirBytes = textEncoder.encode(item.dir);
-      const nameBytes = textEncoder.encode(item.name);
-      if (dirBytes.length + nameBytes.length > 65536) continue;
-      attemptedCount++;
-      wasmXfer.set(dirBytes, 0);
-      wasmXfer.set(nameBytes, dirBytes.length);
-      if (inst.exports.wasm_import_file_begin(dirBytes.length, nameBytes.length) !== 0) {
-        self.postMessage({
-          type: "uart",
-          text: `[EMU] Failed to stage ${item.dir}/${item.name} on virtual microSD.\n`,
-        });
-        continue;
-      }
-      let ok = true;
-      let off = 0;
-      while (off < item.bytes.length) {
-        const chunkLen = Math.min(65536, item.bytes.length - off);
-        wasmXfer.set(item.bytes.subarray(off, off + chunkLen), 0);
-        if (inst.exports.wasm_import_file_write(chunkLen) !== 0) {
-          ok = false;
-          break;
-        }
-        off += chunkLen;
-      }
-      if (ok) {
-        if (inst.exports.wasm_import_file_end() !== 0) {
-          ok = false;
-        }
-      } else if (inst.exports.wasm_import_file_abort) {
+    const data = new Uint8Array(offset);
+    let pos = 0;
+    for (const chunk of chunks) { data.set(chunk, pos); pos += chunk.length; }
+    self.postMessage({ type: "fileData", name, data: data.buffer }, [data.buffer]);
+  };
+
+  const importFile = ({ dir, name, bytes, replace }) => {
+    const dirBytes = textEncoder.encode(dir);
+    const nameBytes = textEncoder.encode(name);
+    wasmXfer.set(dirBytes);
+    wasmXfer.set(nameBytes, dirBytes.length);
+    const rc = inst.exports.wasm_import_file_begin(dirBytes.length, nameBytes.length, replace ? 1 : 0);
+    if (rc === 1) return null; // No writer is held while the user decides.
+    if (rc !== 0) return false;
+    for (let off = 0; off < bytes.length; off += wasmXfer.length) {
+      const chunk = bytes.subarray(off, off + wasmXfer.length);
+      wasmXfer.set(chunk);
+      if (inst.exports.wasm_import_file_write(chunk.length) !== 0) {
         inst.exports.wasm_import_file_abort();
-      }
-      if (ok) {
-        self.postMessage({
-          type: "uart",
-          text: `[EMU] Imported ${item.dir}/${item.name} (${(item.bytes.length / 1024).toFixed(1)} KB)\n`,
-        });
-      } else {
-        self.postMessage({
-          type: "uart",
-          text: `[EMU] Write error importing ${item.dir}/${item.name} (card full? existing file preserved).\n`,
-        });
+        return false;
       }
     }
-    if (attemptedCount > 0 && inst.exports.wasm_notify_sd_changed) {
+    return inst.exports.wasm_import_file_end() === 0;
+  };
+
+  const serviceFileTransfer = () => {
+    const n = Atomics.exchange(ctrl, CTRL_FILE_BYTES, 0);
+    if (n) {
+      if (!transfer) {
+        const { name, dir, size } = JSON.parse(textDecoder.decode(sabFile.slice(0, n)));
+        ensureViews();
+        if (!dir) { downloadFile(name); return; }
+        if (!Number.isInteger(size) || size < 1 || size > MAX_IMPORT_BYTES) {
+          self.postMessage({ type: "imported", name, ok: false });
+          return;
+        }
+        transfer = { name, dir, bytes: new Uint8Array(size), offset: 0 };
+      } else {
+        transfer.bytes.set(sabFile.subarray(0, n), transfer.offset);
+        transfer.offset += n;
+      }
+      if (transfer.offset < transfer.bytes.length) {
+        self.postMessage({ type: "fileNext", offset: transfer.offset });
+        return;
+      }
+    }
+    if (!transfer || transfer.offset !== transfer.bytes.length) return;
+    if (transfer.conflict) {
+      const answer = Atomics.exchange(ctrl, CTRL_REPLACE, 0);
+      if (!answer) return;
+      if (answer < 0) {
+        self.postMessage({ type: "skipped", name: transfer.name });
+        transfer = null;
+        return;
+      }
+      transfer.replace = true;
+      transfer.conflict = false;
+    }
+    // Keep the entire exFAT transaction inside an idle firmware yield.
+    if (!inst.exports.wasm_sd_can_import()) {
+      if (!transfer.waiting) {
+        transfer.waiting = true;
+        self.postMessage({ type: "importQueued" });
+      }
+      return;
+    }
+    ensureViews();
+    const ok = importFile(transfer);
+    if (ok === null) {
+      transfer.conflict = true;
+      self.postMessage({ type: "fileExists", path: transfer.dir + "/" + transfer.name });
+      return;
+    }
+    if (ok) {
       inst.exports.wasm_notify_sd_changed();
       emitFileList();
     }
+    self.postMessage({ type: "imported", name: transfer.name, ok });
+    transfer = null;
   };
 
   const serviceHostCommands = () => {
-    servicePendingUploads();
+    serviceFileTransfer();
     const cmd = Atomics.exchange(ctrl, CTRL_CMD, 0);
     if (cmd === 0) return;
     ensureViews();
-
     if (cmd === 1) {
       emitFileList();
-    } else if (cmd === 2 && pendingDownloadName) {
-      const name = pendingDownloadName;
-      pendingDownloadName = null;
-      const enc = textEncoder.encode(name);
-      const chunks = [];
-      let offset = 0;
-      while (true) {
-        wasmXfer.set(enc, 0);
-        const got = inst.exports.wasm_read_record_chunk(enc.length, offset, 65536);
-        if (got === 0) break;
-        chunks.push(wasmU8.slice(xferPtr, xferPtr + got));
-        offset += got;
-        if (got < 65536) break;
-      }
-      const total = new Uint8Array(offset);
-      let pos = 0;
-      for (const c of chunks) { total.set(c, pos); pos += c.length; }
-      self.postMessage({ type: "fileData", name, data: total.buffer }, [total.buffer]);
     } else if (cmd === 3) {
       flushDacRing();
       savedSdImage = new Uint8Array(wasmSd);
@@ -431,6 +412,7 @@ function runSession(keepSd) {
       flushDacRing();
       if (mode === 0) {
         poweredOff = true;
+        self.postMessage({ type: "poweredOff" });
         Atomics.store(ctrl, CTRL_POWERED_OFF, 1);
         Atomics.store(ctrl, CTRL_BACKLIGHT, 0);
         self.postMessage({ type: "uart", text: "[EMU] Device powered off. Press Power (P / Space) or slide REC to boot.\n" });
@@ -525,45 +507,20 @@ async function fetchSampleFiles() {
 
 self.onmessage = async (ev) => {
   const msg = ev.data;
-  if (msg.type === "download") {
-    pendingDownloadName = msg.name;
-    Atomics.store(ctrl, CTRL_CMD, 2);
-    Atomics.add(ctrl, CTRL_WAKE_SEQ, 1);
-    Atomics.notify(ctrl, CTRL_WAKE_SEQ);
-    return;
-  }
-  if (msg.type === "upload") {
-    if (Array.isArray(msg.files)) {
-      for (const f of msg.files) {
-        if (f && f.dir && f.name && f.buffer) {
-          pendingUploads.push({
-            dir: String(f.dir),
-            name: String(f.name),
-            bytes: new Uint8Array(f.buffer),
-          });
-        }
-      }
-      uploadWaitNotified = false;
-      if (ctrl) {
-        Atomics.add(ctrl, CTRL_WAKE_SEQ, 1);
-        Atomics.notify(ctrl, CTRL_WAKE_SEQ);
-      }
-    }
-    return;
-  }
   if (msg.type !== "init") return;
 
   ctrl = new Int32Array(msg.sab, 0, 32);
   sabFb = new Uint16Array(msg.sab, FB_OFFSET_BYTES, FB_PIXELS);
   sabMic = new Int16Array(msg.sab, MIC_OFFSET_BYTES, MIC_RING_SAMPLES);
   sabDac = new Int16Array(msg.sab, DAC_OFFSET_BYTES, DAC_RING_FRAMES * 2);
+  sabFile = new Uint8Array(msg.sab, FILE_OFFSET_BYTES, FILE_CHUNK_BYTES);
 
   try {
     const [wasmResp, samples] = await Promise.all([
       fetch(msg.wasmUrl),
       fetchSampleFiles(),
     ]);
-    if (!wasmResp.ok) throw new Error(`HTTP ${wasmResp.status} loading ${msg.wasmUrl}`);
+    if (!wasmResp.ok) throw new Error(`Could not load openfw.wasm (HTTP ${wasmResp.status}). Run make -C open_fw wasm and reload.`);
     const bytes = await wasmResp.arrayBuffer();
     wasmModule = await WebAssembly.compile(bytes);
     sampleFiles = samples;
@@ -583,6 +540,10 @@ self.onmessage = async (ev) => {
       }
     }
   } catch (err) {
-    self.postMessage({ type: "error", message: String(err && err.stack ? err.stack : err) });
+    const message = err instanceof WebAssembly.CompileError
+      ? "The browser could not read openfw.wasm. Run make -C open_fw wasm and reload."
+      : err.message || String(err);
+    if (err.stack) self.postMessage({ type: "uart", text: err.stack + "\n" });
+    self.postMessage({ type: "error", message });
   }
 };

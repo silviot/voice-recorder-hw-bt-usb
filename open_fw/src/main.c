@@ -689,7 +689,7 @@ int ui_poll_power_button(ui_screen_id_t screen, ui_model_t *model, uint32_t now)
                 backlight_wake(now);
                 copy_cstr(model->toast_msg, (int)sizeof(model->toast_msg),
                           ui_tr_bt_lang(model->cfg.lang, UI_BT_STR_SYNC_DEFER_OFF));
-                model->toast_col = UI_COL_CYAN;
+                model->toast_col = UI_COL_TEXT;
                 g_toast_until_ms = now + 4000u;
                 g_ui_screen      = screen;
                 ui_render_screen(screen, model);
@@ -3375,7 +3375,7 @@ static void run_bt_xrec_mode(void)
                 append_str(pmsg, &p, (int)sizeof(pmsg), "PIN ");
                 append_str(pmsg, &p, (int)sizeof(pmsg), st.pair_pin);
                 pmsg[p] = '\0';
-                ui_show_toast(pmsg, UI_COL_CYAN, now, 300u);
+                ui_show_toast(pmsg, UI_COL_TEXT, now, 300u);
             } else {
                 (void)ui_poll_toast_expire(now);
             }
@@ -4378,7 +4378,7 @@ static int hp_auto_connect_for_play(void)
         if (ac.phase != shown_phase) {
             shown_phase = ac.phase;
             ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, ac.phase == 2u ? UI_BT_STR_CONNECTING : UI_BT_STR_STARTING),
-                          UI_COL_CYAN, now, BT_HP_AUTOCONN_READY_TO_MS);
+                          UI_COL_TEXT, now, BT_HP_AUTOCONN_READY_TO_MS);
             last_ui = 0u;
         }
 
@@ -4470,6 +4470,12 @@ static void bt_ui_sync_refresh(int *dirty)
         bt_xrec_sync_info_t si;
         bt_xrec_get_status(&st);
         bt_xrec_get_sync_info(&si);
+        /* Auto-sync can be the first radio session after boot. Keep the
+         * advertised name for Home even if the Phone screen never opens. */
+        if (!g_ui.bt_name[0] && st.dev_name[0]) {
+            copy_cstr(g_ui.bt_name, (int)sizeof(g_ui.bt_name), st.dev_name);
+            if (dirty) *dirty = 1;
+        }
         if (si.sync_seen && si.sync_pending > 0u) {
             pending = (uint8_t)(si.sync_pending > 99u ? 99u : si.sync_pending);
         }
@@ -4478,6 +4484,7 @@ static void bt_ui_sync_refresh(int *dirty)
             uint32_t now_ms = millis();
             int meta_diff = (g_ui.bt_xfer_up != st.xfer_upload) ||
                             !openfw_browse_eq_ci(g_ui.bt_xfer_name, st.xfer_name) ||
+                            (g_ui.bt_xfer_total != st.xfer_total) ||
                             (g_ui.bt_pct != pct);
             bg_state = UI_BT_BG_XFER;
             if (meta_diff || (g_ui.bt_xfer_done != st.xfer_done &&
@@ -4788,7 +4795,7 @@ static void bt_park_reboot_poll(uint32_t now_ms, int rec_active)
     }
     openfw_log_puts("BT parked: recorder idle, restart to recover Bluetooth\n");
     backlight_wake(now_ms);
-    ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_RESTART), UI_COL_CYAN, now_ms, 3000u);
+    ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_BT_RESTART), UI_COL_TEXT, now_ms, 3000u);
     ui_render_screen((ui_screen_id_t)g_ui_screen, &g_ui);
     cpu1_ui_sync(300u);
     /* bt.log before the reboot: the session that explains the fault (its fault and park lines). Safe here: no
@@ -5216,7 +5223,7 @@ static void play_boot_animation(void)
     const uint16_t bar_w    = 100u;
     const uint16_t col_bg   = UI_COL_BG;
     const uint16_t col_trk  = UI_COL_OFF;
-    const uint16_t col_progress = UI_COL_CYAN;
+    const uint16_t col_progress = UI_COL_DIM;
     const uint16_t col_tip = UI_COL_TEXT;
 
     uint32_t t_start = millis();
@@ -6854,7 +6861,8 @@ int openfw_main(void)
     ui_i18n_set_lang(g_ui.cfg.lang);
     g_ui.home_focus = 1u; /* Default focus: Files */
     g_ui.spec       = &g_spec;
-    copy_cstr(g_ui.bt_name, (int)sizeof(g_ui.bt_name), "HW_76");
+    /* Use the product name until the radio publishes this unit's Zirmeto_XX name. */
+    g_ui.bt_name[0] = '\0';
     apply_cfg_to_recorder();
     /* Configure PB6 Record slide switch early so power-on with REC ON skips splash/Home */
     gpio_set_mux(GPIO_PORT_B, 6u, 0u);
@@ -8255,7 +8263,7 @@ int openfw_main(void)
 #endif
                             save_persisted_state();
                             (void)sd_flush(&g_sd_card);
-                            ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_TOAST_UPDATE_MODE), UI_COL_CYAN, t, 1000u);
+                            ui_show_toast(ui_tr_lang(g_ui.cfg.lang, UI_STR_TOAST_UPDATE_MODE), UI_COL_TEXT, t, 1000u);
                             ui_render_screen(UI_SCR_ABOUT, &g_ui);
                             cpu1_ui_sync(100u);
                             mdelay(150u);

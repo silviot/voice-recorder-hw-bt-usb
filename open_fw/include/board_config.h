@@ -17,12 +17,14 @@
 #define BOARD_NAME              "SL6801 HW_76"
 #endif
 
+#define BOARD_PRODUCT_NAME      "Zirmeto"
+
 #ifndef BOARD_FW_VERSION_STR
 #define BOARD_FW_VERSION_STR    "v0.7"
 #endif
 
 #ifndef BOARD_FW_TITLE_STR
-#define BOARD_FW_TITLE_STR      "Zirmeto OpenFW " BOARD_FW_VERSION_STR
+#define BOARD_FW_TITLE_STR      BOARD_PRODUCT_NAME " OpenFW " BOARD_FW_VERSION_STR
 #endif
 
 /* =========================================================================
@@ -63,8 +65,8 @@
 
 /* =========================================================================
  * LVGL Memory Pool Budget (bytes, static SRAM via LV_STDLIB_BUILTIN)
- * Peak across all 14 screens + transitions + toast is ~15.3 KiB on 64-bit
- * host (~10 KiB on 32-bit Cortex-M4); 24 KiB leaves generous headroom.
+ * test_ui_render reports the usable heap and peak across screen switches,
+ * recording, transcript playback and overlays in both Bluetooth builds.
  * ========================================================================= */
 #ifndef BOARD_LVGL_MEM_SIZE
 #define BOARD_LVGL_MEM_SIZE     (24u * 1024u)

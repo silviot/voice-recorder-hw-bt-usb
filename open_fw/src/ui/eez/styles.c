@@ -107,7 +107,7 @@ void add_style_st_pill(lv_obj_t *obj) {
     lv_obj_add_style(obj, st_pill_main_default(), LV_PART_MAIN | LV_STATE_DEFAULT);
 }
 
-static lv_style_t *st_prog_cyan_main_default(void) {
+static lv_style_t *st_prog_transfer_main_default(void) {
     static lv_style_t style;
     static int inited = 0;
     if (!inited) {
@@ -119,7 +119,7 @@ static lv_style_t *st_prog_cyan_main_default(void) {
     }
     return &style;
 }
-static lv_style_t *st_prog_cyan_ind_default(void) {
+static lv_style_t *st_prog_transfer_ind_default(void) {
     static lv_style_t style;
     static int inited = 0;
     if (!inited) {
@@ -131,9 +131,9 @@ static lv_style_t *st_prog_cyan_ind_default(void) {
     }
     return &style;
 }
-void add_style_st_prog_cyan(lv_obj_t *obj) {
-    lv_obj_add_style(obj, st_prog_cyan_main_default(), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_add_style(obj, st_prog_cyan_ind_default(), LV_PART_INDICATOR | LV_STATE_DEFAULT);
+void add_style_st_prog_transfer(lv_obj_t *obj) {
+    lv_obj_add_style(obj, st_prog_transfer_main_default(), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_style(obj, st_prog_transfer_ind_default(), LV_PART_INDICATOR | LV_STATE_DEFAULT);
 }
 
 static lv_style_t *st_prog_red_main_default(void) {
@@ -194,7 +194,7 @@ void add_style_st_prog_green(lv_obj_t *obj) {
     lv_obj_add_style(obj, st_prog_green_ind_default(), LV_PART_INDICATOR | LV_STATE_DEFAULT);
 }
 
-static lv_style_t *st_prog_white_main_default(void) {
+static lv_style_t *st_prog_ink_main_default(void) {
     static lv_style_t style;
     static int inited = 0;
     if (!inited) {
@@ -206,7 +206,7 @@ static lv_style_t *st_prog_white_main_default(void) {
     }
     return &style;
 }
-static lv_style_t *st_prog_white_ind_default(void) {
+static lv_style_t *st_prog_ink_ind_default(void) {
     static lv_style_t style;
     static int inited = 0;
     if (!inited) {
@@ -218,7 +218,7 @@ static lv_style_t *st_prog_white_ind_default(void) {
     }
     return &style;
 }
-void add_style_st_prog_white(lv_obj_t *obj) {
-    lv_obj_add_style(obj, st_prog_white_main_default(), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_add_style(obj, st_prog_white_ind_default(), LV_PART_INDICATOR | LV_STATE_DEFAULT);
+void add_style_st_prog_ink(lv_obj_t *obj) {
+    lv_obj_add_style(obj, st_prog_ink_main_default(), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_style(obj, st_prog_ink_ind_default(), LV_PART_INDICATOR | LV_STATE_DEFAULT);
 }

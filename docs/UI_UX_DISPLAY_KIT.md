@@ -15,10 +15,10 @@ The recording spectrogram uses the bundled Cassini mission audio captured in the
 | **Panel** | `0.96"` TFT (`ST7735S`), **`160 × 80` px** landscape (`MADCTL = 0xA8`, `X_OFF = 1`, `Y_OFF = 26`) |
 | **Color depth** | **16-bit RGB565** (`65,536` colors) |
 | **UI framework** | **LVGL v9.2.2** (`LV_STDLIB_BUILTIN`) authored visually in **EEZ Studio** ([`open_fw/zirmeto.eez-project`](../open_fw/zirmeto.eez-project)) |
-| **Rendering core** | Dedicated **CPU1 (96 MHz)** with full-screen `25.6 KiB` RGB565 direct buffer, zero-wait-state SRAM draw loops, and `10.4 ms` full-frame parallel 8080 LCD blits |
+| **Rendering core** | Dedicated **CPU1 (96 MHz)** with full-screen `25 KiB` RGB565 direct buffer, zero-wait-state SRAM draw loops, and `10.4 ms` full-frame parallel 8080 LCD blits |
 | **Text rendering** | **4-bit (16-level) grayscale anti-aliased** Noto Sans fonts with tabular digits (`0..9`) and crisp Unicode UI symbols |
 | **Backlight** | PWM channel 3 (`0–100%`), driven low when blanked |
-| **Flash budget** | ~`395 KiB` (`BT=0`) / ~`803 KiB` (`BT=1`) `.text` out of **2 MiB Quad 48 MHz XIP NOR** |
+| **Firmware code and constants** | With `LOGS=1`, the ARM `.text` section uses ~`573 KiB` (`BT=0`) / ~`990 KiB` (`BT=1`) out of **2 MiB Quad 48 MHz XIP NOR** |
 
 > **Why 4-bit grayscale AA (not ClearType subpixel AA)?**
 > In landscape (`160×80`), the panel's R/G/B subpixel stripes are stacked vertically rather than horizontally, so horizontal RGB subpixel AA causes color fringing. 4-bit (16-level) grayscale AA gives crisp, fringe-free edges in both orientations.
@@ -27,13 +27,13 @@ The recording spectrogram uses the bundled Cassini mission audio captured in the
 
 ## 2. Built-in Typography System (`open_fw/src/ui/ui_fonts.c`)
 
-Three 4-bit anti-aliased LVGL v9 fonts (~`14.8 KiB` combined glyph bitmaps) are generated from system Noto Sans TTFs via [`open_fw/tools/gen_lvgl_fonts.py`](../open_fw/tools/gen_lvgl_fonts.py):
+Three 4-bit anti-aliased LVGL v9 fonts (~`85.8 KiB` combined glyph bitmaps) are generated from system Noto Sans TTFs via [`open_fw/tools/gen_lvgl_fonts.py`](../open_fw/tools/gen_lvgl_fonts.py):
 
 | LVGL Symbol | Font & Size | Approx. Chars / `160 px` | Best Used For | Bitmap Size |
 | :--- | :--- | :---: | :--- | :---: |
-| `ui_font_lg` | Noto Sans Bold **22 px** | ~10–12 chars | Hero timers (`13:21`, `02:00`), device name (`HW_76`), primary status | `8.7 KiB` |
-| `ui_font_md` | Noto Sans Medium **14 px** | ~18–21 chars | File rows (`Today 14:32`), settings rows, transcript captions | `3.7 KiB` |
-| `ui_font_sm` | Noto Sans Medium **11 px** | ~24–28 chars | Top status bar, durations, badges, bottom hint bar | `2.3 KiB` |
+| `ui_font_lg` | Noto Sans Bold **22 px** | ~10–12 chars | Hero timers (`13:21`, `02:00`), short device names, pairing codes, primary status | `50.1 KiB` |
+| `ui_font_md` | Noto Sans Medium **14 px** | ~18–21 chars | File rows (`Today 14:32`), settings rows, transcript captions | `21.9 KiB` |
+| `ui_font_sm` | Noto Sans Medium **11 px** | ~24–28 chars | Top status bar, durations, badges, bottom hint bar | `13.8 KiB` |
 
 - **Tabular numerals:** Digits `0..9` share a uniform advance width so live recording and playback timers never jitter horizontally.
 - **Included European scripts & UI symbols:** Full **Latin-1 Supplement** (`U+00A0..U+00FF`: German `ä ö ü Ä Ö Ü ß`, French, Spanish, Italian, Portuguese, Nordic, `« » ± · ×`), **Latin Extended-A** (`U+0100..U+017F` + Romanian `Ș ș Ț ț`: Polish, Czech, Slovak, Hungarian, Turkish, Croatian, Baltic), **Greek** (`U+0386..U+03CE`), **Cyrillic** (`U+0400..U+045F` + Ukrainian `Ґ ґ`), European punctuation (`– — ‘ ’ “ ” „ … €`), and UI symbols (`− ■ ▲ ▶ ▼ ◀ ● ✓`). The generator stops when neither the text font nor the symbol font has a requested character, instead of baking in an empty box.
@@ -41,11 +41,9 @@ Three 4-bit anti-aliased LVGL v9 fonts (~`14.8 KiB` combined glyph bitmaps) are 
 
 ---
 
-## 3. Dark-Mode Color Palette (`open_fw/include/openfw_ui.h`)
+## 3. Dark-Mode Color Palette
 
-The 160 × 80 display uses [Zirmeto dark tokens](https://github.com/codemyriad/cassini-ux/blob/ef52995ab049277ea826d644725b4b27a4454de6/brand/tokens.json).
-The [splash sources](../assets/README.md) include the approved pinecone and the recorder wordmark.
-Transcript colours supplied by a recording take precedence over the six speaker defaults.
+The recorder adapts [Zirmeto's warm neutral colours](https://github.com/codemyriad/cassini-ux/pull/131) and the [approved Pinecone](https://github.com/codemyriad/cassini-ux/pull/134) to the fixed dark LCD. [Artwork and colour sources](../assets/README.md) include the upstream version and regeneration steps. The [generated header](../open_fw/include/openfw_ui_colors.h) pairs each LVGL colour with its RGB565 pixel. The EEZ preview and emulator use the same colour definitions.
 
 | Token | Hex | RGB565 | Role |
 | :--- | :---: | :---: | :--- |
@@ -53,16 +51,22 @@ Transcript colours supplied by a recording take precedence over the six speaker 
 | `UI_COL_BAR` | `#211B16` | `0x20C2` | Top status bar, transcript footer |
 | `UI_COL_TILE` | `#27211C` | `0x2103` | Unfocused tiles & subtle pills |
 | `UI_COL_PILL` | `#352F2A` | `0x3165` | Focused tile / active selection pill |
-| `UI_COL_TEXT` | `#EEE8DD` | `0xEF5B` | Primary text & active labels |
+| `UI_COL_TEXT` | `#EEE8DD` | `0xEF5B` | Primary text, focus marks, playback position, spectrogram markers and controls |
 | `UI_COL_DIM` | `#B6B0A7` | `0xB594` | Secondary labels & footer hints |
-| `UI_COL_DIM_SEL` | `#EEE8DD` | `0xEF5B` | Secondary text on the selection pill (`UI_COL_DIM` is too dark there) |
+| `UI_COL_DIM_SEL` | `#EEE8DD` | `0xEF5B` | Secondary text on the selection pill |
 | `UI_COL_MUTE` | `#948F87` | `0x9470` | Tertiary text: file name while recording, other transcript lines, finished marks |
-| `UI_COL_CYAN` | `#83CDDF` | `0x867B` | Playback progress and status |
+| `UI_COL_HIGHLIGHT` | `#352F2A` | `0x3165` | Current word background |
+| `UI_COL_PROGRESS` | `#83CDDF` | `0x867B` | Measured file transfers on a line-colour track |
 | `UI_COL_RED` | `#FF7B7F` | `0xFBCF` | Red text and marks on dark: errors, overload, low battery |
 | `UI_COL_RED_BAR` | `#C01C28` | `0xC0E5` | Red behind white text (`UI_COL_ON_RED`): REC and Delete bars, red toasts and warnings |
 | `UI_COL_AMBER` | `#FCB700` | `0xFDA0` | Paused, VOR standby, warnings |
 | `UI_COL_GREEN` | `#49BA71` | `0x4DCE` | Saved, charging, healthy VU level |
-| `UI_COL_PINK` | `#E96CAD` | `0xEB75` | Speaker 2 in synced CWX transcripts |
+| `UI_COL_SPEAKER_0` | `#B8B3AB` | `0xBD95` | Unnamed speaker |
+
+- **Playback and sync.** Playback position uses ink. Pause and speed warnings use amber. The recorder applies the app’s import progress colour to Bluetooth file transfer fills. Unknown sizes get an activity dot on Home. Arrows show transfer direction.
+- **Transcript.** Colour the speaker name, dot and turn stripe. Use ink on warm grey for the active word. Named speakers use blue, magenta, cyan, orange, violet and slate in order. The meeting converter keeps explicit recording colours, then uses the stored zero-based `colourIndex` or the time of each speaker’s first item. It preserves transcript file order. An unnamed speaker stays stone until named.
+- **Recording.** The 64-level spectrum runs from ground to secondary ink. The marker line and notch use full ink. On solid REC, Delete, Saved and voice standby bars, the battery uses the bar’s foreground so its outline and fill remain visible at every charge level.
+- **Recorder identity.** The About row and title use the four-arc symbolic Pinecone. Bluetooth shows the radio’s advertised `Zirmeto_XX` name once available. The bare `Zirmeto` name covers startup. `HW_76` identifies the board.
 
 ---
 
@@ -106,7 +110,7 @@ The six keys share one resistor ladder, so two keys can never be pressed togethe
 
 1. **Dark mode.** Use birch ink (`#EEE8DD`) on warm dark (`#110C08`). Keep focus indicators neutral and reserve colour for recording, speakers, progress and status.
 2. **Smartwatch glance density:** Keep 2–3 information zones per screen — a compact `14 px` top status bar, one hero focus zone (`22 px` timer, spectrogram, or 3-row list), and a subtle `15 px` footer hint.
-3. **Filled pills over wireframe boxes:** Use rounded solid pills (`UI_COL_PILL` / `UI_COL_TILE`) for focus states rather than dim `1 px` borders.
+3. **Focus.** Pair rounded selection pills with an ink underline on Home or a 2 × 8 px mark at the selected row in Files, Settings and Bluetooth.
 4. **Give text its whole line:** a label clips its text to its own box, and a font's line box is taller than its capitals. Size and place labels from the line metrics below, so descenders (`g j p q y`, `_`, `,`) and accents on capitals are both drawn. `make -C open_fw test-host` fails on any label that loses a row of glyph ink, is cut or shortened, or touches another label, in any of the 18 languages (see [LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md), section 5).
 
    | Font | Line box | Baseline below box top | Capitals | Accented capitals | Descenders |

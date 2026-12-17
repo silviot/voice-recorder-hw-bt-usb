@@ -19,7 +19,7 @@ Features:
       U+25CF ●  record dot / circle
       U+2713 ✓  checkmark
   - Uniform tabular advance for digits '0'..'9' so timers never jitter.
-  - Zero Node.js dependency (uses Python + Pillow).
+  - Uses Python + Pillow and Inkscape for the supplied symbolic Pinecone.
 
 Usage:
     python3 open_fw/tools/gen_lvgl_fonts.py --out open_fw/src/ui/ui_fonts.c
@@ -30,8 +30,10 @@ SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import argparse
-import unicodedata
+import io
 import math
+import subprocess
+import unicodedata
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -101,10 +103,12 @@ EXTRA_CODEPOINTS = [
     0xE005,  # PUA: Shuffle badge/icon
     0xE006,  # PUA: Headphones icon
     0xE007,  # PUA: Microphone icon (empty recordings list)
+    0xE008,  # PUA: Zirmeto Pinecone (Settings and About)
+    0xE009,  # PUA: USB disk
 ]
 
 
-PUA_FIRST, PUA_LAST = 0xE000, 0xE007     # hand-drawn icons (_pua_hit), in ui_font_sm / ui_font_md only
+PUA_FIRST, PUA_LAST = 0xE000, 0xE009     # icons in ui_font_sm / ui_font_md only
 
 
 def pick_font(override: str | None, candidates: list[str]) -> str:
@@ -270,10 +274,32 @@ def _pua_hit(cp: int, x: float, y: float, s: float) -> bool:
             return True
         return _in_rect(x, y, 0.30 * s, 0.92 * s - t * 0.5, 0.40 * s, t)
 
+    if cp == 0xE009:  # USB trident, with round, square and arrow ends
+        u, v = x / s, y / s
+        if _in_tri(u, v, 0.5, 0, 0.33, 0.25, 0.67, 0.25):
+            return True
+        if math.hypot(u - 0.5, v - 0.87) <= 0.13 or math.hypot(u - 0.2, v - 0.36) <= 0.11:
+            return True
+        if _in_rect(u, v, 0.7, 0.17, 0.21, 0.21):
+            return True
+        segs = ((0.5, 0.18, 0.5, 0.88), (0.2, 0.36, 0.2, 0.56), (0.2, 0.56, 0.5, 0.74),
+                (0.8, 0.29, 0.8, 0.46), (0.8, 0.46, 0.5, 0.64))
+        return any(_dist_seg(u, v, *seg) <= max(0.047, 0.5 / s) for seg in segs)
+
     return False
 
 
 def render_pua_glyph(cp: int, px_size: int, ascent: int, gamma: float):
+    if cp == 0xE008:
+        # Keep the four-arc drawing's viewBox and round caps. LVGL supplies the ink.
+        svg = Path(__file__).resolve().parents[2] / "assets/zirmeto-symbolic.svg"
+        size = 14 if px_size <= 11 else 16
+        png = subprocess.check_output(["inkscape", str(svg), "--export-type=png", "--export-filename=-",
+                                       f"--export-width={size}"])
+        alpha = Image.open(io.BytesIO(png)).getchannel("A").tobytes()
+        data = bytes((hi & 0xF0) | (lo >> 4) for hi, lo in zip(alpha[::2], alpha[1::2]))
+        return (size, size, 0, -3, size, data)
+
     if px_size <= 11:
         s = 8.0 if cp == 0xE006 else 9.0
         adv = 9 if cp == 0xE006 else 10

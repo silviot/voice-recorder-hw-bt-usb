@@ -1388,6 +1388,13 @@ uint32_t wasm_get_speaker_pa(void)
     return g_soc.speaker_pa;
 }
 
+/* Report actual capture independently of PB6, e.g. after a low battery stop. */
+__attribute__((export_name("wasm_recording_active")))
+uint32_t wasm_recording_active(void)
+{
+    return (uint32_t)recorder_is_active();
+}
+
 __attribute__((export_name("wasm_xfer_ptr")))
 uint8_t *wasm_xfer_ptr(void)
 {
@@ -1675,8 +1682,9 @@ void wasm_import_file_abort(void)
     }
 }
 
+/* 1 requests confirmation before replacing a file, 0 opens a writer, -1 fails. */
 __attribute__((export_name("wasm_import_file_begin")))
-int wasm_import_file_begin(uint32_t dir_len, uint32_t name_len)
+int wasm_import_file_begin(uint32_t dir_len, uint32_t name_len, int replace)
 {
     /* exfat_create_file / exfat_replace_file support printable safe ASCII names up to 30 characters */
     if (!g_sd_formatted || dir_len < 2u || dir_len > 96u || name_len == 0u || name_len > 30u) return -1;
@@ -1710,6 +1718,16 @@ int wasm_import_file_begin(uint32_t dir_len, uint32_t name_len)
     exfat_set_timestamp(&g_import_vol, rtc_to_dos_timestamp(&now));
 
     if (wasm_mkdir_p(&g_import_vol, g_import_dir) != 0) return -1;
+    if (!replace) {
+        /* Look up the normalized destination now. A recording could have
+         * finished since the browser last listed the card. */
+        char path[sizeof(g_import_dir) + sizeof(g_import_name)];
+        memcpy(path, g_import_dir, dir_len);
+        path[dir_len] = '/';
+        memcpy(path + dir_len + 1u, g_import_name, name_len + 1u);
+        exfat_entry_t found;
+        if (exfat_find_path(&g_import_vol, path, &found) == 0) return 1;
+    }
     /* Stage into temporary hidden file so a full card or write failure never destroys an existing destination */
     (void)exfat_delete_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME);
     if (exfat_create_file(&g_import_vol, g_import_dir, WASM_IMPORT_TMP_NAME, &g_import_writer) != 0) {

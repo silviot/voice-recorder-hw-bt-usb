@@ -29,6 +29,7 @@
 #include "probes/e2e_fw_sim_state.h"
 
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+#include "../bt_port/bt_ctrl.h"
 #include "../bt_port/bt_xrec_bluedroid.h"
 #include "../bt_port/bt_hp.h"
 #include "../bt_port/hp_tx_bd.h"
@@ -1714,7 +1715,7 @@ void bt_xrec_get_status(bt_status_t *out)
     out->spp_open      = g_fw_sim.bt_sim_spp_open;
     out->xrec_bound    = 1u;
     out->xrec_auth     = g_fw_sim.bt_sim_xrec_auth;
-    snprintf(out->dev_name, sizeof(out->dev_name), "HW_76");
+    snprintf(out->dev_name, sizeof(out->dev_name), "Zirmeto_1D");
     out->xfer_active   = g_fw_sim.bt_sim_xfer_active;
     out->xfer_upload   = g_fw_sim.bt_sim_xfer_up;
     out->xfer_done     = g_fw_sim.bt_sim_xfer_done;
@@ -1816,6 +1817,12 @@ int  bt_hp_streaming(void) { return 0; }
 /* main.c bt_hp_health (HH log line): a quiet transmit path */
 static hp_tx_t s_sim_hp_tx;
 hp_tx_t *hp_tx_bd(void) { return &s_sim_hp_tx; }
+uint8_t hp_tx_packet_bitpool(const hp_tx_t *t) { return t->cfg.max_bp; }
+uint32_t bt_ctrl_take_acl_peak_us(uint32_t *full_us)
+{
+    if (full_us) *full_us = 0u;
+    return 0u;
+}
 uint32_t hp_sink_queued(const hp_sink_t *s) { (void)s; return 0u; }
 uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t) { (void)t; return 0u; }
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t) { (void)t; return 0u; }

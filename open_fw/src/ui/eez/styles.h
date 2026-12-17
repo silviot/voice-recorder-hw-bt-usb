@@ -12,10 +12,10 @@ void add_style_st_bar(lv_obj_t *obj);
 void add_style_st_tile(lv_obj_t *obj);
 void add_style_st_row(lv_obj_t *obj);
 void add_style_st_pill(lv_obj_t *obj);
-void add_style_st_prog_cyan(lv_obj_t *obj);
+void add_style_st_prog_transfer(lv_obj_t *obj);
 void add_style_st_prog_red(lv_obj_t *obj);
 void add_style_st_prog_green(lv_obj_t *obj);
-void add_style_st_prog_white(lv_obj_t *obj);
+void add_style_st_prog_ink(lv_obj_t *obj);
 
 #ifdef __cplusplus
 }
