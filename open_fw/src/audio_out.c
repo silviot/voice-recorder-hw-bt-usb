@@ -40,7 +40,7 @@
 /* BOTH: a backlog beyond what the DAC queue takes at once (4 slots of one tap chunk), found with the DAC dry, is
  * dropped instead of played late (pump_dac) */
 #define AOUT_RESYNC_FRAMES    (AUDIO_DAC_QUEUE_SLOTS * AOUT_TAP_FRAMES)
-/* BOTH: lockstep hysteresis (frames the DAC may drift ahead of the headset while staying topped up to 2 slots;
+/* BOTH: lockstep hysteresis (frames the DAC may drift ahead of the headset while refilling the second slot;
  * beyond this, feeding pauses so a fast DAC re-aligns cleanly in one step instead of stuttering at q_dac == 0) */
 #define AOUT_LOCK_HYST_FRAMES (AOUT_TAP_FRAMES / 2u)
 /* Mode HEADPHONES + jack: the tap trails the headset's ring reader (to keep the jack in step) only while the headset
@@ -77,6 +77,7 @@ static struct {
     uint8_t               after_armed;   /* pump_dac: after_ref seeded once the DAC starts streaming */
     uint8_t               early_on;      /* pump_dac: HEADPHONES + jack early mode latched once BT stream starts */
     uint32_t              after_ref;     /* pump_dac: time-smoothed downstream BT frames (filters RF burst spikes) */
+    uint32_t              last_pump_us;
     uint32_t              after_us;      /* pump_dac: low 32 bits of now_us at last after_ref update */
     uint32_t              arm_us;        /* pump_dac: low 32 bits of now_us when DAC first queued audio */
     uint32_t              lost_tap;      /* BOTH -> DAC by a detach: tap frames the DAC never got (still unheard on
@@ -402,8 +403,16 @@ static void pump_dac(void)
         g_ao.st.last_trail  = trail;
         if (q_dac == 0u && !g_ao.muted && !s_dac_was_dry) {
             g_ao.st.dac_dry++;
+            g_ao.st.last_dry_poll_us = now_us - g_ao.last_pump_us;
+            g_ao.st.last_dry_trail = v_trail;
+            g_ao.st.last_dry_target = behind;
         }
+        g_ao.last_pump_us = now_us;
         s_dac_was_dry = q_dac == 0u;
+        /* At speech rates a 512-frame slot lasts >= 21 ms. Keep a third slot
+         * ready for short player stalls. Moving already delayed PCM from the
+         * tap to DMA preserves v_trail + q_dac and the headset ring share. */
+        uint32_t refill = rate <= 24000u ? 2u * AOUT_TAP_FRAMES : AOUT_TAP_FRAMES;
         uint32_t want;
         if (lag > hold) {
             uint32_t n = lag - hold;
@@ -432,8 +441,8 @@ static void pump_dac(void)
                  * then tops up slot 1 via the branch below. */
                 want = v_trail < AOUT_TAP_FRAMES ? v_trail : AOUT_TAP_FRAMES;
             } else if (q_dac > 0u && v_q_ring > 0u && n < AOUT_TAP_FRAMES) {
-                if (!early && q_dac <= AOUT_TAP_FRAMES && v_trail >= AOUT_TAP_FRAMES) {
-                    /* Down to the active slot (R1): keep 2 full slots queued from v_trail (moving frames from tap to
+                if (!early && q_dac <= refill && v_trail >= AOUT_TAP_FRAMES) {
+                    /* At the refill threshold (R1): keep full slots queued from v_trail (moving frames from tap to
                      * DAC preserves v_trail + q_dac, i.e. alignment, and never overtakes the virtual reader). */
                     want = AOUT_TAP_FRAMES;
                 } else {
@@ -442,12 +451,17 @@ static void pump_dac(void)
             } else {
                 want = n < AOUT_TAP_FRAMES ? n : AOUT_TAP_FRAMES;
             }
-        } else if (!early && q_dac > 0u && q_dac <= AOUT_TAP_FRAMES && v_trail >= AOUT_TAP_FRAMES) {
+        } else if (!early && q_dac > 0u && q_dac <= refill && v_trail >= AOUT_TAP_FRAMES) {
             /* Lockstep top-up with hysteresis (R1): moving a full chunk from tap to DAC leaves trail + q_dac
-             * (alignment) unchanged and keeps 2 slots queued so a slightly fast DAC clock does not repeatedly run
+             * (alignment) unchanged and keeps slots queued so a slightly fast DAC clock does not repeatedly run
              * dry at q_dac == 0; capped by behind so the tap never overtakes the headset reader. Beyond the
              * hysteresis, feeding pauses until the DAC re-aligns cleanly. */
             uint32_t hyst = behind < AOUT_LOCK_HYST_FRAMES ? behind : AOUT_LOCK_HYST_FRAMES;
+            /* The optional third slot extends the time before we can
+             * realign by one chunk. Allow half the drift margin for it. */
+            if (q_dac > AOUT_TAP_FRAMES && hyst > AOUT_LOCK_HYST_FRAMES / 2u) {
+                hyst = AOUT_LOCK_HYST_FRAMES / 2u;
+            }
             if (lag + hyst < hold) {
                 return;
             }
@@ -561,7 +575,7 @@ int aout_has_read_slack(uint32_t dac_frames, uint32_t bt_frames)
     switch (g_ao.route) {
     case AOUT_ROUTE_BOTH: {
         pump_dac();
-        /* Lockstep (!early_on) holds the DAC queue at <= 2 x AOUT_TAP_FRAMES (1024 frames) for alignment;
+        /* High-rate lockstep (!early_on) holds the DAC queue at <= 2 x AOUT_TAP_FRAMES (1024 frames) for alignment;
          * cap dac_frames to 7/4 x AOUT_TAP_FRAMES (896 frames) so 32/44.1/48 kHz lockstep tracks can run
          * background I/O right after slot 1 refills while still preserving ~19-21 ms of DMA runway. */
         uint32_t lockstep_cap = (7u * AOUT_TAP_FRAMES) / 4u;

@@ -99,6 +99,7 @@ typedef struct {
     /* BOTH, field diagnostics (main.c "HH" line): the DAC found empty by pump_dac while unmuted (a gap on the jack),
      * lockstep <-> early switches, and the last pass's tap position (frames the DAC trails the headset by, frames
      * the tap holds behind the headset's reader) */
+    uint32_t last_dry_poll_us, last_dry_trail, last_dry_target;
     uint32_t dac_dry, early_flips, last_behind, last_trail;
     uint8_t  last_early;
 } aout_stats_t;

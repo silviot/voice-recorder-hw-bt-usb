@@ -939,6 +939,13 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" lost=");  openfw_log_u32(d_lost);
     openfw_log_puts(" cl=");    openfw_log_u32(d_clip);
     openfw_log_puts(" dry=");   openfw_log_u32(d_dry);
+    if (d_dry) {
+        /* Last empty edge: time between pump observations (not gap duration),
+         * then virtual trail / target frames to distinguish alignment holds. */
+        openfw_log_puts(" poll_us="); openfw_log_u32(a.last_dry_poll_us);
+        openfw_log_puts(" trail="); openfw_log_u32(a.last_dry_trail);
+        openfw_log_puts("/"); openfw_log_u32(a.last_dry_target);
+    }
     openfw_log_puts(" rs=");    openfw_log_u32(d_rs);
     openfw_log_puts(" fl=");    openfw_log_u32(d_fl);
     openfw_log_puts(" nocp=");  openfw_log_u32(t->st.nocp_gap_max_ms);

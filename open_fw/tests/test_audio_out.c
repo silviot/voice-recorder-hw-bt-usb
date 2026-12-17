@@ -17,7 +17,8 @@ static int g_fail;
 /* ---- fake DAC: 4 slots of up to 1024 frames, drained at the sample rate on the virtual clock ---- */
 static struct {
     int running, muted, busy_calls, flushes, stops, starts, vol_calls, vol, start_vol, first_set;
-    uint32_t rate, slots[4], h, n, played, written;
+    int whole_slots;
+    uint32_t rate, original[4], slots[4], h, n, played, written;
     int16_t first_l[4];       /* first left sample of each slot (alignment probe) */
     uint32_t first_idx[4];
     int16_t first_val;        /* first sample written since the last start */
@@ -59,13 +60,20 @@ int audio_dac_write_stereo(const int16_t *p, uint32_t n)
         }
     }
     uint32_t i = (D.h + D.n) % 4;
-    D.slots[i] = n; D.first_l[i] = p[0]; D.first_idx[i] = D.written;
+    D.original[i] = D.slots[i] = n; D.first_l[i] = p[0]; D.first_idx[i] = D.written;
     D.n++; D.written += n;
     return (int)n;
 }
 int audio_dac_is_busy(void) { D.busy_calls++; return D.n != 0; }
 void audio_dac_flush(void) { D.flushes++; D.n = 0; }
-uint32_t audio_dac_queued_frames(void) { uint32_t q = 0; for (uint32_t k = 0; k < D.n; k++) q += D.slots[(D.h + k) % 4]; return q; }
+uint32_t audio_dac_queued_frames(void)
+{
+    /* Hardware counts the entire active slot until its completion IRQ. */
+    const uint32_t *slots = D.whole_slots ? D.original : D.slots;
+    uint32_t q = 0;
+    for (uint32_t k = 0; k < D.n; k++) q += slots[(D.h + k) % 4];
+    return q;
+}
 void audio_dac_set_mute(int m) { D.muted = m; }
 void audio_dac_set_volume(uint8_t v, uint16_t d) { (void)d; D.vol = v; D.vol_calls++; }
 void audio_dac_stop(void) { D.stops++; D.running = 0; D.n = 0; if (g_dac_stop_hook) g_dac_stop_hook(); }
@@ -870,6 +878,23 @@ static void test_lockstep_drift_and_dry(void)
     CHECK(worst <= 16 * 40, "R1: alignment worst %d frames (> 40 ms)", worst);
     CHECK(T.st.pad_pcm == pad0, "R1: headset starved (%u)", T.st.pad_pcm - pad0);
 
+    D.whole_slots = 1;
+    aout_flush();
+    /* Short player stalls while the headset keeps reading. Sweep DMA phases. */
+    run_ms(1000, 1);
+    aout_get_stats(&s0);
+    g_dac_dry_ms = 0;
+    for (int i = 0; i < 32; ++i) {
+        run_ms(55, 0);
+        run_ms(202, 1);
+    }
+    aout_get_stats(&s1);
+    CHECK(!g_dac_dry_ms && s1.dac_dry == s0.dac_dry,
+          "55 ms player stalls emptied wired queue for %u ms", g_dac_dry_ms);
+    CHECK(T.st.pad_pcm == pad0 && s1.dac_resync_frames == s0.dac_resync_frames,
+          "55 ms player stalls caused padding or a wired skip");
+
+    D.whole_slots = 0;
     /* dac_dry reset on aout_flush() and aout_jack_follow() unplug+replug */
     run_ms(500, 1);
     aout_get_stats(&s0);

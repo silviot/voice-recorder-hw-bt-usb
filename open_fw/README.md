@@ -123,6 +123,9 @@ BT LOG header. A headset resume starts a fresh measurement interval.
   controller or radio link. Low values suggest checking host queue progress and task
   scheduling. Controller timing alone cannot identify interference. `dry` counts wired
   underruns and `rs` counts source frames skipped to resynchronize the wired output.
+  On an underrun, `poll_us` gives the time between the last two pump observations
+  at the most recent empty edge. It does not measure silence duration. `trail`
+  shows available virtual trail and target delay in source frames at that edge.
 
 ### Headset congestion control
 
@@ -237,7 +240,7 @@ A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ig
 | Area | Invariant | Verified by |
 | --- | --- | --- |
 | Browser probe vs. player (`media_probe.c`, `player.c`) | `media_read_metadata()` reports header-described duration even if payload bytes are truncated, whereas `media_entry_is_playable()` mirrors `openfw_play_file_ui()` content-first dispatch (`WAV -> M4A -> MP3`, even-padded odd `fmt ` chunks past 512 B, RIFF-wrapped MP3 `wFormatTag = 0x0055` fallthrough, 0-block malformed stereo IMA-ADPCM rejection, and multi-block torn stereo IMA-ADPCM treated as runtime `read_error` rather than false `EOF`). | `test_media_probe.c`, `test_player.c` (R4-2) |
-| Route `BOTH` lockstep slack (`audio_out.c`) | In `!early_on` lockstep, `pump_dac()` holds the DAC queue at `<= 2 * AOUT_TAP_FRAMES` (`1024` frames); `aout_has_read_slack()` caps `dac_need` to `7 * AOUT_TAP_FRAMES / 4` (`896` frames) so 32–48 kHz lockstep playback can still run incremental MP3 catch-up indexing and periodic bookmarks. | `test_audio_out.c` (`test_lockstep_drift_and_dry` R3) |
+| Route `BOTH` lockstep slack (`audio_out.c`) | In lockstep at up to 24 kHz, `pump_dac()` can prefill a third 512-frame slot from delayed PCM to cover short player stalls. Higher rates retain the two-slot refill policy. `aout_has_read_slack()` caps `dac_need` to `7 * AOUT_TAP_FRAMES / 4` (`896` frames) so 32–48 kHz lockstep playback can still run incremental MP3 catch-up indexing and periodic bookmarks. | `test_audio_out.c` (`test_lockstep_drift_and_dry` R3) |
 | Dead-route chapter skips (`player.c`) | Disconnected-headset / unplugged-jack guards and `TRACK_PREV` / `TRACK_NEXT` share `player_resolve_track_skip()`, refusing in-file M4A/M4B chapter jumps while paused on a dead route instead of unpausing silently. | `test_player_bt.c` (`m4b_disc_chap_hook`) |
 | MP3 coarse epochs & `duration_known` (`player.c`, `mp3.c`) | Backward seeks (`-10 s`, reverse WSOLA) below `epoch_origin_fidx` extend the epoch backward via verified physical frame chains (`player_mp3_extend_epoch_back()`) instead of looping on flat Xing TOC buckets; returning to `cur_epoch == 0` clears `approx_seek_used` and upgrades `duration_known` once physical EOF confirms declared frames. | `test_player.c` (`test_mp3_playback_and_features`) |
 | M4A/M4B workspace, HE-AAC & chapters (`openfw_m4a.h`, `m4a.c`) | In-place 2048-float IMDCT runs over an explicit enclosing `fb_work[2048]` union (no cross-member subobject indexing under UBSan); explicit/implicit HE-AAC `iTunSMPB` tags in SBR output samples are scaled to core AAC-LC rates; `tref -> chap` inspects up to 4 track IDs so `[vide_id, text_id]` binds `text_id`. | `test_core.c` (`test_m4a_probe_decode_and_browse`), `test-host-san` |
