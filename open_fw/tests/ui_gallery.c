@@ -1,5 +1,5 @@
 /*
- * UI gallery and text-fit audit for the Cassini OpenFW 160x80 UI (host program).
+ * UI gallery and text-fit audit for the Zirmeto OpenFW 160x80 UI (host program).
  *
  * Renders about 280 UI states per language with the real firmware UI code (ui_screens.c, ui_theme.c, the EEZ
  * screens, lcd_st7735s.c behind the LCD mock) and, for every state:

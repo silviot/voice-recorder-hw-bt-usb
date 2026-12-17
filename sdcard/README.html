@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Cassini OpenFW — microSD Card Layout</title>
+<title>Zirmeto OpenFW — microSD Card Layout</title>
 <style>
-:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22}
-@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa}}
+:root{color-scheme:dark light;--bg:#110c08;--fg:#eee8dd;--mut:#b6b0a7;--bd:#352f2a;--acc:#eee8dd;--card:#211b16}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#211b16;--mut:#615950;--bd:#d9d3ca;--acc:#211b16;--card:#f7f4f0}}
 body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
 h1,h2{line-height:1.25;margin-top:1.4em}h1{margin-top:0;font-size:1.5rem}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
@@ -19,8 +19,8 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 </style>
 </head>
 <body>
-<h1>Cassini OpenFW — microSD Card Layout</h1>
-<p>In Cassini OpenFW, <strong>the top-level folder decides how audio behaves</strong>. Books remember each chapter; Recordings use the Home bookmark (an optional <code>.autoplay</code> file enables per-file memory and folder advance); Music remembers the track or shuffle cursor, not elapsed time.</p>
+<h1>Zirmeto OpenFW — microSD Card Layout</h1>
+<p>In Zirmeto OpenFW, <strong>the top-level folder decides how audio behaves</strong>. Books remember each chapter; Recordings use the Home bookmark (an optional <code>.autoplay</code> file enables per-file memory and folder advance); Music remembers the track or shuffle cursor, not elapsed time.</p>
 <table>
 <thead><tr><th>Folder</th><th>Home Tile</th><th>Playback &amp; Resume</th><th>Delete (Hold OK)</th><th>Phone +XREC</th></tr></thead>
 <tbody>
@@ -41,6 +41,6 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 <h2>Host Conversion Tools</h2>
 <pre>python3 tools/media_to_device.py --mode books --mp3 --mount /media/USER/OPENFW book.m4b
 python3 tools/media_to_device.py --mode music --mp3 --mount /media/USER/OPENFW ./AlbumDir
-python3 tools/cassini_to_device.py --mp3 --to-device meeting.cassini.opus</pre>
+python3 tools/zirmeto_to_device.py --mp3 --to-device meeting.zirmeto.opus</pre>
 </body>
 </html>

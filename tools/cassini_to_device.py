@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Convert a Cassini Ogg Opus meeting file into SL6801 open_fw .wav + .cwx files.
+"""Convert a Zirmeto Ogg Opus meeting file into SL6801 open_fw .wav + .cwx files.
 
-Reads a Cassini portable-meeting Ogg Opus container (``org.cassini.portable-meeting/1``),
+Reads a Zirmeto portable-meeting Ogg Opus container (``org.cassini.portable-meeting/1``),
 validates the Vorbis comments (OpusTags), manifest chunks, SHA-256 digests, and
 selected ``cassini.words.v1`` transcript without reordering speaker turns, and writes:
 
@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover
 import gzip
 import hashlib
 import json
+from itertools import islice
 import math
 import os
 import re
@@ -55,7 +56,7 @@ from openfw_wav import encode_ima_adpcm_mono  # noqa: E402
 from openfw_cwx import (  # noqa: E402
     CWX_MAGIC, CWX_FLAG_LOW_CONF, CWX_FLAG_TURN_START, CWX_MAX_LABEL_BYTES,
     CWX_MAX_SPEAKERS, CWX_MAX_TITLE_BYTES, CWX_MAX_WORD_BYTES,
-    CwxWriter, rgb565, sanitize_display_text,
+    CwxWriter, DEFAULT_SPEAKER_PALETTE_RGB, rgb565, sanitize_display_text,
 )
 import sd_provision  # noqa: E402
 import usb_sync  # noqa: E402
@@ -67,25 +68,6 @@ MAX_PAYLOAD_RAW_BYTES = 64 * 1024 * 1024  # 64 MiB cap on manifest/transcript JS
 
 _CAS_PUBLISH_LOCKS_MUTEX = threading.Lock()
 _CAS_PUBLISH_LOCAL_LOCKS: Dict[str, threading.Lock] = {}
-
-DEFAULT_SPEAKER_PALETTE_RGB: Tuple[Tuple[int, int, int], ...] = (
-    (80, 225, 255),   # cyan
-    (255, 195, 70),   # amber
-    (115, 240, 145),  # mint
-    (255, 130, 170),  # coral
-    (185, 160, 255),  # lavender
-    (130, 190, 255),  # sky
-    (255, 165, 110),  # peach
-    (195, 240, 95),   # lime
-    (255, 115, 115),  # salmon
-    (110, 235, 210),  # teal
-    (245, 220, 110),  # gold
-    (220, 150, 255),  # orchid
-    (155, 220, 255),  # ice
-    (255, 185, 185),  # rose
-    (175, 245, 175),  # sage
-    (210, 210, 210),  # silver (also Unknown/Other fallback)
-)
 
 _B64URL_RE = re.compile(rb"^[A-Za-z0-9_-]*={0,2}$")
 
@@ -122,15 +104,16 @@ def parse_ogg_packets(
     verify_crc: bool = True,
     max_packets: Optional[int] = None,
 ) -> List[bytes]:
-    """Parse Ogg pages and reassemble packets (supporting multi-page packets)."""
-    packets: List[bytes] = []
+    return list(islice((pkt for pkt, _ in _ogg_packets(ogg_bytes, verify_crc)), max_packets))
+
+
+def _ogg_packets(ogg_bytes: bytes, verify_crc: bool) -> Iterator[Tuple[bytes, Optional[int]]]:
+    """Yield packets and the end granule on the last packet of the stream."""
     cur_pkt = bytearray()
     pos = 0
     total = len(ogg_bytes)
 
     while pos < total:
-        if max_packets is not None and len(packets) >= max_packets and not cur_pkt:
-            break
         if pos + 27 > total or ogg_bytes[pos : pos + 4] != b"OggS":
             raise ValueError(f"Invalid Ogg page header at offset {pos}")
         version = ogg_bytes[pos + 4]
@@ -164,20 +147,37 @@ def parse_ogg_packets(
             cur_pkt.extend(ogg_bytes[seg_off : seg_off + seg_len])
             seg_off += seg_len
             if seg_len < 255:
-                packets.append(bytes(cur_pkt))
+                last = header_type & 4 and seg_off == page_end
+                yield bytes(cur_pkt), struct.unpack_from("<Q", ogg_bytes, pos + 6)[0] if last else None
                 cur_pkt.clear()
-                if max_packets is not None and len(packets) >= max_packets:
-                    return packets
 
         pos = page_end
 
     if cur_pkt:
         raise ValueError("Unterminated Ogg packet at EOF")
-    return packets
 
 
-def parse_cassini_tags(ogg_bytes: bytes, verify_crc: bool = True) -> Dict[str, str]:
-    """Extract and validate Cassini Vorbis comments from packet 1 (OpusTags)."""
+def _opus_identity(data: bytes, verify_crc: bool) -> Tuple[str, int]:
+    """Portable meeting v1 hashes packet boundaries, excluding tags and the input rate hint."""
+    packets = _ogg_packets(data, verify_crc)
+    head, _ = next(packets)
+    next(packets)  # OpusTags
+    if len(head) < 19:
+        raise ValueError("Truncated OpusHead")
+    digest = hashlib.sha256(b"org.cassini.opus-packets/1\0")
+    digest.update(b"H" + struct.pack("<Q", len(head)) + head[:12] + bytes(4) + head[16:])
+    end = None
+    for count, (packet, end) in enumerate(packets, 1):
+        digest.update(b"A" + struct.pack("<Q", len(packet)))
+        digest.update(packet)
+    if end is None or end < (skip := struct.unpack_from("<H", head, 10)[0]):
+        raise ValueError("Missing or invalid final Opus granule")
+    samples = end - skip
+    digest.update(b"E" + struct.pack("<QQ", count, samples))
+    return digest.hexdigest(), samples
+
+
+def _opus_comments(ogg_bytes: bytes, verify_crc: bool) -> List[Tuple[str, str]]:
     packets = parse_ogg_packets(ogg_bytes, verify_crc=verify_crc, max_packets=2)
     if len(packets) < 2:
         raise ValueError("Ogg stream has fewer than 2 packets (missing OpusTags)")
@@ -197,7 +197,7 @@ def parse_cassini_tags(ogg_bytes: bytes, verify_crc: bool = True) -> Dict[str, s
     comment_count = struct.unpack_from("<I", tags_pkt, off)[0]
     off += 4
 
-    tags: Dict[str, str] = {}
+    comments = []
     for idx in range(comment_count):
         if off + 4 > len(tags_pkt):
             raise ValueError(f"Truncated OpusTags comment {idx} length")
@@ -210,23 +210,12 @@ def parse_cassini_tags(ogg_bytes: bytes, verify_crc: bool = True) -> Dict[str, s
         if "=" not in raw:
             continue
         k, v = raw.split("=", 1)
-        ku = k.strip().upper()
-        is_load_bearing = (
-            ku == "CASSINI_FORMAT"
-            or ku.startswith("CASSINI_PAYLOAD_")
-            or ku.startswith("CASSINI_TX_")
-        )
-        if is_load_bearing:
-            if ku in tags:
-                raise ValueError(f"Duplicate load-bearing Cassini tag: {ku}")
-            tags[ku] = v
-        elif ku not in tags:
-            tags[ku] = v
+        comments.append((k.strip().upper(), v))
+    return comments
 
-    fmt = tags.get("CASSINI_FORMAT")
-    if fmt != "org.cassini.portable-meeting/1":
-        raise ValueError(f"Unexpected CASSINI_FORMAT: {fmt!r}")
-    return tags
+
+def parse_cassini_tags(ogg_bytes: bytes, verify_crc: bool = True) -> Dict[str, str]:
+    return _load_meeting(ogg_bytes, None, verify_crc)[2]
 
 
 def _parse_strict_decimal(val: Optional[str], name: str) -> int:
@@ -249,7 +238,7 @@ def decode_chunked_json_payload(
     """Reassemble ``<prefix>000..`` base64url+gzip+utf8json chunks and verify integrity."""
     prefix_u = prefix.upper()
     if expected_encoding != "base64url+gzip+utf8json":
-        raise ValueError(f"Unsupported Cassini payload encoding: {expected_encoding}")
+        raise ValueError(f"Unsupported meeting payload encoding: {expected_encoding}")
 
     # Collect matching numeric indices after prefix_u.
     chunk_pat = re.compile(rf"^{re.escape(prefix_u)}(\d+)$")
@@ -293,6 +282,9 @@ def decode_chunked_json_payload(
     elif len(b64_data) % 4 != 0:
         raise ValueError(f"Invalid padded base64url length in {prefix_u}")
     gz_bytes = base64.urlsafe_b64decode(b64_data)
+    size = tags.get(prefix_u + "GZIP_BYTES")
+    if size is not None and _parse_strict_decimal(size, prefix_u + "GZIP_BYTES") != len(gz_bytes):
+        raise ValueError(f"Gzip byte size mismatch for {prefix_u}")
 
     if expected_raw_bytes is not None:
         if expected_raw_bytes <= 0 or expected_raw_bytes > MAX_PAYLOAD_RAW_BYTES:
@@ -331,44 +323,82 @@ def load_cassini_document(
     transcript_id: Optional[str] = None,
     verify_crc: bool = True,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, str]]:
-    """Load Cassini manifest + selected transcript from an Ogg Opus container."""
-    ogg_bytes = ogg_path.read_bytes()
-    tags = parse_cassini_tags(ogg_bytes, verify_crc=verify_crc)
+    """Load Zirmeto manifest + selected transcript from an Ogg Opus container."""
+    return _load_meeting(ogg_path.read_bytes(), transcript_id, verify_crc)
 
-    manifest_enc = tags.get("CASSINI_PAYLOAD_ENCODING")
+
+def _load_meeting(data: bytes, transcript_id: Optional[str], verify_crc: bool):
+    comments = _opus_comments(data, verify_crc)
+    errors = []
+    audio = None
+    # Validate each family independently. A partial update must never borrow
+    # references, chunks or digests from the older copy in the same file.
+    for family in ("ZIRMETO_", "CASSINI_"):
+        if not any(k.startswith(family) for k, _ in comments):
+            continue
+        try:
+            tags = {}
+            for key, value in comments:
+                if key.startswith(("ZIRMETO_", "CASSINI_")) and not key.startswith(family):
+                    continue
+                if key in tags and key.startswith(family):
+                    raise ValueError(f"Duplicate load-bearing tag: {key}")
+                tags.setdefault(key, value)
+            manifest, tx = _decode_family(tags, family, transcript_id)
+            integrity = manifest.get("integrity", {})
+            hashes = [h for h in (integrity.get("opusAudioSha256"), tags.get(family + "AUDIO_OPUS_SHA256")) if h is not None]
+            if hashes:
+                if audio is None:
+                    audio = _opus_identity(data, verify_crc)
+                if any(h != audio[0] for h in hashes) or integrity.get("sampleCount", audio[1]) != audio[1]:
+                    raise ValueError("Opus audio integrity mismatch")
+            return manifest, tx, tags
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, zlib.error) as exc:
+            errors.append(f"{family}: {exc}")
+    raise ValueError("No valid meeting metadata. " + " / ".join(errors))
+
+
+def _decode_family(tags: Dict[str, str], family: str, transcript_id: Optional[str]):
+    if tags.get(family + "PROFILE", "ogg-opus") != "ogg-opus":
+        raise ValueError("Unsupported meeting profile")
+    if tags.get(family + "FORMAT") != "org.cassini.portable-meeting/1":
+        raise ValueError("Unsupported meeting format")
+    manifest_enc = tags.get(family + "PAYLOAD_ENCODING")
     if manifest_enc != "base64url+gzip+utf8json":
-        raise ValueError(f"Missing or unsupported CASSINI_PAYLOAD_ENCODING: {manifest_enc!r}")
+        raise ValueError(f"Missing or unsupported PAYLOAD_ENCODING: {manifest_enc!r}")
 
-    cnt_tag = tags.get("CASSINI_PAYLOAD_CHUNK_COUNT")
+    cnt_tag = tags.get(family + "PAYLOAD_CHUNK_COUNT")
     if cnt_tag is None:
-        raise ValueError("Missing required CASSINI_PAYLOAD_CHUNK_COUNT tag")
-    manifest_cnt = _parse_strict_decimal(cnt_tag, "CASSINI_PAYLOAD_CHUNK_COUNT")
+        raise ValueError("Missing required PAYLOAD_CHUNK_COUNT tag")
+    manifest_cnt = _parse_strict_decimal(cnt_tag, family + "PAYLOAD_CHUNK_COUNT")
     if manifest_cnt <= 0:
-        raise ValueError(f"CASSINI_PAYLOAD_CHUNK_COUNT must be >= 1, got {manifest_cnt}")
+        raise ValueError(f"{family}PAYLOAD_CHUNK_COUNT must be >= 1, got {manifest_cnt}")
 
-    manifest_sha = tags.get("CASSINI_PAYLOAD_SHA256")
+    manifest_sha = tags.get(family + "PAYLOAD_SHA256")
     if not manifest_sha or not re.fullmatch(r"[0-9a-f]{64}", manifest_sha):
-        raise ValueError(f"Missing or invalid CASSINI_PAYLOAD_SHA256: {manifest_sha!r}")
+        raise ValueError(f"Missing or invalid PAYLOAD_SHA256: {manifest_sha!r}")
 
-    manifest_raw_s = tags.get("CASSINI_PAYLOAD_RAW_BYTES")
+    manifest_raw_s = tags.get(family + "PAYLOAD_RAW_BYTES")
     manifest_raw = (
-        _parse_strict_decimal(manifest_raw_s, "CASSINI_PAYLOAD_RAW_BYTES")
+        _parse_strict_decimal(manifest_raw_s, family + "PAYLOAD_RAW_BYTES")
         if manifest_raw_s is not None
         else None
     )
 
     manifest = decode_chunked_json_payload(
         tags,
-        prefix="CASSINI_PAYLOAD_",
+        prefix=family + "PAYLOAD_",
         chunk_count=manifest_cnt,
         expected_sha256=manifest_sha,
         expected_raw_bytes=manifest_raw,
         expected_encoding=manifest_enc,
     )
 
+    if manifest.get("kind") != "cassini-portable-meeting" or manifest.get("version") != 1:
+        raise ValueError("Unsupported meeting manifest")
     transcripts = manifest.get("transcripts") or []
     if not transcripts:
-        raise ValueError("Cassini manifest contains no transcripts")
+        raise ValueError("Zirmeto manifest contains no transcripts")
 
     chosen = None
     if transcript_id is not None:
@@ -384,8 +414,8 @@ def load_cassini_document(
             if entry.get("default") is True:
                 chosen = entry
                 break
-        if chosen is None and tags.get("CASSINI_TRANSCRIPT_DEFAULT"):
-            wanted_id = tags["CASSINI_TRANSCRIPT_DEFAULT"]
+        if chosen is None and tags.get(family + "TRANSCRIPT_DEFAULT"):
+            wanted_id = tags[family + "TRANSCRIPT_DEFAULT"]
             for entry in transcripts:
                 if entry.get("id") == wanted_id:
                     chosen = entry
@@ -393,25 +423,25 @@ def load_cassini_document(
         if chosen is None:
             chosen = transcripts[0]
 
-    pref = chosen.get("payloadRef")
-    if not isinstance(pref, dict):
-        raise ValueError(f"Transcript {chosen.get('id')!r} missing payloadRef")
-
-    prefix = str(pref["prefix"])
-    chunk_count = int(pref["chunkCount"]) if "chunkCount" in pref else None
-    sha256 = str(pref["sha256"]) if "sha256" in pref else None
-    raw_bytes = int(pref["rawBytes"]) if "rawBytes" in pref else None
-    encoding = str(pref.get("encoding", "base64url+gzip+utf8json"))
-
-    tx_body = decode_chunked_json_payload(
-        tags,
-        prefix=prefix,
-        chunk_count=chunk_count,
-        expected_sha256=sha256,
-        expected_raw_bytes=raw_bytes,
-        expected_encoding=encoding,
-    )
-    return manifest, tx_body, tags
+    # Resolve every reference within this family before accepting even one transcript.
+    for entry in transcripts:
+        ref = entry["payloadRef"]
+        prefix = ref["prefix"].upper()
+        if not prefix.startswith(family + "TX_") or not prefix.endswith("_PAYLOAD_"):
+            raise ValueError("Transcript prefix outside selected tag family")
+        for field, suffix in (("chunkCount", "CHUNK_COUNT"), ("sha256", "SHA256"),
+                              ("rawBytes", "RAW_BYTES"), ("gzipBytes", "GZIP_BYTES"),
+                              ("encoding", "ENCODING")):
+            key = prefix + suffix
+            if key in tags and field in ref and tags[key] != str(ref[field]):
+                raise ValueError(f"Transcript reference mismatch for {key}")
+        body = decode_chunked_json_payload(
+            tags, prefix=prefix, chunk_count=ref["chunkCount"], expected_sha256=ref["sha256"],
+            expected_raw_bytes=ref["rawBytes"], expected_encoding=ref.get("encoding", "base64url+gzip+utf8json"),
+        )
+        if entry is chosen:
+            tx_body = body
+    return manifest, tx_body
 
 
 def _parse_hex_rgb(val: Any) -> Optional[Tuple[int, int, int]]:
@@ -431,7 +461,7 @@ def build_cwx_bytes(
     transcript: Dict[str, Any],
     fallback_title: str = "Meeting",
 ) -> bytes:
-    """Serialize Cassini manifest + transcript into a CWX1 binary payload.
+    """Serialize Zirmeto manifest + transcript into a CWX1 binary payload.
 
     CRITICAL: ``transcript["items"]`` is iterated in exact speaker-turn file order
     and is NEVER sorted by ``startMs``.
@@ -479,7 +509,7 @@ def build_cwx_bytes(
         if key and key in speaker_id_to_idx:
             return speaker_id_to_idx[key]
         if unknown_idx is None:
-            unknown_idx = add_speaker(None, "Unknown", (210, 210, 210))
+            unknown_idx = add_speaker(None, "Unknown", (184, 179, 171))
         return unknown_idx
 
     items = transcript.get("items") or []
@@ -686,18 +716,18 @@ def _clamp_utf8_stem(text: str, max_bytes: int = 59) -> str:
     cut = max_bytes
     while cut > 0 and (raw[cut] & 0xC0) == 0x80:
         cut -= 1
-    return raw[:cut].decode("utf-8", errors="strict").rstrip("._ ") or "cassini"
+    return raw[:cut].decode("utf-8", errors="strict").rstrip("._ ") or "zirmeto"
 
 
 def _derive_stem(input_path: Path) -> str:
     name = input_path.name
-    for suffix in (".cassini.opus", ".cassini.ogg", ".opus", ".ogg"):
+    for suffix in (".zirmeto.opus", ".zirmeto.ogg", ".cassini.opus", ".cassini.ogg", ".opus", ".ogg"):
         if name.lower().endswith(suffix):
             name = name[: -len(suffix)]
             break
     else:
         name = input_path.stem
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "cassini"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "zirmeto"
     return _clamp_utf8_stem(safe, 59)
 
 
@@ -1114,12 +1144,13 @@ def _build_synthetic_cassini_ogg(
     transcript: Dict[str, Any],
     extra_tags: Sequence[Tuple[str, str]] = (),
     manifest_chunk_count_override: Optional[int] = None,
+    family: str = "CASSINI_",
 ) -> bytes:
     tx_chunks, tx_sha, tx_len, tx_gz_len = _encode_cassini_payload_chunks(transcript, chunk_size=48)
     # Patch manifest payloadRef accurately before encoding manifest!
     manifest = json.loads(json.dumps(manifest))
     manifest["transcripts"][0]["payloadRef"] = {
-        "prefix": "CASSINI_TX_ASR_MAIN_PAYLOAD_",
+        "prefix": family + "TX_ASR_MAIN_PAYLOAD_",
         "chunkCount": len(tx_chunks),
         "mime": "application/vnd.cassini.transcript-words+json",
         "encoding": "base64url+gzip+utf8json",
@@ -1152,6 +1183,8 @@ def _build_synthetic_cassini_ogg(
         comments.append(f"CASSINI_PAYLOAD_{i:03d}={c}")
     for i, c in enumerate(tx_chunks):
         comments.append(f"CASSINI_TX_ASR_MAIN_PAYLOAD_{i:03d}={c}")
+    if family != "CASSINI_":
+        comments = [family + c[len("CASSINI_"):] for c in comments]
     for k, v in extra_tags:
         comments.append(f"{k}={v}")
 
@@ -1176,10 +1209,10 @@ def _build_synthetic_cassini_ogg(
     if split_at > 0 and split_at < len(tags_buf):
         p1 = _build_ogg_page([(bytes(tags_buf[:split_at]), False)], serial, 1, granule=0)
         p2 = _build_ogg_page([(bytes(tags_buf[split_at:]), True)], serial, 2, continued=True, granule=0)
-        p3 = _build_ogg_page([(b"\xf8\xff\xfe", True)], serial, 3, eos=True, granule=192000)
+        p3 = _build_ogg_page([(b"\xf8\xff\xfe", True)], serial, 3, eos=True, granule=192312)
         return p0 + p1 + p2 + p3
     p1 = _build_ogg_page([(bytes(tags_buf), True)], serial, 1, granule=0)
-    p2 = _build_ogg_page([(b"\xf8\xff\xfe", True)], serial, 2, eos=True, granule=192000)
+    p2 = _build_ogg_page([(b"\xf8\xff\xfe", True)], serial, 2, eos=True, granule=192312)
     return p0 + p1 + p2
 
 
@@ -1229,6 +1262,10 @@ def run_self_test() -> int:
         ],
     }
 
+    # Match the single silence packet in the test container.
+    manifest["integrity"]["opusAudioSha256"] = _opus_identity(
+        _build_synthetic_cassini_ogg(manifest, transcript), True
+    )[0]
     ogg_ok = _build_synthetic_cassini_ogg(
         manifest, transcript, extra_tags=[("CASSINI_PAYLOAD_099", "stale_ignored")]
     )
@@ -1320,6 +1357,24 @@ def run_self_test() -> int:
         assert word_cnt == 4
         assert title_raw.split(b"\x00", 1)[0] == b"Design Review - Q4"
         assert seek_cnt == 5
+
+        # Exercise the new family, mixed comment order, and fallback without
+        # ever filling a missing transcript chunk from the other family.
+        branded = _build_synthetic_cassini_ogg(manifest, transcript, family="ZIRMETO_")
+        current = _opus_comments(branded, True)
+        legacy = _opus_comments(ogg_ok, True)
+        assert _derive_stem(tmp / "demo.zirmeto.opus") == "demo"
+        assert _load_meeting(branded, None, True)[1] == transcript
+        for extra, primary in ((current, "CASSINI_"), (legacy, "ZIRMETO_")):
+            mixed = _build_synthetic_cassini_ogg(manifest, transcript, extra_tags=extra, family=primary)
+            assert "ZIRMETO_FORMAT" in _load_meeting(mixed, None, True)[2]
+        for damaged in (
+            [(k, v) for k, v in current if k != "ZIRMETO_TX_ASR_MAIN_PAYLOAD_000"],
+            current + [("ZIRMETO_AUDIO_OPUS_SHA256", "0" * 64)],
+            current + [("zirmeto_format", "bad")],
+        ):
+            mixed = _build_synthetic_cassini_ogg(manifest, transcript, extra_tags=damaged)
+            assert "CASSINI_FORMAT" in _load_meeting(mixed, None, True)[2]
 
         # Verify duplicate load-bearing tag rejection.
         ogg_dup = _build_synthetic_cassini_ogg(
@@ -1629,7 +1684,7 @@ int main(int argc, char **argv) {
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("input", nargs="?", type=Path, help="Input .cassini.opus / .ogg file")
+    ap.add_argument("input", nargs="?", type=Path, help="Input Zirmeto or legacy Cassini meeting (.opus or .ogg)")
     dest_grp = ap.add_mutually_exclusive_group()
     dest_grp.add_argument(
         "-o", "--output-dir",

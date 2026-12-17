@@ -1081,8 +1081,8 @@ def t2_f14_01(w: Path) -> Tuple[bool, str]:
 
 def t2_f14_02(w: Path) -> Tuple[bool, str]:
     r = ec.run_json_cmd([str(ec.PROBES.get_ui_probe(1)), "home", "0", "3", "5", "5"])
-    ok = r["vis_n"] == 4 and any(t["cyan_bar"] > 0 for t in r["tiles"][:4])
-    return ok, f"vis_n={r['vis_n']}, cyan={[t['cyan_bar'] for t in r['tiles'][:4]]}"
+    ok = r["vis_n"] == 4 and any(t["focus_bar"] > 0 for t in r["tiles"][:4])
+    return ok, f"vis_n={r['vis_n']}, focus={[t['focus_bar'] for t in r['tiles'][:4]]}"
 
 
 def t2_f14_03(w: Path) -> Tuple[bool, str]:

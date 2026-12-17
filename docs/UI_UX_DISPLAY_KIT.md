@@ -1,8 +1,8 @@
-# Cassini OpenFW — `160×80` Display System & UI/UX Guide
+# Zirmeto OpenFW — `160×80` Display System & UI/UX Guide
 
-This document describes the display hardware, typography, 14-color dark-mode palette, physical control model, and design guidelines for **`open_fw`**'s **`0.96"` (`160×80`)** LVGL v9.2.2 + EEZ Studio UI.
+This document describes the display hardware, typography, dark-mode palette, physical control model, and design guidelines for **`open_fw`**'s **`0.96"` (`160×80`)** LVGL v9.2.2 + EEZ Studio UI.
 
-![Cassini OpenFW 160x80 UI Showcase](assets/openfw_ui_showcase.png)
+![Zirmeto OpenFW 160x80 UI Showcase](assets/openfw_ui_showcase.png)
 
 The recording spectrogram uses the bundled Cassini mission audio captured in the browser emulator. The other panels use the native LVGL renderer. See the [capture recipe](EMULATOR_GUIDE.md#reproducing-the-readme-galleries).
 
@@ -14,7 +14,7 @@ The recording spectrogram uses the bundled Cassini mission audio captured in the
 | :--- | :--- |
 | **Panel** | `0.96"` TFT (`ST7735S`), **`160 × 80` px** landscape (`MADCTL = 0xA8`, `X_OFF = 1`, `Y_OFF = 26`) |
 | **Color depth** | **16-bit RGB565** (`65,536` colors) |
-| **UI framework** | **LVGL v9.2.2** (`LV_STDLIB_BUILTIN`) authored visually in **EEZ Studio** ([`open_fw/cassini.eez-project`](../open_fw/cassini.eez-project)) |
+| **UI framework** | **LVGL v9.2.2** (`LV_STDLIB_BUILTIN`) authored visually in **EEZ Studio** ([`open_fw/zirmeto.eez-project`](../open_fw/zirmeto.eez-project)) |
 | **Rendering core** | Dedicated **CPU1 (96 MHz)** with full-screen `25.6 KiB` RGB565 direct buffer, zero-wait-state SRAM draw loops, and `10.4 ms` full-frame parallel 8080 LCD blits |
 | **Text rendering** | **4-bit (16-level) grayscale anti-aliased** Noto Sans fonts with tabular digits (`0..9`) and crisp Unicode UI symbols |
 | **Backlight** | PWM channel 3 (`0–100%`), driven low when blanked |
@@ -43,22 +43,26 @@ Three 4-bit anti-aliased LVGL v9 fonts (~`14.8 KiB` combined glyph bitmaps) are 
 
 ## 3. Dark-Mode Color Palette (`open_fw/include/openfw_ui.h`)
 
+The 160 × 80 display uses [Zirmeto dark tokens](https://github.com/codemyriad/cassini-ux/blob/ef52995ab049277ea826d644725b4b27a4454de6/brand/tokens.json).
+The [splash sources](../assets/README.md) include the approved pinecone and the recorder wordmark.
+Transcript colours supplied by a recording take precedence over the six speaker defaults.
+
 | Token | Hex | RGB565 | Role |
 | :--- | :---: | :---: | :--- |
-| `UI_COL_BG` | `#070B14` | `0x0042` | Global dark canvas |
-| `UI_COL_BAR` | `#111827` | `0x10C4` | Top status bar, transcript footer |
-| `UI_COL_TILE` | `#131B2B` | `0x10C5` | Unfocused tiles & subtle pills |
-| `UI_COL_PILL` | `#1F4E8C` | `0x1A71` | Focused tile / active selection pill |
-| `UI_COL_TEXT` | `#FFFFFF` | `0xFFFF` | Primary text & active labels |
-| `UI_COL_DIM` | `#9CB0CE` | `0x9D99` | Secondary labels & footer hints |
-| `UI_COL_DIM_SEL` | `#BCCCE4` | `0xBE7C` | Secondary text on the selection pill (`UI_COL_DIM` is too dark there) |
-| `UI_COL_MUTE` | `#7888A2` | `0x7C54` | Tertiary text: file name while recording, other transcript lines, finished marks |
-| `UI_COL_CYAN` | `#42C8FF` | `0x465F` | Playback accent, values, Speaker 1 |
-| `UI_COL_RED` | `#FF3B3B` | `0xF9C7` | Red text and marks on dark: errors, overload, low battery |
-| `UI_COL_RED_BAR` | `#DC2828` | `0xD945` | Red behind white text (`UI_COL_ON_RED`): REC and Delete bars, red toasts and warnings |
-| `UI_COL_AMBER` | `#FFB020` | `0xFD84` | Paused, VOR standby, warnings, Speaker 2 |
-| `UI_COL_GREEN` | `#3DDC84` | `0x3EF0` | Saved, charging, healthy VU level, Speaker 3 |
-| `UI_COL_PINK` | `#FF7AC8` | `0xFBD9` | Speaker 4 in synced CWX transcripts |
+| `UI_COL_BG` | `#110C08` | `0x1061` | Global dark canvas |
+| `UI_COL_BAR` | `#211B16` | `0x20C2` | Top status bar, transcript footer |
+| `UI_COL_TILE` | `#27211C` | `0x2103` | Unfocused tiles & subtle pills |
+| `UI_COL_PILL` | `#352F2A` | `0x3165` | Focused tile / active selection pill |
+| `UI_COL_TEXT` | `#EEE8DD` | `0xEF5B` | Primary text & active labels |
+| `UI_COL_DIM` | `#B6B0A7` | `0xB594` | Secondary labels & footer hints |
+| `UI_COL_DIM_SEL` | `#EEE8DD` | `0xEF5B` | Secondary text on the selection pill (`UI_COL_DIM` is too dark there) |
+| `UI_COL_MUTE` | `#948F87` | `0x9470` | Tertiary text: file name while recording, other transcript lines, finished marks |
+| `UI_COL_CYAN` | `#83CDDF` | `0x867B` | Playback progress and status |
+| `UI_COL_RED` | `#FF7B7F` | `0xFBCF` | Red text and marks on dark: errors, overload, low battery |
+| `UI_COL_RED_BAR` | `#C01C28` | `0xC0E5` | Red behind white text (`UI_COL_ON_RED`): REC and Delete bars, red toasts and warnings |
+| `UI_COL_AMBER` | `#FCB700` | `0xFDA0` | Paused, VOR standby, warnings |
+| `UI_COL_GREEN` | `#49BA71` | `0x4DCE` | Saved, charging, healthy VU level |
+| `UI_COL_PINK` | `#E96CAD` | `0xEB75` | Speaker 2 in synced CWX transcripts |
 
 ---
 
@@ -100,7 +104,7 @@ The six keys share one resistor ladder, so two keys can never be pressed togethe
 
 ## 5. Practical Design Guidelines for `0.96"` (`160×80`)
 
-1. **Dark-mode first:** Deep navy-black (`#070B14`) with crisp white/cyan/amber accents maximizes legibility on a tiny backlit TFT and blends with the bezel.
+1. **Dark mode.** Use birch ink (`#EEE8DD`) on warm dark (`#110C08`). Keep focus indicators neutral and reserve colour for recording, speakers, progress and status.
 2. **Smartwatch glance density:** Keep 2–3 information zones per screen — a compact `14 px` top status bar, one hero focus zone (`22 px` timer, spectrogram, or 3-row list), and a subtle `15 px` footer hint.
 3. **Filled pills over wireframe boxes:** Use rounded solid pills (`UI_COL_PILL` / `UI_COL_TILE`) for focus states rather than dim `1 px` borders.
 4. **Give text its whole line:** a label clips its text to its own box, and a font's line box is taller than its capitals. Size and place labels from the line metrics below, so descenders (`g j p q y`, `_`, `,`) and accents on capitals are both drawn. `make -C open_fw test-host` fails on any label that loses a row of glyph ink, is cut or shortened, or touches another label, in any of the 18 languages (see [LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md), section 5).
@@ -111,5 +115,5 @@ The six keys share one resistor ladder, so two keys can never be pressed togethe
    | `ui_font_md` | `20 px` | `15 px` | `10 px` | `14 px` (`ĥ`: `15 px`) | `4 px` |
    | `ui_font_lg` | `31 px` | `24 px` | `15 px` | `22 px` | `5 px` |
 
-5. **Keep text at 4.5:1 or better against what is behind it** (3:1 for the 22 px headline font). The same gate measures every text and background pair on the rendered screens and writes them to `contrast.tsv`; the lowest today is cyan on the selection pill at 4.55:1. The ratio comes from the palette's sRGB values, so it is a floor for legibility and not a measurement of the TFT: judge the final look on the device. Two colours exist only for this reason: red text on dark uses `UI_COL_RED`, while a red background under white text uses the darker `UI_COL_RED_BAR`; secondary text is `UI_COL_DIM`, or `UI_COL_DIM_SEL` on the selection pill.
-6. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/cassini.eez-project`](../open_fw/cassini.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.
+5. **Keep text at 4.5:1 or better against what is behind it** (3:1 for the 22 px headline font). The same gate measures every text and background pair on the rendered screens and writes them to `contrast.tsv`; the lowest measured pair is green on the selection pill at 5.62:1. The ratio comes from the palette's sRGB values, so it is a floor for legibility and not a measurement of the TFT: judge the final look on the device. Two colours exist only for this reason: red text on dark uses `UI_COL_RED`, while a red background under white text uses the darker `UI_COL_RED_BAR`; secondary text is `UI_COL_DIM`, or `UI_COL_DIM_SEL` on the selection pill.
+6. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/zirmeto.eez-project`](../open_fw/zirmeto.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.

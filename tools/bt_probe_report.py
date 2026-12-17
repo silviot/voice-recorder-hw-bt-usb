@@ -468,7 +468,7 @@ def to_markdown(rep: dict) -> str:
 
 # --------------------------------------------------------------------------------------------------------------------
 SYNTH_LOG = """\
-=== Cassini OpenFW (SL6801 Dual-Core CPU1 + Quad XIP + SRAM FastPath) ===
+=== Zirmeto OpenFW (SL6801 Dual-Core CPU1 + Quad XIP + SRAM FastPath) ===
 UI_FIRST_US=31000 LOAD=1 DRAW=2 BLIT=3 HEAP=0 WFE_W=7
 HCIP BEGIN v=1 bd=02CA5500011D src=efuse trig=taken tblerr=0 dl=500000 dl_reset=2000000 hang=3000000
 HCIP NOT_PROBED needs disassembly exp=G-B ops=0C18,0C1C,0C1E,0C3A,0C52
@@ -525,7 +525,7 @@ HCIP IDLE us=5000000 irq=8000 spur=0 wakes=8000 runs=8000 cpu_us=265000 lat_max=
 disp_max=40 disp_ev=1 run_max=8 ctrl_max=80 bh_max=1
 HCIP IRQBITS b0=8000/8000/0 unh=0x00000000
 HCIP RESTART i=5 stop=OK stop_us=15 reset=OK rlat=205000 irq=3 bd=match blat=200 retries=0
-HCIP STAGE s=B name=Cassini-Probe-011D scan_ms=30000 trig=taken cpu_pm=700 cpu_n=10
+HCIP STAGE s=B name=Zirmeto-Probe-011D scan_ms=30000 trig=taken cpu_pm=700 cpu_n=10
 HCIP CMD n=19 op=0C56 p=01 want=CC got=CC plen=4 st=00 lat=410 res=OK fwd=1 romd=1 hw=32 ctrl_free=3008 \
 rx=040E0401560C00
 HCIP CMD n=20 op=1004 p=01 want=CC got=CC plen=14 st=00 lat=300 res=OK rx=040E0E0104100001010100000000000000
@@ -536,7 +536,7 @@ HCIP VERIFY what=evtmask was=FFFFFFFFFFFFFFFF got=FFFFFFFFFFFFFFFF want=FFFFFFFF
 HCIP CMD n=22 op=0C24 p=040420 want=CC got=CC plen=4 st=00 lat=390 res=OK fwd=1 romd=1 hw=32 rx=040E0401240C00
 HCIP CMD n=23 op=0C13 p=43 pl=248 want=CC got=CC plen=4 st=00 lat=520 res=OK fwd=1 romd=1 hw=272 ctrl_free=2900 \
 rx=040E0401130C00
-HCIP VERIFY what=name op=0C14 name=Cassini-Probe-011D lat=350 res=match
+HCIP VERIFY what=name op=0C14 name=Zirmeto-Probe-011D lat=350 res=match
 HCIP CMD n=24 op=0C1A p=03 want=CC got=CC plen=4 st=00 lat=400 res=OK fwd=1 romd=1 hw=272 rx=040E04011A0C00
 HCIP WIN w=scan us=30000000 irq=60000 spur=0 wakes=60000 runs=60000 cpu_us=3000000 lat_max=60 lat_avg=9 \
 svc_max=50 disp_max=45 run_max=12 ctrl_max=95 bh_max=2 evts=0 romd=0 unk=0 hw=272 used=0 cpu_pk=130 ctrl_free=2900
@@ -627,10 +627,10 @@ def run_self_test() -> int:
     assert w["0x0C01FFFFFFFFFFFFBF1D"]["fwd"] == 1 and w["0x0C1343"]["pl"] == 248
     assert w["0x0C1343"]["hw"] == 272 and w["0x0C1A03"]["name"] == "Write Scan Enable"
     assert [v["res"] for v in b["verify"]] == ["match", "match", "match", "MISMATCH", "MISMATCH"]
-    assert b["verify"][2]["name"] == "Cassini-Probe-011D" and b["verify"][3]["want"] == "00600400F80740E2"
+    assert b["verify"][2]["name"] == "Zirmeto-Probe-011D" and b["verify"][3]["want"] == "00600400F80740E2"
     assert sum("read-back evtmask did not match" in x for x in b["warnings"]) == 2, b["warnings"]
     assert len(b["warnings"]) == 2, b["warnings"]
-    assert b["stage_b"]["st"] == "DONE" and b["stage_b"]["vfail"] == 2 and b["stage_b"]["name"] == "Cassini-Probe-011D"
+    assert b["stage_b"]["st"] == "DONE" and b["stage_b"]["vfail"] == 2 and b["stage_b"]["name"] == "Zirmeto-Probe-011D"
     sc, off = b["windows"]["scan"], b["windows"]["off"]
     assert sc["irq_rate_hz"] == 2000.0 and sc["cpu_pct"] == 10.0 and off["irq_rate_hz"] == 1600.0, (sc, off)
     assert [x["bit"] for x in sc["bits"]] == [0, 1, 10] and sc["bits"][1]["coalesced"] == 3
@@ -638,7 +638,7 @@ def run_self_test() -> int:
     md = to_markdown(b)
     for needle in ("# Exp 1 HCI probe report (stage B)", "## Stage B (verified writes)",
                    "| 23 | B | 0x0C13 | Write Local Name | 43 (248 B) |", "fwd=1 romd=1 hw=272",
-                   "| name | 0C13 (0C14) | `Cassini-Probe-011D` | `Cassini-Probe-011D` | 350 | match |",
+                   "| name | 0C13 (0C14) | `Zirmeto-Probe-011D` | `Zirmeto-Probe-011D` | 350 | match |",
                    "| scan | 30000000 | 60000 | 2000.0 | 10.0 |", "| idle | 5000000 | 8000 | 1600.0 | 5.3 |",
                    "| 1 | - | 11000/11000/3 (366.7) | - |", "| 0 | 8000/8000/0 (1600.0) | 48000/48000/0 (1600.0) | "
                    "3200/3200/0 (1600.0) |", "**SD log copy:**"):

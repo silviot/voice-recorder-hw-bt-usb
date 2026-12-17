@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Bluetooth UI string tables (BT=1 images only), 18 languages. See include/openfw_i18n_bt.h.
+ * Zirmeto OpenFW — Bluetooth UI string tables (BT=1 images only), 18 languages. See include/openfw_i18n_bt.h.
  *
  * SPDX-License-Identifier: MIT
  */

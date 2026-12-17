@@ -2,9 +2,9 @@
  *
  * Legacy mapping (F: = src/bt_hci.c, S: = src/bt_spp.c, both at 7c76b77, the last commit before their deletion in plan
  * step 9; the legacy path drove the same ROM on silicon and is the reference for names, ids and behaviour):
- *   - Device name "Cassini_" + hex(bd_addr[0]) (F:2005-2012); BD_ADDR from eFuse (F:1990-2003, without the legacy
+ *   - Device name "Zirmeto_" + hex(bd_addr[0]) (F:2005-2012); BD_ADDR from eFuse (F:1990-2003, without the legacy
  *     timer-derived fallback: plan M1 "never timer-derived"; see bt_xrec_plat_identity).
- *   - Class of device 0x200404 (F:1550), SPP server on RFCOMM channel 1 named "Cassini" with an SDP record for
+ *   - Class of device 0x200404 (F:1550), SPP server on RFCOMM channel 1 named "Zirmeto" with an SDP record for
  *     UUID 0x1101 (S:341-353), so tools/bt_sync.py (channel 1) and the Android app (SPP UUID) find it unchanged.
  *   - Connectable always while ready, discoverable only while the pairing window is open (F:1559, F:2092-2095,
  *     F:2113-2118), discoverability closed on a successful XREC PAIR (F:1807-1810).
@@ -2007,7 +2007,7 @@ int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
     s_spp_init_posted = 0u;
     bt_xrec_plat_identity(s.bd);
     static const char hex[] = "0123456789ABCDEF";
-    memcpy(s.name, "Cassini_", 8u);            /* legacy naming scheme F:2005-2012 */
+    memcpy(s.name, "Zirmeto_", 8u);            /* legacy naming scheme F:2005-2012 */
     s.name[8] = hex[s.bd[0] >> 4];
     s.name[9] = hex[s.bd[0] & 0x0Fu];
     s.name[10] = '\0';

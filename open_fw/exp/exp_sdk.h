@@ -1,5 +1,5 @@
 /*
- * Shared SDK header for standalone Cassini OpenFW SRAM experiments.
+ * Shared SDK header for standalone Zirmeto OpenFW SRAM experiments.
  *
  * SPDX-License-Identifier: MIT
  */

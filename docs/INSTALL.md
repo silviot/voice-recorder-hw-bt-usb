@@ -25,7 +25,7 @@ You can check which mode the recorder is in at any time with `python3 tools/dev_
 | :--- | :--- | :--- |
 | **`301a:2801`** | `STOCK` | Factory firmware **Card Reader** mode (USB Mass Storage **only** — never send BootROM flash commands to `301a:2801`). |
 | **`301a:2800`** | `DFU` | SL6801 **BootROM DFU** recovery/update mode (required for backing up factory flash, first-time flashing, and restoring stock). |
-| **`1209:0001`** | `OPENFW` | **Cassini OpenFW** USB Disk + telemetry mode (mounts the microSD card and accepts automatic `dev_cycle.py` commands). |
+| **`1209:0001`** | `OPENFW` | **Zirmeto OpenFW** USB Disk + telemetry mode (mounts the microSD card and accepts automatic `dev_cycle.py` commands). |
 
 ---
 

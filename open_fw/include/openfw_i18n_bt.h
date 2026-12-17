@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Bluetooth UI strings (BT=1 images only), 18 languages
+ * Zirmeto OpenFW — Bluetooth UI strings (BT=1 images only), 18 languages
  *
  * The BT=1 screens (phone pairing prompt, Bluetooth choice, headphones, Settings "Audio output", player headset
  * toasts, low-battery stop) take their text from here. A separate table keeps the default (BT=0) image byte-identical:

@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Headset Button Probe (diagnostic Settings entry)
+ * Zirmeto OpenFW — Headset Button Probe (diagnostic Settings entry)
  *
  * A 30-second, user-run experiment that answers one hardware question:
  * is the 3.5 mm jack's 4th (mic / headset-button) contact wired to anything

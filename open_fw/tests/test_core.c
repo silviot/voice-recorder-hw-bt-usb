@@ -2644,7 +2644,7 @@ static void test_usb_msc(void)
     uint8_t inq_cdb[6] = { 0x12u, 0u, 0u, 0u, 36u, 0u };
     scsi_xfer(&st, 1u, 0x80u, inq_cdb, 6u, NULL, buf, 36u, &status, &res, &got);
     assert(status == 0u && res == 0u && got == 36u);
-    assert(memcmp(&buf[8], "Cassini OpenFW Recorder 1.0 ", 28u) == 0);
+    assert(memcmp(&buf[8], "Zirmeto OpenFW Recorder 1.0 ", 28u) == 0);
 
     /* 2. TEST UNIT READY */
     uint8_t tur_cdb[6] = { 0x00u, 0u, 0u, 0u, 0u, 0u };

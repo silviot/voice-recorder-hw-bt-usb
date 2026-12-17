@@ -1,4 +1,4 @@
-name: Cassini OpenFW CI
+name: Zirmeto OpenFW CI
 
 on:
   # Branch pushes are covered by pull_request; only main runs on push,
@@ -61,7 +61,7 @@ jobs:
       - name: Run OpenFW Bluetooth host tests (BT=1 port, controller shim, XREC session, headphones DSP)
         run: make -C open_fw test-bt-port test-bt-ctrl test-bt-xrec test-bt-hp
 
-      - name: Build Cassini OpenFW ARM firmware (BT=0, BT=1, BT=1 BENCH=1) and WASM emulator
+      - name: Build Zirmeto OpenFW ARM firmware (BT=0, BT=1, BT=1 BENCH=1) and WASM emulator
         run: |
           make -C open_fw BT=0 BUILD_DIR=/tmp/sl6801_openfw_bt0 OUT_BIN=/tmp/sl6801_openfw_bt0/fw.bin all
           make -C open_fw BT=1 all
@@ -75,7 +75,7 @@ jobs:
           python3 tools/usb_rtc_sync.py --dry-run
           python3 tools/dev_cycle.py --self-test
           python3 tools/asr_prep.py --self-test
-          python3 tools/cassini_to_device.py --self-test
+          python3 tools/zirmeto_to_device.py --self-test
           python3 tools/bt_probe_report.py --self-test
           python3 tools/bt_entropy_unpack.py --self-test
           python3 tools/rf_audio_check.py --self-test

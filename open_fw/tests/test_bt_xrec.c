@@ -879,9 +879,9 @@ static void t_bring_up_config(void)
     CHECK(m_mode == 0u, "phone mode selected (bt_bonds.bin, SPP teardown only)");
     bt_status_t st = status();
     CHECK(st.active == 1u && st.hci_ready == 0u, "active, not ready yet");
-    CHECK(strcmp(st.dev_name, "Cassini_1D") == 0, "legacy device name scheme, got '%s'", st.dev_name);
+    CHECK(strcmp(st.dev_name, "Zirmeto_1D") == 0, "legacy device name scheme, got '%s'", st.dev_name);
     bt_xrec_poll();
-    CHECK(strcmp(m_name, "Cassini_1D") == 0, "GAP name '%s'", m_name);
+    CHECK(strcmp(m_name, "Zirmeto_1D") == 0, "GAP name '%s'", m_name);
     CHECK(m_cod.major == ESP_BT_COD_MAJOR_DEV_AV && m_cod.minor == 1u && m_cod.service == ESP_BT_COD_SRVC_AUDIO,
           "class of device 0x200404");
     CHECK(m_iocap == ESP_BT_IO_CAP_IO, "IO capability DisplayYesNo");
@@ -894,8 +894,8 @@ static void t_bring_up_config(void)
     bt_xrec_poll();
     CHECK(m_srv_cfg.local_scn == 1u && m_srv_cfg.create_spp_record &&
           m_srv_cfg.sec_mask == (ESP_SPP_SEC_AUTHENTICATE | ESP_SPP_SEC_ENCRYPT | ESP_SPP_SEC_MITM) &&
-          m_srv_cfg.role == ESP_SPP_ROLE_SLAVE && strcmp(m_srv_name, "Cassini") == 0,
-          "SPP server: ch 1, SDP record, auth+encrypt+MITM, 'Cassini'");
+          m_srv_cfg.role == ESP_SPP_ROLE_SLAVE && strcmp(m_srv_name, "Zirmeto") == 0,
+          "SPP server: ch 1, SDP record, auth+encrypt+MITM, 'Zirmeto'");
     CHECK(m_scan_calls == 0, "not connectable before the server listens");
     memset(&p, 0, sizeof(p));
     p.start.status = ESP_SPP_SUCCESS;

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Headless QEMU verification runner for Cassini OpenFW (SL6801).
+Headless QEMU verification runner for Zirmeto OpenFW (SL6801).
 
 Boots open_fw inside anton-veretenenko/smartlink-sl6801-emulator, lets Cortex-M4F
 run past startup + LCD + SDIO/exFAT init into the main loop, connects over a
 pure-Python GDB RSP client (no arm-none-eabi-gdb required), and verifies:
   1. CPU PC is executing inside open_fw (not stuck in Default_Handler/fault).
   2. g_systick_ms > 0 and continues advancing across a 0.4s resume window.
-  3. g_openfw_log SRAM ring contains valid 'OFLG' magic & Cassini OpenFW banner.
+  3. g_openfw_log SRAM ring contains valid 'OFLG' magic & Zirmeto OpenFW banner.
   4. g_sd_card / g_sd_mounted status over SL6801 SDIO (0x40003000) + exFAT.
   5. ST7735S RGB565 framebuffer (0x50000000, x=26..105) is non-blank & saved to PNG.
   6. Unless --skip-keys is set, boots a second short QEMU pass with kadc-raw-ch1=2850
@@ -363,7 +363,7 @@ def resolve_qemu_bin(qemu_arg: str) -> str | None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Boot & verify Cassini OpenFW in QEMU SL6801")
+    ap = argparse.ArgumentParser(description="Boot & verify Zirmeto OpenFW in QEMU SL6801")
     ap.add_argument("--qemu", default=os.environ.get("QEMU_SL6801", DEFAULT_QEMU))
     ap.add_argument("--elf", type=Path, default=BUILD_DIR / "open_fw.elf")
     ap.add_argument("--stub", type=Path, default=BUILD_DIR / "qemu_boot_stub.bin")
@@ -557,9 +557,9 @@ def main() -> int:
         if log_text:
             for line in log_text.strip().splitlines():
                 print(f"  [SRAM] {line}")
-        if "Cassini OpenFW" in uart_stderr:
+        if "Zirmeto OpenFW" in uart_stderr:
             for line in uart_stderr.strip().splitlines():
-                if "Cassini OpenFW" in line or "CPU=" in line or "SD:" in line or "Switching PD0" in line:
+                if "Zirmeto OpenFW" in line or "CPU=" in line or "SD:" in line or "Switching PD0" in line:
                     print(f"  [UART0] {line}")
         print(
             f"SDIO/FS:   sd_init={sd_init_ok} sdhc={sd_sdhc} rca=0x{sd_rca:04x} "
@@ -582,8 +582,8 @@ def main() -> int:
             failures.append(
                 f"g_systick_ms did not advance across 0.4s resume ({systick_1} -> {systick_2})"
             )
-        if log_magic != LOG_MAGIC or "Cassini OpenFW" not in log_text:
-            failures.append("g_openfw_log did not record Cassini OpenFW boot banner")
+        if log_magic != LOG_MAGIC or "Zirmeto OpenFW" not in log_text:
+            failures.append("g_openfw_log did not record Zirmeto OpenFW boot banner")
         if "Switching PD0" not in log_text:
             failures.append("open_fw did not reach main loop banner")
         if sd_init_ok != 1 or sd_mounted != 1:

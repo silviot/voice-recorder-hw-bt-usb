@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — LVGL Platform Port (Display + Tick)
+ * Zirmeto OpenFW — LVGL Platform Port (Display + Tick)
  *
  * SPDX-License-Identifier: MIT
  */

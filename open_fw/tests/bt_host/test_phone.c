@@ -9,7 +9,7 @@
  *   2. Laptop A pages, authenticates: SSP numeric comparison (A DisplayYesNo) inside the window waits on the device's
  *      prompt (value + remote name "laptop-A"), the test answers ENTER (BTHX_SSP_ANSWER); the link key
  *      is notified, stored through bt_store and written to /bt_bonds.bin; A encrypts.
- *   3. SDP: ServiceSearchAttribute for 0x1101 finds "Cassini" on RFCOMM channel 1.
+ *   3. SDP: ServiceSearchAttribute for 0x1101 finds "Zirmeto" on RFCOMM channel 1.
  *   4. RFCOMM: mux SABM, PN (CFC), DLC SABM, MSC -> ESP_SPP_SRV_OPEN, link authorized for XREC.
  *   5. XREC: bt_sync.py's native-SPP start (no HFP AT lines from the device), PING, PAIR with the window's PIN
  *      (window and discoverability close), LS, a multi-frame GETS of a 40000-byte file with congestion (the peer
@@ -1266,7 +1266,7 @@ static bool step_sdp(void)
     PCHECK(WAIT(P.sdp_state != 1, 3000) && P.sdp_state == 2, "SDP response (state %d)", P.sdp_state);
     static const uint8_t spp[3] = { 0x19, 0x11, 0x01 };
     PCHECK(mem_has(P.sdp_attr, P.sdp_attr_len, spp, 3u), "SDP: no SerialPort UUID");
-    PCHECK(mem_has(P.sdp_attr, P.sdp_attr_len, "Cassini", 7u), "SDP: no ServiceName 'Cassini'");
+    PCHECK(mem_has(P.sdp_attr, P.sdp_attr_len, "Zirmeto", 7u), "SDP: no ServiceName 'Zirmeto'");
     int ch = sdp_rfcomm_channel();
     PCHECK(ch == BT_XREC_SPP_SCN, "SDP: RFCOMM channel %d", ch);
     bth_log("    SDP: %u attribute bytes, RFCOMM channel %d\n", (unsigned)P.sdp_attr_len, ch);
@@ -1643,7 +1643,7 @@ int bth_phone_scenario(const char *img_path)
         return 1;
     }
     bthx_snap_t s = S();
-    PCHECK(strcmp(s.st.dev_name, "Cassini_11") == 0 && s.st.hci_ready, "status name '%s' ready %u", s.st.dev_name,
+    PCHECK(strcmp(s.st.dev_name, "Zirmeto_11") == 0 && s.st.hci_ready, "status name '%s' ready %u", s.st.dev_name,
            s.st.hci_ready);
     PCHECK(s.d.scan_applied == 1u, "connectable-only before the window (%u)", s.d.scan_applied);
     bthx_call(BTHX_OPEN_PAIRING, 60000u, 2000u);

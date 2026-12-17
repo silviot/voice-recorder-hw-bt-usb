@@ -52,7 +52,7 @@ P. **Phone mode end to end** (`test_bt_host phone IMG`, its own process; IMG = a
      reply -> IO capabilities (ours: DisplayYesNo) -> numeric comparison inside the window held on the device prompt
      (digits and the remote name "laptop-A" checked), answered ENTER (`BTHX_SSP_ANSWER 1`; value logged) ->
      link key notification -> bond -> `bt_store` flush -> `/bt_bonds.bin` holds the key; A encrypts;
-   - P3 SDP ServiceSearchAttribute 0x1101: "Cassini", RFCOMM channel 1; P4 RFCOMM mux, PN (CFC accepted, N1 990),
+   - P3 SDP ServiceSearchAttribute 0x1101: "Zirmeto", RFCOMM channel 1; P4 RFCOMM mux, PN (CFC accepted, N1 990),
      DLC, MSC -> SPP open and authorized, MTU 990; no bytes from the device before the first command (bt_sync.py's
      native-SPP detection);
    - P5 PING (`bound=0,auth=0,pair=1`), PAIR with the PIN (window and discoverability close, `0C1A 0x02`,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zero-dependency USB host utility for Cassini OpenFW (VID=0x1209, PID=0x0001).
+Zero-dependency USB host utility for Zirmeto OpenFW (VID=0x1209, PID=0x0001).
 
 Communicates over USB Mass Storage Bulk-Only Transport (BOT) using OpenFW's
 vendor SCSI 0xE0 subcommands:
@@ -446,19 +446,19 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
             self.ctx = None
             if saw_access:
                 raise PermissionError(
-                    f"Permission denied opening Cassini OpenFW ({vid:04x}:{pid:04x}); try sudo."
+                    f"Permission denied opening Zirmeto OpenFW ({vid:04x}:{pid:04x}); try sudo."
                 )
             if saw_busy:
                 raise OSError(
                     errno.EBUSY,
-                    f"Cassini OpenFW ({vid:04x}:{pid:04x}) is busy ({-6}).",
+                    f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) is busy ({-6}).",
                 )
             if last_other_rc is not None:
                 raise RuntimeError(
-                    f"libusb_open failed for Cassini OpenFW ({vid:04x}:{pid:04x}) ({last_other_rc})."
+                    f"libusb_open failed for Zirmeto OpenFW ({vid:04x}:{pid:04x}) ({last_other_rc})."
                 )
             raise FileNotFoundError(
-                f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found."
+                f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) not found."
             )
 
         self._reattach = False
@@ -472,7 +472,7 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
                 raise PermissionError(f"libusb_kernel_driver_active failed ({rc_active}); try sudo")
             if rc_active in (-4, -5):
                 raise FileNotFoundError(
-                    f"Cassini OpenFW ({vid:04x}:{pid:04x}) disconnected ({rc_active})."
+                    f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) disconnected ({rc_active})."
                 )
             if rc_active == -6:
                 raise OSError(errno.EBUSY, f"libusb_kernel_driver_active busy ({rc_active})")
@@ -488,7 +488,7 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
                     raise PermissionError(f"libusb_detach_kernel_driver failed ({rc}); try sudo")
                 if rc in (-4, -5):
                     raise FileNotFoundError(
-                        f"Cassini OpenFW ({vid:04x}:{pid:04x}) disconnected during detach ({rc})."
+                        f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) disconnected during detach ({rc})."
                     )
                 if rc == -6:
                     raise OSError(errno.EBUSY, f"libusb_detach_kernel_driver busy ({rc})")
@@ -507,7 +507,7 @@ class LibUsbCtypesBulkTransport(BulkOnlyTransport):
                 raise PermissionError(f"libusb_claim_interface failed ({rc}); try sudo")
             if rc in (-4, -5):
                 raise FileNotFoundError(
-                    f"Cassini OpenFW ({vid:04x}:{pid:04x}) disconnected during claim ({rc})."
+                    f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) disconnected during claim ({rc})."
                 )
             if rc == -6:
                 raise OSError(errno.EBUSY, f"libusb_claim_interface busy ({rc})")
@@ -615,11 +615,11 @@ def _translate_pyusb_error(
 ) -> Exception | None:
     if _is_usb_permission_error(exc):
         return PermissionError(
-            f"Permission denied accessing Cassini OpenFW ({vid:04x}:{pid:04x}): {exc}"
+            f"Permission denied accessing Zirmeto OpenFW ({vid:04x}:{pid:04x}): {exc}"
         )
     if _is_usb_not_found_error(exc):
         return FileNotFoundError(
-            f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found: {exc}"
+            f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) not found: {exc}"
         )
     if (
         isinstance(no_backend_err, type)
@@ -631,7 +631,7 @@ def _translate_pyusb_error(
 
 
 class PyUsbBulkTransport(BulkOnlyTransport):
-    """Optional pyusb BOT transport targeting Cassini OpenFW (1209:0001)."""
+    """Optional pyusb BOT transport targeting Zirmeto OpenFW (1209:0001)."""
 
     def __init__(self, vid: int = VID, pid: int = PID, timeout_ms: int = 5000) -> None:
         try:
@@ -651,7 +651,7 @@ class PyUsbBulkTransport(BulkOnlyTransport):
                 raise mapped from exc
             raise
         if self.dev is None:
-            raise FileNotFoundError(f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found.")
+            raise FileNotFoundError(f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) not found.")
 
         self._reattach = False
         try:
@@ -738,7 +738,7 @@ def open_live_transport(vid: int = VID, pid: int = PID, timeout_ms: int = 5000) 
             continue
 
     raise DeviceNotFoundError(
-        f"Cassini OpenFW ({vid:04x}:{pid:04x}) not found. "
+        f"Zirmeto OpenFW ({vid:04x}:{pid:04x}) not found. "
         "Plug in via USB and press ENTER on the recorder to enter USB MSC mode."
     )
 
@@ -1089,7 +1089,7 @@ def run_self_test() -> int:
     client = OpenFwUsbClient(mock)
 
     # 1. Pre-wrap log (185 bytes -> 3 chunks: 64 + 64 + 57)
-    pre_wrap = b"=== Cassini OpenFW boot ===\n" + (b"0123456789ABCDEF" * 9) + b"TAIL!\n"
+    pre_wrap = b"=== Zirmeto OpenFW boot ===\n" + (b"0123456789ABCDEF" * 9) + b"TAIL!\n"
     mock.push_log(pre_wrap)
     info1 = client.get_info()
     assert info1.magic == INFO_MAGIC
@@ -1183,7 +1183,7 @@ def format_exp_result(res: ExpResult) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Cassini OpenFW USB telemetry, SRAM log, memory reader & experiment loader (1209:0001)"
+        description="Zirmeto OpenFW USB telemetry, SRAM log, memory reader & experiment loader (1209:0001)"
     )
     ap.add_argument("--self-test", action="store_true", help="Run in-memory mock BOT test without USB")
     ap.add_argument("--info", action="store_true", help="Query device status via 0xE0 0x01 GET_INFO")

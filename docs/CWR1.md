@@ -22,7 +22,7 @@ a turn-start flag (0 or 1), a span count (1 through 12), and zero. Each span
 uses ten bytes holding start and end milliseconds (two u32 values) and the
 left and exclusive right pixel boundaries (two bytes, 0 ≤ left < right ≤ 150).
 Spans are in speech order. Their horizontal positions can move in either direction.
-Timed tokens crossing line breaks have a separate span on each line. Cassini Android
+Timed tokens crossing line breaks have a separate span on each line. Zirmeto Android
 interpolates their timing by UTF-16 position and preserves speaker-turn order.
 
 The rest of the record is a 150 × 16 alpha mask. Each byte packs four pixels

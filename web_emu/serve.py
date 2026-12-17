@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zero-dependency local HTTP server for the Cassini OpenFW Browser Emulator.
+Zero-dependency local HTTP server for the Zirmeto OpenFW Browser Emulator.
 
 Sets Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers so
 SharedArrayBuffer + Atomics.wait work cleanly in Chrome, Firefox, and Safari.
@@ -33,7 +33,7 @@ class COOPCOEPHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Serve Cassini OpenFW browser emulator")
+    ap = argparse.ArgumentParser(description="Serve Zirmeto OpenFW browser emulator")
     ap.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
     ap.add_argument("--open", action="store_true", help="Open browser automatically")
@@ -45,7 +45,7 @@ def main() -> int:
 
     url = f"http://{args.host}:{args.port}/"
     server = ThreadingHTTPServer((args.host, args.port), COOPCOEPHandler)
-    print(f"Serving Cassini OpenFW Browser Emulator at {url}")
+    print(f"Serving Zirmeto OpenFW Browser Emulator at {url}")
     print("Press Ctrl+C to stop.")
     if args.open:
         webbrowser.open(url)

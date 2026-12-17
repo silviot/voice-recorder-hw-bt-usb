@@ -1,5 +1,5 @@
 /*
- * Host MMIO visual renderer & unit test for the Cassini OpenFW 160x80 UI.
+ * Host MMIO visual renderer & unit test for the Zirmeto OpenFW 160x80 UI.
  *
  * Emulates the SL6801 8080 parallel LCDC (0x40095000) into a 160x80 RGB565
  * framebuffer, renders all 14 UI screens/sub-states using the exact firmware
@@ -655,13 +655,13 @@ static void check_m3_ui(const ui_model_t *base)
         }
         assert(full_aa > 10 && mid_aa > 5);
 
-        /* Verify 2px cyan underline at screen y=43..44 inside focused tile 2 only */
-        int cyan_on_t2 = 0, cyan_on_t1 = 0;
+        /* Verify 2px birch underline at screen y=43..44 inside focused tile 2 only */
+        int ink_on_t2 = 0, ink_on_t1 = 0;
         for (int y = 43; y <= 44; y++) {
-            for (int x = 55; x < 79; x++) if (g_fb[y][x] == UI_COL_CYAN) cyan_on_t2++;
-            for (int x = 29; x < 53; x++) if (g_fb[y][x] == UI_COL_CYAN) cyan_on_t1++;
+            for (int x = 55; x < 79; x++) if (g_fb[y][x] == UI_COL_TEXT) ink_on_t2++;
+            for (int x = 29; x < 53; x++) if (g_fb[y][x] == UI_COL_TEXT) ink_on_t1++;
         }
-        assert(cyan_on_t2 >= 16 && cyan_on_t1 == 0);
+        assert(ink_on_t2 >= 16 && ink_on_t1 == 0);
 
         /* Music stats fallback & Shuffle all Last detail */
         hm.books_resume_idx = 0u;
@@ -2550,6 +2550,6 @@ int main(int argc, char **argv)
     }
     free(rowbuf);
     fclose(fp);
-    printf("Rendered all %d Cassini UI screens to %s (%dx%d)\n", NUM_SCREENS, out_ppm, W, H);
+    printf("Rendered all %d Zirmeto UI screens to %s (%dx%d)\n", NUM_SCREENS, out_ppm, W, H);
     return 0;
 }

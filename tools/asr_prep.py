@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Host ASR Preprocessing Helper for Cassini OpenFW Recordings.
+Host ASR Preprocessing Helper for Zirmeto OpenFW Recordings.
 
 Implements the two downstream ASR recipes from docs/CLEAN_ROOM_AUDIO_PLAN.md:
   1. --target parakeet (NVIDIA Parakeet-TDT-0.6B v2/v3):
@@ -15,7 +15,7 @@ Zero external dependencies required (uses Python stdlib only).
 Examples:
   python3 tools/asr_prep.py --self-test
   python3 tools/asr_prep.py REC_0001.wav --target parakeet --out-dir out_parakeet
-  python3 tools/asr_prep.py REC_0001.wav --target whistle --out-dir out_whistle --keywords "Cassini,OpenFW"
+  python3 tools/asr_prep.py REC_0001.wav --target whistle --out-dir out_whistle --keywords "Zirmeto,OpenFW"
 
 SPDX-License-Identifier: MIT
 """
@@ -388,7 +388,7 @@ def run_self_test() -> int:
             tmp_path / "whistle",
             target="whistle",
             channel_mode="sum",
-            keywords=["Cassini", "OpenFW"],
+            keywords=["Zirmeto", "OpenFW"],
         )
         wm = json.loads(wm_path.read_text(encoding="utf-8"))
         chunks = wm["chunks"]
@@ -398,7 +398,7 @@ def run_self_test() -> int:
             c_sr, c_ch, c_samps = read_wav_samples(Path(c["wav"]))
             assert c_sr == 16000 and c_ch == 1
             assert len(c_samps[0]) > 0
-        assert wm["keywords"] == ["Cassini", "OpenFW"]
+        assert wm["keywords"] == ["Zirmeto", "OpenFW"]
 
         # Direct 60 Hz rejection vs 1 kHz passband check on apply_whistle_bandpass
         hum_only = [0.5 * math.sin(2.0 * math.pi * 60.0 * i / sr) for i in range(sr)]
@@ -419,7 +419,7 @@ def run_self_test() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Preprocess Cassini OpenFW WAV recordings for Parakeet-TDT & Cactus Whistle"
+        description="Preprocess Zirmeto OpenFW WAV recordings for Parakeet-TDT & Cactus Whistle"
     )
     ap.add_argument("input_wav", nargs="?", type=Path, help="Input 16-bit WAV file")
     ap.add_argument("--target", choices=["parakeet", "whistle"], default="parakeet", help="Target ASR recipe")

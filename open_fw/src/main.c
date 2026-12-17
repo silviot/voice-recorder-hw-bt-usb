@@ -1,12 +1,12 @@
 /*
- * Cassini OpenFW — Standalone Open-Source Firmware (Layer 4)
+ * Zirmeto OpenFW — Standalone Open-Source Firmware (Layer 4)
  *
  * Runs 100% standalone from Stage-1 HLKJ Bootloader via a <= 4 KiB .ram_boot
  * trampoline at 0x00804C00 that boosts CPU/PLL0 to 96 MHz and maps SPI NOR
  * XIP at 0x00C0F430+:
  *   - UART0 early boot banner & microSD diagnostic output
  *   - 1-bit PD4/PD5/PD6 SDIO block driver -> exFAT reader & writer
- *   - 160x80 landscape anti-aliased Cassini UI (Home, Recording + 128-pt FFT
+ *   - 160x80 landscape anti-aliased Zirmeto UI (Home, Recording + 128-pt FFT
  *     Mel spectrogram, Saved, Files, Player + CWX captions, Delete, Settings,
  *     About, USB Disk, Bluetooth Sync, Power Off)
  *   - PB6 Record slide switch -> instant 16 kHz / 16-bit WAV recording into
@@ -14,7 +14,7 @@
  *   - Clean-room Full-Speed Mentor MUSB + SCSI BOT USB Mass Storage (+ 0xE0
  *     vendor SCSI / SRAM experiment runner API)
  *   - Classic BT SPP + +XREC v5 wireless sync service
- *   - 2-second Cassini boot animation & 2-second soft power-off
+ *   - 2-second Zirmeto boot animation & 2-second soft power-off
  *
  * SPDX-License-Identifier: MIT
  */
@@ -34,7 +34,7 @@
 #include "playback_checkpoint.h"
 #include "openfw_hsprobe.h"
 #include "openfw_mode_scratch.h"
-#include "cassini_splash.h"
+#include "zirmeto_splash.h"
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID && !(defined(OPENFW_HCI_PROBE) && OPENFW_HCI_PROBE)
 #include "../bt_port/bt_xrec_bluedroid.h" /* plan M2.3: pairing-window gate feedback (bt_xrec_get_debug) */
 #include "../bt_port/bt_hp.h"             /* headphones mode (docs/BT_A2DP_DESIGN.md §6, §9) */
@@ -5207,17 +5207,17 @@ static void auto_poweroff_poll(ui_screen_id_t scr, int rec_active, int bench_act
 static void play_boot_animation(void)
 {
     /*
-     * Crisp ~0.6 s Cassini boot animation on 160x80 landscape TFT (logo and
+     * Crisp ~0.6 s Zirmeto boot animation on 160x80 landscape TFT (logo and
      * backlight are already lit right after lcd_init() for instant power-on
      * feedback). Skips immediately if REC slide switch is ON or any button is pressed.
      */
     const uint16_t bar_x    = 30u;
     const uint16_t bar_y    = 62u;
     const uint16_t bar_w    = 100u;
-    const uint16_t col_bg   = UI_COL_BLACK;
-    const uint16_t col_trk  = rgb565(32u, 24u, 20u);
-    const uint16_t col_orb  = rgb565(232u, 120u, 64u); /* Cassini planet orange */
-    const uint16_t col_moon = rgb565(255u, 212u, 168u); /* Warm peach moon glow */
+    const uint16_t col_bg   = UI_COL_BG;
+    const uint16_t col_trk  = UI_COL_OFF;
+    const uint16_t col_progress = UI_COL_CYAN;
+    const uint16_t col_tip = UI_COL_TEXT;
 
     uint32_t t_start = millis();
     for (uint32_t frame = 0u; frame < 15u; frame++) {
@@ -5229,12 +5229,12 @@ static void play_boot_animation(void)
         uint16_t fill_w = (uint16_t)(((frame + 1u) * bar_w) / 15u);
         lcd_fill_rect(bar_x, (uint16_t)(bar_y + 1u), bar_w, 2u, col_trk);
         if (fill_w > 0u) {
-            lcd_fill_rect(bar_x, (uint16_t)(bar_y + 1u), fill_w, 2u, col_orb);
+            lcd_fill_rect(bar_x, (uint16_t)(bar_y + 1u), fill_w, 2u, col_progress);
         }
         lcd_fill_rect(bar_x, bar_y, bar_w, 1u, col_bg);
         lcd_fill_rect(bar_x, (uint16_t)(bar_y + 3u), bar_w, 1u, col_bg);
         uint16_t dot_x = (uint16_t)(bar_x + ((fill_w >= 4u) ? (fill_w - 4u) : 0u));
-        lcd_fill_rect(dot_x, bar_y, 4u, 4u, col_moon);
+        lcd_fill_rect(dot_x, bar_y, 4u, 4u, col_tip);
 
         uint32_t target_ms = t_start + (frame + 1u) * 35u;
         while ((int32_t)(millis() - target_ms) < 0) {
@@ -6807,7 +6807,7 @@ int openfw_main(void)
 
     /* Emit early UART0 banner before keys_init() switches PD0 to SARADC */
     uart0_init_115200();
-    uart0_puts("\n=== Cassini OpenFW (SL6801 Dual-Core CPU1 + Quad XIP + SRAM FastPath) ===\n");
+    uart0_puts("\n=== Zirmeto OpenFW (SL6801 Dual-Core CPU1 + Quad XIP + SRAM FastPath) ===\n");
     uart0_puts("CPU=96MHz XIP=");
     if (g_openfw_xip_mode == OPENFW_XIP_MODE_QUAD_48M) {
         uart0_puts("4W@48M");
@@ -6922,16 +6922,16 @@ int openfw_main(void)
     g_cur_bl_pct = 255u;
 
     if (!boot_rec) {
-        /* Light the Cassini splash immediately before loading persisted state */
+        /* Light the Zirmeto splash immediately before loading persisted state */
         uint64_t t_fill0 = us_timer_now();
-        lcd_fill_rect(0u, 0u, 160u, 80u, UI_COL_BLACK);
+        lcd_fill_rect(0u, 0u, 160u, 80u, UI_COL_BG);
         uint32_t fill_us = (uint32_t)(us_timer_now() - t_fill0);
         openfw_log_puts("LCD_FILL_US=");
         openfw_log_u32(fill_us);
         openfw_log_putc('\n');
-        lcd_blit_rgb565((uint16_t)((160u - CASSINI_SPLASH_80X40_WIDTH) / 2u), 14u,
-                        CASSINI_SPLASH_80X40_WIDTH, CASSINI_SPLASH_80X40_HEIGHT,
-                        CASSINI_SPLASH_80X40);
+        lcd_blit_rgb565((uint16_t)((160u - ZIRMETO_SPLASH_112X44_WIDTH) / 2u), 12u,
+                        ZIRMETO_SPLASH_112X44_WIDTH, ZIRMETO_SPLASH_112X44_HEIGHT,
+                        ZIRMETO_SPLASH_112X44);
         backlight_apply(user_bl_pct());
 
         if (g_sd_mounted) {

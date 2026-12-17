@@ -1,8 +1,8 @@
 /*
- * Cassini OpenFW — EEZ Studio LVGL Presenter / Data Binder
+ * Zirmeto OpenFW — EEZ Studio LVGL Presenter / Data Binder
  *
  * All screen layouts, widget positions, sizes, and visual styles are defined
- * visually in open_fw/cassini.eez-project and generated into src/ui/eez/.
+ * visually in open_fw/zirmeto.eez-project and generated into src/ui/eez/.
  *
  * This file contains ONLY the clean, layout-free binding from firmware state
  * (ui_model_t) onto EEZ Studio's generated `objects.*` LVGL widget handles.
@@ -1243,7 +1243,7 @@ static void bind_home(const ui_model_t *m, bool entering)
             set_changed_y(objects.home_sync_bar, sync_sel ? 21 : 23);
             set_changed_width(objects.home_sync_bar, sync_w - 8);
             set_changed_height(objects.home_sync_bar, 2);
-            set_changed_bg_color(objects.home_sync_bar, lv_color_hex(sync_sel ? 0x12325Cu : UI_HEX_OFF));
+            set_changed_bg_color(objects.home_sync_bar, lv_color_hex(sync_sel ? UI_HEX_BAR : UI_HEX_OFF));
             set_changed_ind_bg_color(objects.home_sync_bar, lv_color_hex(bar_col));
             set_changed_bar_value(objects.home_sync_bar, bar_pct);
         }
@@ -1427,7 +1427,7 @@ static void bind_rec_err(const ui_model_t *m)
         bind_status_bar(objects.rec_err_bar, objects.rec_err_bar_ic, objects.rec_err_bar_l, objects.rec_err_bar_sub,
                         objects.rec_err_bar_r, objects.rec_err_bar_hp, objects.rec_err_batt,
                         objects.rec_err_batt_fill, objects.rec_err_batt_nub,
-                        m, UI_COL_FAINT, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_STOPPED), NULL, NULL, 1);
+                        m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_STOP, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_STOPPED), NULL, NULL, 1);
         set_headline(objects.rec_err_title,
                      m->rec_stop_reason[0] ? m->rec_stop_reason : ui_tr_lang(lang, UI_STR_STORAGE_FULL), REC_ERR_TITLE_PAD);
         set_changed_text_color(objects.rec_err_title, lv_color_hex(UI_HEX_AMBER));
@@ -1740,7 +1740,7 @@ static void bind_files(const ui_model_t *m)
             show_badge = true;
             set_hidden(badges[r], false);
             set_changed_text(badges[r], "T");
-            set_changed_bg_color(badges[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_FAINT));
+            set_changed_bg_color(badges[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_PILL_HI));
             set_changed_text_color(badges[r], lv_color_hex(sel ? UI_HEX_PILL : UI_HEX_TEXT));
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         } else if (!f->is_dir && f->in_record_dir && is_generic_recording_name(f->filename)) {
@@ -1783,18 +1783,20 @@ static void bind_files(const ui_model_t *m)
         set_changed_text(names[r], dt_lbl);
         set_changed_text(durs[r], dur);
         set_changed_text_color(durs[r], lv_color_hex(f->is_dir ? (sel ? UI_HEX_TEXT : UI_HEX_AMBER)
-                                                               : (sel ? UI_HEX_CYAN : UI_HEX_DIM)));
+                                                               : (sel ? UI_HEX_TEXT : UI_HEX_DIM)));
     }
     bind_scrollbar(objects.files_scroll_thumb, m->file_count, m->file_scroll, 3, 50);
 }
 
 static lv_color_t tr_speaker_lv_color(uint8_t idx, uint16_t rgb565)
 {
-    static const uint32_t fallback[4] = { UI_HEX_CYAN, UI_HEX_AMBER, UI_HEX_GREEN, UI_HEX_PINK };
+    static const uint32_t fallback[] = {
+        0x679CFFu, UI_HEX_PINK, 0x09B4BBu, 0xEB7C33u, 0xB082F7u, 0x7FA3C2u
+    };
     if (rgb565 != 0u && rgb565 != 0xFFFFu) {
         return ui_color_from_rgb565(rgb565);
     }
-    return lv_color_hex(fallback[idx & 3u]);
+    return lv_color_hex(fallback[idx % (sizeof(fallback) / sizeof(fallback[0]))]);
 }
 
 /* The volume overlay: the output (BT, wired headphones, speaker) and the volume as 0%..100% in steps of 10. */
@@ -2615,7 +2617,7 @@ static void bind_settings(const ui_model_t *m)
                         (unsigned)m->set_edit_h, (unsigned)m->set_edit_m);
             val_str = val_buf;
             set_changed_text(vals[r], val_str);
-            set_changed_text_color(vals[r], lv_color_hex(UI_HEX_CYAN));
+            set_changed_text_color(vals[r], lv_color_hex(UI_HEX_TEXT));
         } else {
             char val[24];
             int adj = 0;
@@ -2624,12 +2626,12 @@ static void bind_settings(const ui_model_t *m)
                 lv_snprintf(val_buf, sizeof(val_buf), "- %s +", val);
                 val_str = val_buf;
                 set_changed_text(vals[r], val_str);
-                set_changed_text_color(vals[r], lv_color_hex(UI_HEX_CYAN));
+                set_changed_text_color(vals[r], lv_color_hex(UI_HEX_TEXT));
             } else {
                 lv_snprintf(val_buf, sizeof(val_buf), "%s", val);
                 val_str = val_buf;
                 set_changed_text(vals[r], val_str);
-                set_changed_text_color(vals[r], lv_color_hex((idx == 8 && sel && m->vbus_present) ? UI_HEX_CYAN
+                set_changed_text_color(vals[r], lv_color_hex((idx == 8 && sel && m->vbus_present) ? UI_HEX_TEXT
                                                              : sel ? UI_HEX_DIM_SEL : UI_HEX_DIM));
             }
         }

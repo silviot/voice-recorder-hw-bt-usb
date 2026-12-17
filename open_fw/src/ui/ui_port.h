@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — LVGL Platform Port (Display + Tick)
+ * Zirmeto OpenFW — LVGL Platform Port (Display + Tick)
  *
  * Isolates LVGL initialization, draw buffer, display flush callback, and
  * tick source behind a small, board-portable API.

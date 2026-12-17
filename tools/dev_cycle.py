@@ -466,16 +466,17 @@ def cmd_boot(args: argparse.Namespace) -> int:
 
 
 def image_has_openfw_logs(image_bytes: bytes, start_off: int, length: int) -> bool:
-    """Return True if the FIRM partition contains the LOGS=1 Cassini OpenFW boot banner."""
-    return b"=== Cassini OpenFW" in image_bytes[start_off : start_off + length]
+    """Return True if the FIRM partition contains the LOGS=1 Zirmeto OpenFW boot banner."""
+    window = image_bytes[start_off : start_off + length]
+    return b"=== Zirmeto OpenFW" in window or b"=== Cassini OpenFW" in window
 
 
 def is_openfw_image(image_bytes: bytes) -> bool:
-    """Return True if a flash image contains Cassini OpenFW (LOGS=1 or LOGS=0) rather than stock firmware."""
+    """Return True if a flash image contains Zirmeto OpenFW (LOGS=1 or LOGS=0) rather than stock firmware."""
     window = image_bytes[PARTITION_TABLE_OFF : min(len(image_bytes), PSMP_NVRAM_OFF)]
     return any(
         marker in window
-        for marker in (b"=== Cassini OpenFW", b"/cassini/", b"cassini.key", b"OFL2")
+        for marker in (b"=== Zirmeto OpenFW", b"=== Cassini OpenFW", b"/cassini/", b"cassini.key", b"OFL2")
     )
 
 
@@ -654,7 +655,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     if mode == "OPENFW":
         if not allow_openfw:
             raise SystemExit(
-                "Device is already running Cassini OpenFW (1209:0001); dumping flash now would capture OpenFW "
+                "Device is already running Zirmeto OpenFW (1209:0001); dumping flash now would capture OpenFW "
                 "instead of factory stock firmware.\n"
                 "(If you intentionally want a live OpenFW flash dump, pass --allow-openfw --out <dump.bin>.)"
             )
@@ -671,7 +672,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
         validate_full_2m_image(raw)
         if is_openfw_image(raw) and not allow_openfw:
             raise SystemExit(
-                f"Refusing to save {out_path}: the flash on this device already contains Cassini OpenFW "
+                f"Refusing to save {out_path}: the flash on this device already contains Zirmeto OpenFW "
                 "rather than stock factory firmware (pass --allow-openfw --out <dump.bin> to save anyway)."
             )
         _atomic_write_bytes(out_path, raw)
@@ -708,7 +709,7 @@ def cmd_restore_stock(args: argparse.Namespace) -> int:
     start_off, length = validate_full_2m_image(image_bytes)
     if is_openfw_image(image_bytes) and not force_openfw:
         raise SystemExit(
-            f"Refusing restore-stock: {image_path} contains Cassini OpenFW rather than factory stock firmware!\n"
+            f"Refusing restore-stock: {image_path} contains Zirmeto OpenFW rather than factory stock firmware!\n"
             "(Use 'python3 tools/dev_cycle.py flash' to flash OpenFW, or pass --force-openfw-image to override.)"
         )
 
@@ -1056,9 +1057,9 @@ def run_self_test() -> int:
     assert s_off == PARTITION_TABLE_OFF and s_len >= SECTOR_SIZE
     assert not image_has_openfw_logs(bytes(img), s_off, s_len)
     img_with_logs = bytearray(img)
-    banner = b"=== Cassini OpenFW"
-    img_with_logs[FIRM_PART_OFF + FIRM_MIN_LEN : FIRM_PART_OFF + FIRM_MIN_LEN + len(banner)] = banner
-    assert image_has_openfw_logs(bytes(img_with_logs), s_off, s_len)
+    for banner in (b"=== Zirmeto OpenFW", b"=== Cassini OpenFW"):
+        img_with_logs[FIRM_PART_OFF + FIRM_MIN_LEN : FIRM_PART_OFF + FIRM_MIN_LEN + len(banner)] = banner
+        assert image_has_openfw_logs(bytes(img_with_logs), s_off, s_len)
     bad_crc_img = bytearray(img)
     bad_crc_img[FIRM_PART_OFF + 0x500] ^= 0x01
     saw_bad_crc = False
@@ -1124,7 +1125,7 @@ def main() -> int:
     p_backup.add_argument(
         "--allow-openfw",
         action="store_true",
-        help="Allow dumping SPI NOR even if Cassini OpenFW is already installed",
+        help="Allow dumping SPI NOR even if Zirmeto OpenFW is already installed",
     )
     p_backup.add_argument("--reboot", action="store_true", help="Reboot out of BootROM DFU after saving backup")
 

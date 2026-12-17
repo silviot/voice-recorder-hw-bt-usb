@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW Open Experiment Upload & Execution ABI
+ * Zirmeto OpenFW Open Experiment Upload & Execution ABI
  *
  * Allows dynamic compilation and upload of small Thumb-2 hardware experiment
  * payloads into a fixed 32 KiB SRAM arena (0x00850000..0x00857FFF) over USB

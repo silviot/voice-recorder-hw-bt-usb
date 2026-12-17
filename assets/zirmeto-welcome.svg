@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="112" height="44" viewBox="0 0 112 44">
+  <rect width="112" height="44" fill="#110C08"/>
+  <image xlink:href="zirmeto-icon.svg" width="44" height="44"/>
+  <text x="40" y="28" fill="#EEE8DD" font-family="Noto Sans" font-weight="500" font-size="18">Zirmeto</text>
+</svg>

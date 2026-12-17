@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Capture a multi-screen tour of real Cassini OpenFW UI screens from the
+Capture a multi-screen tour of real Zirmeto OpenFW UI screens from the
 SL6801 QEMU emulator via QMP button injection (`kadc-raw-ch1`).
 
 Generates 2x-scaled 160x80 landscape PNGs (320x160) directly from the emulated

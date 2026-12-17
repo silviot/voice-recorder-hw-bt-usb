@@ -1,7 +1,7 @@
 /*
  * Experiment 3 (ST7735S Landscape 160x80 MADCTL=0xA8 Validation):
  * Switches to landscape mode, draws a 1-px perimeter box + corner ticks +
- * Cassini speaker/timed-word UI mockup for `arg` seconds (default 5 s), then
+ * Zirmeto speaker/timed-word UI mockup for `arg` seconds (default 5 s), then
  * restores portrait mode.
  *
  * SPDX-License-Identifier: MIT
@@ -39,7 +39,7 @@ uint32_t exp_main(const openfw_exp_api_t *api, uint32_t arg)
     api->lcd_draw_str(8u, 6u,  "[01:12] Speaker 1", cyan, bg);
     api->lcd_draw_str(8u, 20u, "Hello world from", wht, bg);
     api->lcd_fill_rect(7u, 31u, 46u, 11u, blue);
-    api->lcd_draw_str(9u, 33u, "Cassini", yl, blue);
+    api->lcd_draw_str(9u, 33u, "Zirmeto", yl, blue);
     api->lcd_draw_str(56u, 33u, "timed words!", wht, bg);
 
     api->lcd_fill_rect(8u, 52u, (uint16_t)(w - 16u), 4u, dim);

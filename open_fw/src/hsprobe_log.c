@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Headset Button Probe: log formatting, change detection & summary
+ * Zirmeto OpenFW — Headset Button Probe: log formatting, change detection & summary
  *
  * Pure C (no MMIO, no libc) so it is unit-tested on the host (tests/test_hsprobe.c).
  *

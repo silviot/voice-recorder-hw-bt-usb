@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Headset Button Probe (hardware side, modal Settings entry)
+ * Zirmeto OpenFW — Headset Button Probe (hardware side, modal Settings entry)
  *
  * See include/openfw_hsprobe.h for the experiment design. This file only
  * touches MMIO; every register it changes is saved first, restored at the
@@ -184,7 +184,7 @@ static void write_header(int codec_on)
     rtc_datetime_t dt;
     rtc_get(&dt);
 
-    log_raw("# HSPROBE v1 - Cassini OpenFW headset button probe", 0);
+    log_raw("# HSPROBE v1 - Zirmeto OpenFW headset button probe", 0);
     hsp_line_reset(&l);
     hsp_line_str(&l, "# fw=" BOARD_FW_VERSION_STR);
 #ifndef OPENFW_HOST_MMIO

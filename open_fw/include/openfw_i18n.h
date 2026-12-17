@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Internationalization (i18n)
+ * Zirmeto OpenFW — Internationalization (i18n)
  *
  * 17 European languages stored in .rodata (Quad XIP NOR, 0 extra SRAM).
  * Language index is persisted in ui_settings_t.lang (/cassini/settings.bin).

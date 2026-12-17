@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — 160x80 Landscape Anti-Aliased UI Contract
+ * Zirmeto OpenFW — 160x80 Landscape Anti-Aliased UI Contract
  *
  * Defines the RGB565 palette, UI icon identifiers, live 128-pt FFT Mel
  * spectrogram, shared formatting helpers, and the hardware-agnostic UI
@@ -18,27 +18,27 @@
 /* =========================================================================
  * 14-Color RGB565 Palette (exact hardware panel values)
  * ========================================================================= */
-#define UI_COL_BG       0x0042u /* #070B14 Background everywhere */
-#define UI_COL_BAR      0x10C4u /* #111827 Status bar, transcript footer */
-#define UI_COL_TILE     0x10C5u /* #131B2B Unfocused tiles, quiet pills */
-#define UI_COL_PILL     0x1A71u /* #1F4E8C Focus and selection pill */
-#define UI_COL_PILL_HI  0x2B36u /* #2A64B0 Highlighted pill */
-#define UI_COL_OFF      0x1906u /* #1A2232 Tracks, unlit meter segments */
-#define UI_COL_FAINT    0x320Au /* #344055 Prev transcript line, idle arrows */
-#define UI_COL_MUTE     0x7C54u /* #7888A2 Tertiary text, upcoming words */
-#define UI_COL_DIM      0x9D99u /* #9CB0CE Secondary text, hint labels */
-#define UI_COL_DIM_SEL  0xBE7Cu /* #BCCCE4 Secondary text on the selection pill */
-#define UI_COL_TEXT     0xFFFFu /* #FFFFFF Primary text, hint keys */
-#define UI_COL_BLACK    0x0000u /* #000000 Text on bright pills/bars */
-#define UI_COL_CYAN     0x465Fu /* #42C8FF Playback, values, S1 */
-#define UI_COL_RED      0xF9C7u /* #FF3B3B Red text and marks on dark: errors, overload, low battery */
-#define UI_COL_RED_BAR  0xD945u /* #DC2828 Red behind text: REC and Delete bars, red toasts and warnings */
+#define UI_COL_BG       0x1061u /* #110C08 Background everywhere */
+#define UI_COL_BAR      0x20C2u /* #211B16 Status bar, transcript footer */
+#define UI_COL_TILE     0x2103u /* #27211C Unfocused tiles, quiet pills */
+#define UI_COL_PILL     0x3165u /* #352F2A Focus and selection pill */
+#define UI_COL_PILL_HI  0x5248u /* #524A42 Highlighted pill */
+#define UI_COL_OFF      0x3165u /* #352F2A Tracks, unlit meter segments */
+#define UI_COL_FAINT    0x736Cu /* #766F66 Prev transcript line, idle arrows */
+#define UI_COL_MUTE     0x9470u /* #948F87 Tertiary text, upcoming words */
+#define UI_COL_DIM      0xB594u /* #B6B0A7 Secondary text, hint labels */
+#define UI_COL_DIM_SEL  0xEF5Bu /* #EEE8DD Secondary text on the selection pill */
+#define UI_COL_TEXT     0xEF5Bu /* #EEE8DD Primary text, hint keys */
+#define UI_COL_BLACK    0x1061u /* #110C08 Text on bright pills/bars */
+#define UI_COL_CYAN     0x867Bu /* #83CDDF Playback progress and status */
+#define UI_COL_RED      0xFBCFu /* #FF7B7F Red text and marks on dark: errors, overload, low battery */
+#define UI_COL_RED_BAR  0xC0E5u /* #C01C28 Red behind text: REC and Delete bars, red toasts and warnings */
 #define UI_COL_ON_RED   0xFFFFu /* #FFFFFF Text on UI_COL_RED_BAR */
-#define UI_COL_DRED     0x58A3u /* #5A1418 Not-recording storage fault bar */
-#define UI_COL_REC_DIM  0xA0C3u /* #A01818 Blinking REC dot dim phase */
-#define UI_COL_AMBER    0xFD84u /* #FFB020 Paused, VOR wait, warnings, S2 */
-#define UI_COL_GREEN    0x3EF0u /* #3DDC84 Saved, charging, good level, S3 */
-#define UI_COL_PINK     0xFBD9u /* #FF7AC8 Speaker 4 (S4) */
+#define UI_COL_DRED     0x38C3u /* #3A1A1D Not-recording storage fault bar */
+#define UI_COL_REC_DIM  0xC0E5u /* #C01C28 Blinking REC dot dim phase */
+#define UI_COL_AMBER    0xFDA0u /* #FCB700 Paused, VOR wait, warnings */
+#define UI_COL_GREEN    0x4DCEu /* #49BA71 Saved, charging, good level */
+#define UI_COL_PINK     0xEB75u /* #E96CAD Speaker 2 (S2) */
 
 #define UI_W            160
 #define UI_H            80

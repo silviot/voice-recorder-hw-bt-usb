@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Live 128-pt Real FFT Mel Spectrogram (144x24 RGB565)
+ * Zirmeto OpenFW — Live 128-pt Real FFT Mel Spectrogram (144x24 RGB565)
  *
  * Freestanding Cortex-M4F single-precision implementation with zero libm
  * dependencies: DC-removed Hann window (pre-scaled by 1/32768), 64-pt complex

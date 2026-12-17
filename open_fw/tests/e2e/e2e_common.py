@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Shared E2E Test Infrastructure for Cassini OpenFW (`open_fw/tests/e2e/`).
+Shared E2E Test Infrastructure for Zirmeto OpenFW (`open_fw/tests/e2e/`).
 
 - Isolated host build cache under `/tmp/openfw_e2e_build/` (never touches
   `open_fw/Makefile`, `open_fw/src/`, `open_fw/include/`, or `/tmp/sl6801_openfw/`).
@@ -42,26 +42,26 @@ BUILD_ROOT = SUITE_ROOT / REPO_KEY
 PROBES_DIR = E2E_DIR / "probes"
 
 LVGL_DIR = OPEN_FW_DIR / "third_party" / "lvgl"
-SPLASH_PNG = REPO_ROOT / "assets" / "cassini_welcome_80x40.png"
+SPLASH_PNG = REPO_ROOT / "assets" / "zirmeto_welcome_112x44.png"
 
 MKFS_EXFAT = "/usr/sbin/mkfs.exfat"
 FSCK_EXFAT = "/usr/sbin/fsck.exfat"
 
 # Authoritative RGB565 palette tokens (openfw_ui.h)
-UI_COL_BG = 0x0042
-UI_COL_BAR = 0x10C4
-UI_COL_TILE = 0x10C5
-UI_COL_PILL = 0x1A71
-UI_COL_OFF = 0x1906
-UI_COL_FAINT = 0x320A
-UI_COL_MUTE = 0x7C54
-UI_COL_DIM = 0x9D99
-UI_COL_TEXT = 0xFFFF
-UI_COL_BLACK = 0x0000
-UI_COL_CYAN = 0x465F
-UI_COL_RED = 0xF9C7
-UI_COL_AMBER = 0xFD84
-UI_COL_GREEN = 0x3EF0
+UI_COL_BG = 0x1061
+UI_COL_BAR = 0x20C2
+UI_COL_TILE = 0x2103
+UI_COL_PILL = 0x3165
+UI_COL_OFF = 0x3165
+UI_COL_FAINT = 0x736C
+UI_COL_MUTE = 0x9470
+UI_COL_DIM = 0xB594
+UI_COL_TEXT = 0xEF5B
+UI_COL_BLACK = 0x1061
+UI_COL_CYAN = 0x867B
+UI_COL_RED = 0xFBCF
+UI_COL_AMBER = 0xFDA0
+UI_COL_GREEN = 0x4DCE
 
 APMEM_POS_DONE = 0xFFFFFFFF
 
@@ -146,12 +146,12 @@ def _firmware_sources(target: str, bt: int = 0) -> Tuple[Path, ...]:
 
 def ensure_splash_header() -> Path:
     ensure_build_dir()
-    out = BUILD_ROOT / "cassini_splash.h"
+    out = BUILD_ROOT / "zirmeto_splash.h"
     script = OPEN_FW_DIR / "tools" / "png_to_rgb565_h.py"
-    with _with_build_lock("cassini_splash"):
+    with _with_build_lock("zirmeto_splash"):
         if out.exists() and out.stat().st_mtime >= _latest_mtime([SPLASH_PNG, script]):
             return out
-        tmp_out = BUILD_ROOT / f".cassini_splash.h.tmp.{os.getpid()}"
+        tmp_out = BUILD_ROOT / f".zirmeto_splash.h.tmp.{os.getpid()}"
         try:
             subprocess.run(
                 ["python3", str(script), str(SPLASH_PNG), "--out", str(tmp_out)],

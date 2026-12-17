@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Compile, upload, run, and collect logs/dumps for Cassini OpenFW SRAM experiments.
+Compile, upload, run, and collect logs/dumps for Zirmeto OpenFW SRAM experiments.
 
 Builds any Thumb-2 experiment C source against open_fw/exp/exp_sdk.h into the
 fixed 0x00850000..0x00857FFF SRAM arena, verifies zero undefined symbols and

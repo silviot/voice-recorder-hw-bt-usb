@@ -1,6 +1,6 @@
 # Using the SL6801 Emulator for Firmware & UI Development
 
-You can build, test, and visually inspect **Cassini OpenFW (`open_fw`)** — and even run the **original stock firmware** — on your PC without touching real hardware or wearing out Flash memory.
+You can build, test, and visually inspect **Zirmeto OpenFW (`open_fw`)** — and even run the **original stock firmware** — on your PC without touching real hardware or wearing out Flash memory.
 
 ---
 
@@ -60,7 +60,7 @@ The setup script prints the binary path (normally under `/var/tmp/sl6801-emu` wi
 
 ## 3. Fast UI Iteration: Host Visual Renderer (`< 0.5 s`)
 
-Every time you edit fonts, styles, or screen layouts in `open_fw/cassini.eez-project` / `open_fw/src/ui/`, run:
+Every time you edit fonts, styles, or screen layouts in `open_fw/zirmeto.eez-project` / `open_fw/src/ui/`, run:
 
 ```bash
 make -C open_fw test-host
@@ -90,7 +90,7 @@ python3 open_fw/tools/run_qemu.py --boot-seconds 3.5 --png-out /tmp/sl6801_openf
 ```
 
 Useful flags for `open_fw/tools/run_qemu.py`:
-- `--boot-seconds 3.5` — wait past the 2.0 s Cassini boot animation to capture the Home screen (use `1.0` to capture mid-animation).
+- `--boot-seconds 3.5` — wait past the 2.0 s Zirmeto boot animation to capture the Home screen (use `1.0` to capture mid-animation).
 - `--landscape` (default) / `--portrait` — choose `160×80` landscape or raw `80×160` portrait output.
 - `--scale 3` — integer nearest-neighbor zoom factor (default `3` → `480×240`).
 - `--skip-keys` — skip the second pass that injects `KEY_ENTER` (`kadc-raw-ch1=2850`) to verify USB/key handling.

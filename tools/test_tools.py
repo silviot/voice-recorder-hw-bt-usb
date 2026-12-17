@@ -553,7 +553,7 @@ def test_rf_audio_check() -> None:
 
 
 def _build_valid_test_2m_image(
-    firm_pad_bytes: bytes = b"=== Cassini OpenFW\x00" + (b"\x11\x22\x33\x44" * 1024),
+    firm_pad_bytes: bytes = b"=== Zirmeto OpenFW\x00" + (b"\x11\x22\x33\x44" * 1024),
 ) -> bytes:
     firm_hdr = bytearray(dev_cycle.FIRM_HEADER_SIZE)
     ram_body = (b"\x00" * dev_cycle.FIRM_PAD_SIZE) + firm_pad_bytes
@@ -715,7 +715,7 @@ def test_dev_cycle_preflight_unmount_retry_and_pid_guard() -> None:
             b_erased_pt = bytearray(valid_img)
             b_erased_pt[dev_cycle.PARTITION_TABLE_OFF : dev_cycle.PARTITION_TABLE_OFF + 0x10] = b"\xff" * 16
             bad_cases.append(("erased_pt_hdr", bytes(b_erased_pt)))
-            # LOGS=0 image lacking "=== Cassini OpenFW" banner -> MUST refuse to flash developer device (AGENTS.md)
+            # LOGS=0 image lacking "=== Zirmeto OpenFW" banner -> MUST refuse to flash developer device (AGENTS.md)
             bad_cases.append(("logs0_no_banner", _build_valid_test_2m_image(b"\x11\x22\x33\x44" * 1024)))
 
             flash_args = argparse.Namespace(build=False, no_verify=False, no_reboot=True, provision_sd=False)
@@ -1529,8 +1529,8 @@ def test_converter_format_parity() -> None:
                     "startMs": cue.start_ms, "endMs": cue.end_ms} for cue in cues]},
     )
     assert subtitle_cwx == meeting_cwx
-    assert hashlib.sha256(meeting_cwx).hexdigest() == "6a81c74f821c43205c5fe0599409db2928abbfb091b85d56c0428faeadf9d8bd"
-    print("[PASS] Cassini and media converter WAV/CWX byte compatibility")
+    assert hashlib.sha256(meeting_cwx).hexdigest() == "224bd763c56eacc1ed40babb5f9bc34dfbea0480e5e127985bf80aabc36e4066"
+    print("[PASS] Zirmeto and media converter WAV/CWX byte compatibility")
 
 
 def test_media_to_device() -> None:
@@ -3312,7 +3312,7 @@ def test_dev_cycle_backup_restore_and_provision_sd() -> None:
         stock_2m = _build_full_stock_2m_image()
         stock_multi_2m = _build_full_stock_2m_image(extra_res_part=True)
         openfw_logs0_2m = _build_full_stock_2m_image(b"/cassini/settings.bin\x00" + (b"\x11\x22\x33\x44" * 1024))
-        openfw_logs1_2m = _build_full_stock_2m_image(b"=== Cassini OpenFW\x00" + (b"\x11\x22\x33\x44" * 1024))
+        openfw_logs1_2m = _build_full_stock_2m_image(b"=== Zirmeto OpenFW\x00" + (b"\x11\x22\x33\x44" * 1024))
 
         # Multi-partition stock range covers FIRM + RES and still preserves HLKJ & PSMP
         s_off, s_len = dev_cycle.validate_full_2m_image(stock_multi_2m)
@@ -3374,7 +3374,7 @@ def test_dev_cycle_backup_restore_and_provision_sd() -> None:
             try:
                 dev_cycle.cmd_backup(argparse.Namespace(out=fresh_out, force=False, allow_openfw=False, reboot=False))
             except SystemExit as exc:
-                saw_ofw_flash_refusal = "already contains Cassini OpenFW" in str(exc)
+                saw_ofw_flash_refusal = "already contains Zirmeto OpenFW" in str(exc)
             assert saw_ofw_flash_refusal and not fresh_out.exists()
 
             # 3. cmd_backup rejects hardware CRC mismatch without writing output file
@@ -3415,7 +3415,7 @@ def test_dev_cycle_backup_restore_and_provision_sd() -> None:
                 try:
                     dev_cycle.cmd_restore_stock(argparse.Namespace(image=p_ofw, dry_run=False, no_verify=False, no_reboot=True))
                 except SystemExit as exc:
-                    saw_refuse_ofw = "contains Cassini OpenFW" in str(exc)
+                    saw_refuse_ofw = "contains Zirmeto OpenFW" in str(exc)
                 assert saw_refuse_ofw and br_opens[0] == 0
 
             dev_cycle.require_unique_usb_mode = lambda *a, **kw: "STOCK"  # type: ignore[assignment]

@@ -1,7 +1,7 @@
 /*
  * Synthetic QEMU SL6801 Reset Stub (loaded at 0x10000000 via rom-stub=)
  *
- * Emulates Stage-1 HLKJ's handoff for Cassini OpenFW:
+ * Emulates Stage-1 HLKJ's handoff for Zirmeto OpenFW:
  *   1. Provides Cortex-M4F vector table with MSP=_estack (0x0086AC08)
  *   2. Copies 4 KiB .ram_boot from XIP (0x00C0E430) to SRAM (0x00804C00)
  *   3. Jumps in Thumb state to _start (0x00804C01)

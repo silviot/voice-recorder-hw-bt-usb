@@ -1,4 +1,6 @@
-# Open-source firmware for the SL6801 voice recorder
+# Zirmeto OpenFW for the SL6801 voice recorder
+
+![Zirmeto pinecone and wordmark](assets/zirmeto_welcome_112x44.png)
 
 Slide a switch to record, then copy the WAV file to your computer over USB or sync it to a paired phone over Bluetooth. `open_fw` is the **firmware** — the program running inside the recorder — that makes those steps work. It replaces the factory application on the Smartlink SL6801 clip-on recorder (tested on **HW_76 / HW-A1**, [example device](https://de.aliexpress.com/item/1005013194457743.html)).
 

@@ -102,12 +102,12 @@ static const uint8_t g_str0_lang[4] = { 4u, 0x03u, 0x09u, 0x04u };
 
 static const uint8_t g_str1_mfr[16] = {
     16u, 0x03u,
-    'C', 0, 'a', 0, 's', 0, 's', 0, 'i', 0, 'n', 0, 'i', 0,
+    'Z', 0, 'i', 0, 'r', 0, 'm', 0, 'e', 0, 't', 0, 'o', 0,
 };
 
 static const uint8_t g_str2_prod[30] = {
     30u, 0x03u,
-    'C', 0, 'a', 0, 's', 0, 's', 0, 'i', 0, 'n', 0, 'i', 0,
+    'Z', 0, 'i', 0, 'r', 0, 'm', 0, 'e', 0, 't', 0, 'o', 0,
     ' ', 0, 'O', 0, 'p', 0, 'e', 0, 'n', 0, 'F', 0, 'W', 0,
 };
 

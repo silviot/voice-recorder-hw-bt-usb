@@ -1,7 +1,7 @@
 /*
  * Smartlink SL6801 Virtual SoC & WebAssembly Platform for Browser Emulation
  *
- * Compiles the real standalone Cassini OpenFW C firmware + LVGL v9.2.2 + EEZ
+ * Compiles the real standalone Zirmeto OpenFW C firmware + LVGL v9.2.2 + EEZ
  * Studio UI + exFAT + Audio DSP/Recorder/Player/CWX directly to wasm32 with
  * zero libc/WASI dependencies.
  *

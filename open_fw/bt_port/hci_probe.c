@@ -28,7 +28,7 @@
  *   0C56 SSP mode 01           -> 1004 page 1 must report the SSP host bit (bt_ctrl state set on the ROM's s=00)
  *   0C01 Bluedroid's mask      -> hci_tl_env.evt_msk must read mask | mandatory (ROM handler + hook 0x00803BBC[7])
  *   0C24 CoD 04 04 20          -> no read exists (0C23 is not in the table)
- *   0C13 "Cassini-Probe-XXXX"  -> 0C14 must return the same 248 bytes (bt_ctrl name cache, opcode table §3.7)
+ *   0C13 "Zirmeto-Probe-XXXX"  -> 0C14 must return the same 248 bytes (bt_ctrl name cache, opcode table §3.7)
  *   0C1A 03 (inquiry + page scan): 30 s discoverable window (IRQ-26 per-bit counts/rate, bt_ctrl CPU, events, ROM
  *        messages, g_bt_heap) -> 0C1A 00 -> 2 s window (the IRQ load must fall back to idle)
  *   0C01 zero mask -> evt_msk must read exactly the mandatory bits (distinguishes "hook ran" from the reset default,
@@ -109,7 +109,7 @@
                                       * HANG lines; SD:/HCIPROBE.LOG (SRAM_HI .bss_hi had ~9 KB left at 6 KiB) */
 #define CPU_LIMIT_PM        700u     /* stage B CPU-share guard: bt_ctrl above 70 % ... */
 #define CPU_SAMPLES         10u      /* ... in 10 consecutive guard samples (GUARD_PERIOD_MS each, i.e. 1 s) */
-#define PROBE_NAME_PREFIX   "Cassini-Probe-"
+#define PROBE_NAME_PREFIX   "Zirmeto-Probe-"
 #define RTOS_STATIC __attribute__((section(".rtos_static"), aligned(8)))
 /* Probe-only diagnostic buffers go to .bt_lo_bss (RTOS_HEAP_LO) on ARM so .bss_hi stays comfortably within 44 KiB. */
 #if defined(__arm__)

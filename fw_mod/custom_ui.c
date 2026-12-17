@@ -18,7 +18,7 @@
  * or right after page_home_create).
  */
 __attribute__((used))
-void custom_render_cassini_splash(void)
+void custom_render_zirmeto_splash(void)
 {
     void *scr = lv_disp_get_scr_act((void *)0);
     if (!scr) {
@@ -32,7 +32,7 @@ void custom_render_cassini_splash(void)
     /* Title */
     void *title = lv_label_create(scr);
     if (title) {
-        lv_label_set_text(title, "CASSINI");
+        lv_label_set_text(title, "Zirmeto");
         lv_obj_set_style_txt_clr(title, sl_rgb565(120, 220, 255), 0u);
         lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 22);
     }

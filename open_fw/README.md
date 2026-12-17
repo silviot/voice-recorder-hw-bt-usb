@@ -1,6 +1,10 @@
-# `open_fw` — Standalone Open-Source SL6801 Firmware
+# Zirmeto OpenFW — Standalone Open-Source SL6801 Firmware
 
 Bare-metal C99 + **LVGL v9.2.2** firmware for the **Smartlink SL6801** dual-core Cortex-M4F voice recorder (`HW_76` / `HW-A1`).
+
+Bluetooth advertises `Zirmeto_XX` and USB identifies the recorder as `Zirmeto OpenFW`.
+The host sync tool also finds older `Cassini_XX` devices. Use a companion app that recognises the new name for pairing.
+Keep `/cassini/` and `/cassini.key` on existing cards. The firmware continues to read the same settings, bookmarks, logs and pairing keys.
 
 ## Directory Structure
 
@@ -8,7 +12,7 @@ Bare-metal C99 + **LVGL v9.2.2** firmware for the **Smartlink SL6801** dual-core
 open_fw/
 ├── Makefile                  # ARM build, LVGL auto-fetch, host/ASan tests, update.up, QEMU
 ├── sl6801_firm.ld            # Hybrid <= 4 KiB .ram_boot + Quad XIP (.text) + SRAM fast-path (.data)
-├── cassini.eez-project       # Native EEZ Studio LVGL v9.2.2 visual UI project (16 screens @ 160x80)
+├── zirmeto.eez-project       # Native EEZ Studio LVGL v9.2.2 visual UI project (16 screens @ 160x80)
 ├── include/                  # Public headers, board_config.h, lv_conf.h, SL6801 MMIO/ROM headers
 ├── src/
 │   ├── startup.c             # .ram_boot trampoline (FPU, 96 MHz PLL0, Quad 48 MHz XIP), crash handler

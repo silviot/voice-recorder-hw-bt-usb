@@ -1,5 +1,5 @@
 /*
- * Clean-Room Audio DSP & Voice-Operated Recording (VOR) Module for Cassini OpenFW
+ * Clean-Room Audio DSP & Voice-Operated Recording (VOR) Module for Zirmeto OpenFW
  *
  * Implements phase-safe capture conditioning (AUDIO_DSP_ASR_RAW),
  * clean-room broadcast voice clarity (AUDIO_DSP_VOICE_CLARITY), bypass

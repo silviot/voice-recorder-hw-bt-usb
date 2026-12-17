@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>/record/ — Device Recordings &amp; Phone Sync</title>
 <style>
-:root{color-scheme:dark light;--bg:#0f1419;--fg:#e6edf3;--mut:#8b949e;--bd:#30363d;--acc:#58a6ff;--card:#161b22}
-@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#1f2328;--mut:#656d76;--bd:#d0d7de;--acc:#0969da;--card:#f6f8fa}}
+:root{color-scheme:dark light;--bg:#110c08;--fg:#eee8dd;--mut:#b6b0a7;--bd:#352f2a;--acc:#eee8dd;--card:#211b16}
+@media(prefers-color-scheme:light){:root{--bg:#fff;--fg:#211b16;--mut:#615950;--bd:#d9d3ca;--acc:#211b16;--card:#f7f4f0}}
 body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
 h1{margin-top:0;font-size:1.45rem}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--card);border:1px solid var(--bd);border-radius:4px}
@@ -24,6 +24,6 @@ code{padding:.1em .3em}pre{padding:.75rem;overflow-x:auto}
 <li><strong>USB Sync:</strong> <code>python3 tools/usb_sync.py</code> archives <code>.wav</code>/<code>.mp3</code> recordings and <code>.cwx</code> sidecars from <code>/record/</code> with SHA-256 verification.</li>
 <li><strong>Deletion:</strong> Holding <code>OK</code> on a recording in <strong>Files</strong> deletes the audio file and its matching <code>.cwx</code>.</li>
 </ul>
-<p>To keep external or pre-transcribed audio (such as <code>cassini_to_device.py</code> exports) out of Bluetooth phone sync while still showing them in <strong>Recordings</strong>, place them in <a href="../record-ns/README.html"><code>/record-ns/</code></a> instead.</p>
+<p>To keep external or pre-transcribed audio (such as <code>zirmeto_to_device.py</code> exports) out of Bluetooth phone sync while still showing them in <strong>Recordings</strong>, place them in <a href="../record-ns/README.html"><code>/record-ns/</code></a> instead.</p>
 </body>
 </html>

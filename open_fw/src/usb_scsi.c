@@ -277,7 +277,7 @@ static void handle_cbw(usb_msc_state_t *st, const uint8_t *pkt, uint16_t len)
             fail_cmd(st, data_len, flags, 1u, 0x05u, 0x24u, 0x00u);
             break;
         }
-        static const char vendor[]  = "Cassini ";
+        static const char vendor[]  = "Zirmeto ";
         static const char product[] = "OpenFW Recorder ";
         static const char rev[]     = "1.0 ";
         mem_zero(st->inline_buf, 36u);

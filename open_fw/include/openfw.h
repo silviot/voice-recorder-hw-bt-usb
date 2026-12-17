@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW Internal Driver Interfaces (Layer 1b)
+ * Zirmeto OpenFW Internal Driver Interfaces (Layer 1b)
  *
  * SPDX-License-Identifier: MIT
  */

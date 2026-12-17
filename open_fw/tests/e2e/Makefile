@@ -1,4 +1,4 @@
-# E2E Test Suite Wrapper for Cassini OpenFW
+# E2E Test Suite Wrapper for Zirmeto OpenFW
 # All build artifacts go strictly under $(OPENFW_E2E_BUILD)/openfw_e2e_suite/
 #
 # SPDX-License-Identifier: MIT

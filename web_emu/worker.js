@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW Browser Emulator — WebAssembly SL6801 Worker
+ * Zirmeto OpenFW Browser Emulator — WebAssembly SL6801 Worker
  *
  * Runs the real compiled openfw.wasm firmware inside a dedicated Worker using
  * SharedArrayBuffer + Atomics.wait so openfw_main() runs unmodified at 60 fps

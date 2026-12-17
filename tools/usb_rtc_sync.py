@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-USB RTC reader & clock synchronizer for Cassini OpenFW (1209:0001).
+USB RTC reader & clock synchronizer for Zirmeto OpenFW (1209:0001).
 
 Uses OpenFW's native vendor SCSI 0xE0 RTC subcommands (via tools/openfw_usb.py).
 Never sends BootROM 0xC0 commands to stock Card Reader mode (301a:2801), in
@@ -56,14 +56,14 @@ def _open_openfw_client() -> openfw_usb.OpenFwUsbClient:
         except ImportError:
             pass
         raise SystemExit(
-            "Cassini OpenFW (1209:0001) not found. Plug in the recorder or run "
+            "Zirmeto OpenFW (1209:0001) not found. Plug in the recorder or run "
             "`python3 tools/openfw_usb.py --rtc-sync`."
         ) from exc
     return openfw_usb.OpenFwUsbClient(tr)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Read or sync Cassini OpenFW hardware RTC over USB (0xE0)")
+    ap = argparse.ArgumentParser(description="Read or sync Zirmeto OpenFW hardware RTC over USB (0xE0)")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--read", action="store_true", help="Read current hardware RTC from device")
     group.add_argument("--sync", action="store_true", help="Sync device RTC to host local clock")

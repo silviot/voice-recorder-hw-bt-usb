@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW Browser Emulator — Main Thread UI, Canvas & Web Audio Controller
+ * Zirmeto OpenFW Browser Emulator — Main Thread UI, Canvas & Web Audio Controller
  *
  * Uses zero-allocation SharedArrayBuffer ring buffers for both browser microphone
  * capture (DMAC CH1) and stereo speaker playback (DMAC CH0) to avoid Web Audio

@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — per-folder autoplay memory (".autoplay.state")
+ * Zirmeto OpenFW — per-folder autoplay memory (".autoplay.state")
  *
  * Folders containing the .autoplay marker remember the playhead position of
  * each file and the folder's last focused file. Everything lives in ONE hidden

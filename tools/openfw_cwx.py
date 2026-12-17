@@ -19,6 +19,12 @@ CWX_MAX_WORD_BYTES = 47
 CWX_FLAG_TURN_START = 0x01
 CWX_FLAG_LOW_CONF = 0x02
 
+# Zirmeto dark speaker slots, in order. Explicit recording colours take precedence.
+DEFAULT_SPEAKER_PALETTE_RGB: Tuple[Tuple[int, int, int], ...] = (
+    (103, 156, 255), (233, 108, 173), (9, 180, 187),
+    (235, 124, 51), (176, 130, 247), (127, 163, 194),
+)
+
 _TYPO_TRANSLATION = str.maketrans({
     "\u2018": "'",
     "\u2019": "'",

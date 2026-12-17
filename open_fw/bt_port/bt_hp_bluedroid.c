@@ -2588,7 +2588,7 @@ int bt_hp_start(exfat_vol_t *vol, int sd_mounted)
     memset(b, 0, sizeof(*b));
     bt_xrec_plat_identity(b->bd);
     static const char hex[] = "0123456789ABCDEF";
-    memcpy(b->dev_name, "Cassini_", 8u);
+    memcpy(b->dev_name, "Zirmeto_", 8u);
     b->dev_name[8] = hex[b->bd[0] >> 4];
     b->dev_name[9] = hex[b->bd[0] & 0x0Fu];
     b->dev_name[10] = '\0';

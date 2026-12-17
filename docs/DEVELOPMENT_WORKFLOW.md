@@ -1,4 +1,4 @@
-# Cassini OpenFW — Development, Profiling & On-Silicon Iteration Playbook
+# Zirmeto OpenFW — Development, Profiling & On-Silicon Iteration Playbook
 
 Because the **Smartlink SL6801** has no public vendor datasheet and `DWT->CYCCNT` is unavailable, guessing from code or host benchmarks routinely misleads. This playbook captures the closed-loop testing, hardware-probing, and optimization techniques proven on real `HW_76` silicon.
 

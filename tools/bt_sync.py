@@ -2,7 +2,7 @@
 """
 Bluetooth RFCOMM File Sync Client (`+XREC` protocol) for Smartlink SL6801 (`HW_76`).
 
-Primary target: open_fw (`Cassini_XX`, native SPP on RFCOMM channel 1, no HFP handshake; docs/XREC_PROTOCOL.md).
+Primary target: open_fw (`Zirmeto_XX`, native SPP on RFCOMM channel 1, no HFP handshake; docs/XREC_PROTOCOL.md).
 Also works with the legacy `fw_mod/bt_filesync.c` stock-firmware patch (`HW_XX`), completing its HFP Service Level
 Connection (`SLC_OPEN`) first (--transport auto/hfp). It uses the custom `+XREC:` commands to:
   - Ping the device (`+XREC:PING`)
@@ -32,7 +32,7 @@ from typing import Dict, List, Optional, Tuple
 
 
 DEFAULT_NAME_PREFIX = "HW_"
-DEFAULT_NAME_PREFIXES = ("Cassini_", "HW_")
+DEFAULT_NAME_PREFIXES = ("Zirmeto_", "Cassini_", "HW_")
 DEFAULT_KEY_FILE = Path.home() / ".config" / "hw76-sync" / "keys.json"
 CHUNK_SIZE = 640  # 12 B header + 640 B = 652 B <= 660 B RFCOMM MTU (with bt-rfcomm-turbo; use 480 on stock MTU)
 PUT_CHUNK_SIZE = 600  # +XREC:PUT payload (<= 640); header + payload stays one ~650 B write, one chunk in flight
@@ -2007,7 +2007,7 @@ def main() -> None:
 
     mac = discover_hw_mac(args.mac)
     if not mac:
-        print("Could not find Cassini_* or HW_* in BlueZ paired devices. Pass --mac XX:XX:XX:XX:XX:XX.")
+        print("Could not find Zirmeto_*, Cassini_* or HW_* in BlueZ paired devices. Pass --mac XX:XX:XX:XX:XX:XX.")
         sys.exit(1)
 
     client = XRecRFCOMMClient(mac, transport=args.transport, allow_getz=not args.no_getz)

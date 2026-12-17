@@ -1,4 +1,4 @@
-# Cassini OpenFW — LVGL v9 UI Architecture, Multi-Device Porting & EEZ Studio Guide
+# Zirmeto OpenFW — LVGL v9 UI Architecture, Multi-Device Porting & EEZ Studio Guide
 
 `open_fw` uses **LVGL v9.2.2** (freestanding, `LV_STDLIB_BUILTIN`) organized into clean, decoupled layers so the firmware is easy to evolve and straightforward to adapt to other similar voice-recorder hardware.
 
@@ -20,13 +20,13 @@ open_fw/
 │   ├── ui_spectrogram.c     # Live 128-pt FFT Mel spectrogram (RGB565 buffer)
 │   └── ui/
 │       ├── ui_port.c/.h     # LVGL glue: display flush_cb, direct RGB565 buffer, tick, keypad indev
-│       ├── ui_theme.c/.h    # 14-color palette, reusable styles, status bar, footer, VU meter, toast
+│       ├── ui_theme.c/.h    # Zirmeto palette, reusable styles, status bar, footer, VU meter, toast
 │       ├── ui_fonts.c       # Generated 4-bit AA Noto Sans LVGL fonts (sm/md/lg, tabular digits)
 │       ├── ui_screens.c     # Layout-free data binders mapping ui_model_t onto EEZ widgets
 │       └── eez/             # Generated EEZ Studio LVGL v9 screens, styles & widget registry
-├── cassini.eez-project      # Native EEZ Studio visual UI project (16 screens @ 160x80)
+├── zirmeto.eez-project      # Native EEZ Studio visual UI project (16 screens @ 160x80)
 ├── tools/
-│   ├── gen_eez_project.py   # Generate/deduplicate cassini.eez-project + src/ui/eez/
+│   ├── gen_eez_project.py   # Generate/deduplicate zirmeto.eez-project + src/ui/eez/
 │   └── gen_lvgl_fonts.py    # Regenerate src/ui/ui_fonts.c from any TTF (Python + Pillow)
 └── third_party/
     └── lvgl/                # Auto-fetched pinned LVGL v9.2.2 (gitignored)
@@ -73,11 +73,11 @@ If a panel scrolls the other way (the old page moves the wrong way and the anima
 
 ## 4. Editing Screens with EEZ Studio
 
-The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw/cassini.eez-project`**:
+The UI is authored as a native **EEZ Studio (LVGL 9.2.2)** project at **`open_fw/zirmeto.eez-project`**:
 
 For reproducible source changes, edit [`gen_eez_project.py`](../open_fw/tools/gen_eez_project.py) and run `python3 open_fw/tools/gen_eez_project.py` from the repository root. It regenerates **both** the project and the C files; edits made only to those outputs will be overwritten. For visual inspection or prototyping:
 
-1. Open **`open_fw/cassini.eez-project`** in [EEZ Studio](https://www.envox.eu/studio/studio-introduction/).
+1. Open **`open_fw/zirmeto.eez-project`** in [EEZ Studio](https://www.envox.eu/studio/studio-introduction/).
 2. Edit any of the 16 screens (`home`, `rec`, `rec_err`, `saved`, `files`, `files_empty`, `player`, `player_tr`, `delete_confirm`, `settings`, `about`, `usb`, `bt`, `charge`, `power`, `off`), adjust styles/colors in the Dark theme, or tweak widget positions visually at `160×80`.
 3. Click **Build** in EEZ Studio — it writes directly to **`open_fw/src/ui/eez/`** (`ui.c`, `screens.c`, `styles.c`, `images.c`, and headers).
 4. **Keep hardware & app logic decoupled:**

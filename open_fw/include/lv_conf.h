@@ -1,6 +1,6 @@
 /**
  * @file lv_conf.h
- * Lean, freestanding LVGL v9.2 configuration for Cassini OpenFW.
+ * Lean, freestanding LVGL v9.2 configuration for Zirmeto OpenFW.
  *
  * Works identically on bare-metal ARM Cortex-M4F (-ffreestanding -fno-builtin)
  * and native Linux host tests (including ASan + UBSan).

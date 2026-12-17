@@ -1,4 +1,4 @@
-# Build system for Cassini OpenFW (standalone clean-room SL6801 firmware)
+# Build system for Zirmeto OpenFW (standalone clean-room SL6801 firmware)
 #
 # Usage:
 #   make -C open_fw            # Compile & pack standalone open_fw FIRM partition (= `all`; BT=1: Bluedroid, needs picolibc)
@@ -235,8 +235,8 @@ endif
 
 include bt/firmware.mk
 
-SPLASH_PNG  := ../assets/cassini_welcome_80x40.png
-SPLASH_HDR  := $(BUILD_DIR)/cassini_splash.h
+SPLASH_PNG  := ../assets/zirmeto_welcome_112x44.png
+SPLASH_HDR  := $(BUILD_DIR)/zirmeto_splash.h
 STOCK_DUMP  := ../dumps/firmware_2M.bin
 OUT_BIN     := ../dumps/firmware_2M_openfw.bin
 OUT_UP      := ../dumps/update_openfw.up

@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — per-folder autoplay memory (see include/openfw_apmem.h)
+ * Zirmeto OpenFW — per-folder autoplay memory (see include/openfw_apmem.h)
  *
  * SPDX-License-Identifier: MIT
  */

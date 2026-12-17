@@ -22,7 +22,7 @@
 #endif
 
 #ifndef BOARD_FW_TITLE_STR
-#define BOARD_FW_TITLE_STR      "Cassini OpenFW " BOARD_FW_VERSION_STR
+#define BOARD_FW_TITLE_STR      "Zirmeto OpenFW " BOARD_FW_VERSION_STR
 #endif
 
 /* =========================================================================

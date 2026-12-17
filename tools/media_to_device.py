@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert audiobooks (.m4b / audio folders) and music albums for Cassini OpenFW.
+"""Convert audiobooks (.m4b / audio folders) and music albums for Zirmeto OpenFW.
 
 Converts `.m4b` chaptered audiobooks or folders of `.mp3`, `.flac`, `.m4a`,
 `.m4b`, `.opus`, `.ogg`, `.wav` files (with optional `.lrc`, `.srt`, or `.vtt`
@@ -58,7 +58,7 @@ from openfw_wav import (  # noqa: E402
 )
 from openfw_cwx import (  # noqa: E402
     CWX_FLAG_TURN_START, CWX_MAX_LABEL_BYTES, CWX_MAX_TITLE_BYTES, CWX_MAX_WORD_BYTES,
-    CwxWriter, normalize_punctuation, rgb565, sanitize_display_text as sanitize_display_bytes,
+    CwxWriter, DEFAULT_SPEAKER_PALETTE_RGB, normalize_punctuation, rgb565, sanitize_display_text as sanitize_display_bytes,
 )
 import sd_provision  # noqa: E402
 
@@ -715,7 +715,7 @@ def cues_to_cwx_bytes(
         flags = CWX_FLAG_TURN_START if w.turn_start else 0
         writer.add_word(s_ms, e_ms, 0, flags, tb)
 
-    return writer.to_bytes(title_bytes, [(rgb565(80, 225, 255), lbl_bytes)], duration_ms)
+    return writer.to_bytes(title_bytes, [(rgb565(*DEFAULT_SPEAKER_PALETTE_RGB[0]), lbl_bytes)], duration_ms)
 
 
 def _atomic_write_bytes(dst: Path, payload: bytes) -> None:

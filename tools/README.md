@@ -28,7 +28,9 @@ Run examples from the repository root. Flashing is separate from SD card sync: B
 | Source | Entry point | Device destination |
 | :--- | :--- | :--- |
 | Audiobook, album, or audio folder with optional LRC/SRT/VTT subtitles | [`media_to_device.py`](media_to_device.py) (`--mode books` or `--mode music`) | `/audiobooks/` or `/music/` |
-| Cassini portable meeting with speaker turns | [`cassini_to_device.py`](cassini_to_device.py) | `/record-ns/` when exporting to a mounted card |
+| Zirmeto portable meeting with speaker turns | [`zirmeto_to_device.py`](zirmeto_to_device.py) | `/record-ns/` when exporting to a mounted card |
+
+The meeting converter reads `ZIRMETO_*` and legacy `CASSINI_*` metadata. It prefers a valid Zirmeto set and retries with the legacy set if validation fails. It never combines the two. The original `cassini_to_device.py` command still works.
 
 Install `ffmpeg` (including `ffprobe`) for compressed inputs, transcoding and chapter splitting. To preview a book import without writing to the card, specify a local output root. For a real export, replace `--dest` with `--mount` and the recorder’s mounted volume; unmount it before leaving USB disk mode.
 
@@ -53,7 +55,7 @@ also accepts `--self-test` for a narrower check.
 
 | Script | Purpose |
 | :--- | :--- |
-| **[`bt_sync.py`](bt_sync.py)** | Classic BT RFCOMM `+XREC v5` pairing, live recording-aware file sync (`+XREC:LS,T` timestamps & collision suffixing), `.cwx` upload, RTC sync, and OTA client for `open_fw` (`Cassini_XX`) and legacy `fw_mod` (`--transport auto`) |
+| **[`bt_sync.py`](bt_sync.py)** | Classic BT RFCOMM `+XREC v5` pairing, live recording-aware file sync (`+XREC:LS,T` timestamps & collision suffixing), `.cwx` upload, RTC sync, and OTA client for `open_fw` (`Zirmeto_XX`) and legacy `fw_mod` (`--transport auto`) |
 | **[`bt_companion.py`](bt_companion.py)** | Classic Bluetooth companion & HFP/A2DP audio capture helper for the stock firmware |
 
 ## Stock Firmware & Reverse-Engineering Tools (Optional / Legacy)

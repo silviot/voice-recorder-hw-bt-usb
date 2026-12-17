@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Shared microSD provisioning helper for Cassini OpenFW (SL6801).
+Shared microSD provisioning helper for Zirmeto OpenFW (SL6801).
 
 Creates the standard OpenFW directory layout (`/record`, `/record-ns`,
 `/audiobooks`, `/music`, `/cassini`) and copies the self-contained
@@ -664,7 +664,7 @@ int main(int argc, char **argv) {
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Provision Cassini OpenFW SD directory tree & README.html files")
+    ap = argparse.ArgumentParser(description="Provision Zirmeto OpenFW SD directory tree & README.html files")
     ap.add_argument("--mount", type=Path, default=None, help="Mounted SD root directory to provision")
     ap.add_argument("--image", type=Path, default=None, help="Raw exFAT image file to provision")
     ap.add_argument("--sdcard-dir", type=Path, default=DEFAULT_SDCARD_DIR, help="Source sdcard/ skeleton directory")

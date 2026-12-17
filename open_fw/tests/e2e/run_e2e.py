@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Unified 4-Tier E2E Test Runner for Cassini OpenFW (`open_fw/tests/e2e/run_e2e.py`).
+Unified 4-Tier E2E Test Runner for Zirmeto OpenFW (`open_fw/tests/e2e/run_e2e.py`).
 
 Usage:
   python3 open_fw/tests/e2e/run_e2e.py --tier 1
@@ -72,7 +72,7 @@ def _run_case(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Cassini OpenFW 4-Tier E2E Test Runner")
+    ap = argparse.ArgumentParser(description="Zirmeto OpenFW 4-Tier E2E Test Runner")
     grp = ap.add_mutually_exclusive_group(required=True)
     grp.add_argument("--tier", type=int, choices=[1, 2, 3, 4], help="Run a specific tier (1..4)")
     grp.add_argument("--case", nargs="+", metavar="ID", help="Run named cases (use --list for IDs)")

@@ -1,5 +1,5 @@
 /*
- * MMIO-Hooked Host Unit Tests for Cassini OpenFW Bare-Metal Drivers
+ * MMIO-Hooked Host Unit Tests for Zirmeto OpenFW Bare-Metal Drivers
  *
  * Compiles the real ARM driver sources natively under -DOPENFW_HOST_MMIO and
  * drives them against deterministic virtual SL6801 peripheral models
@@ -2020,7 +2020,7 @@ static void test_sdio_exfat_and_usb_msc(const char *exfat_img_path)
     uint8_t in_buf[600];
     uint16_t n_in = host_drain_ep_in(in_buf, sizeof(in_buf));
     assert(n_in == 36u + 13u);
-    assert(memcmp(in_buf + 8, "Cassini ", 8) == 0);
+    assert(memcmp(in_buf + 8, "Zirmeto ", 8) == 0);
     assert(in_buf[36 + 12] == 0u);
 
     /* SCSI READ(10) LBA 0 (1 sector = single 512 B HS packet + 13 B CSW) */

@@ -311,10 +311,10 @@ int main(int argc, char **argv)
             int th = (int)(ta.y2 - ta.y1 + 1);
             uint16_t bg = lv_color_to_rgb565(lv_obj_get_style_bg_color(tiles[i], LV_PART_MAIN));
             uint16_t ic_c = lv_color_to_rgb565(lv_obj_get_style_text_color(ics[i], LV_PART_MAIN));
-            int cyan_bar_px = count_fb_color_in_rect(tx, 43, tx + tw - 1, 44, UI_COL_CYAN);
+            int focus_bar_px = count_fb_color_in_rect(tx, 43, tx + tw - 1, 44, UI_COL_TEXT);
             if (i > 0) putchar(',');
-            printf("{\"hid\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"bg\":%u,\"ic_col\":%u,\"cyan_bar\":%d,\"ic\":",
-                   hid, tx, ty, tw, th, (unsigned)bg, (unsigned)ic_c, cyan_bar_px);
+            printf("{\"hid\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"bg\":%u,\"ic_col\":%u,\"focus_bar\":%d,\"ic\":",
+                   hid, tx, ty, tw, th, (unsigned)bg, (unsigned)ic_c, focus_bar_px);
             print_json_str(lv_label_get_text(ics[i]));
             printf(",\"lbl\":"); print_json_str(lv_label_get_text(lbls[i]));
             printf(",\"d0\":"); print_json_str(lv_label_get_text(titles[i]));

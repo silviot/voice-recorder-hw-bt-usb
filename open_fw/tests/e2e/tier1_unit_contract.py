@@ -1271,12 +1271,12 @@ def t1_f14_02(w: Path) -> Tuple[bool, str]:
         r = ec.run_json_cmd([str(p), "home", "1", "3", "5", str(foc)])
         for i, t in enumerate(r["tiles"]):
             if i == foc:
-                if t["bg"] != ec.UI_COL_PILL or t["cyan_bar"] <= 0:
-                    return False, f"foc={foc} tile {i}: bg={hex(t['bg'])} cyan_bar={t['cyan_bar']}"
+                if t["bg"] != ec.UI_COL_PILL or t["focus_bar"] <= 0:
+                    return False, f"foc={foc} tile {i}: bg={hex(t['bg'])} focus_bar={t['focus_bar']}"
             else:
-                if t["bg"] != ec.UI_COL_TILE or t["cyan_bar"] > 0:
-                    return False, f"foc={foc} unfocused {i}: bg={hex(t['bg'])} cyan_bar={t['cyan_bar']}"
-    return True, "All 6 focus positions show UI_COL_PILL + 2px UI_COL_CYAN bar"
+                if t["bg"] != ec.UI_COL_TILE or t["focus_bar"] > 0:
+                    return False, f"foc={foc} unfocused {i}: bg={hex(t['bg'])} focus_bar={t['focus_bar']}"
+    return True, "All 6 focus positions show UI_COL_PILL + 2px UI_COL_TEXT bar"
 
 
 def t1_f14_03(w: Path) -> Tuple[bool, str]:

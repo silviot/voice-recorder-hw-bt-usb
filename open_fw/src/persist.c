@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — Persistent Settings & Last-Played Resume State
+ * Zirmeto OpenFW — Persistent Settings & Last-Played Resume State
  *
  * Stores a compact 64-byte CRC-16/CCITT-FALSE protected binary record at
  * /cassini/settings.bin on the exFAT microSD volume (zero NOR flash wear,

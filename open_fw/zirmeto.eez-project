@@ -9,14 +9,14 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255,
               "border_width": 0,
               "pad_top": 0,
               "pad_bottom": 0,
               "pad_left": 0,
               "pad_right": 0,
-              "text_color": "#ffffff"
+              "text_color": "#eee8dd"
             }
           }
         }
@@ -27,7 +27,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#111827",
+              "bg_color": "#211b16",
               "bg_opa": 255,
               "border_width": 0,
               "radius": 0,
@@ -45,7 +45,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#131b2b",
+              "bg_color": "#27211c",
               "bg_opa": 255,
               "border_width": 0,
               "radius": 6,
@@ -63,7 +63,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#1f4e8c",
+              "bg_color": "#352f2a",
               "bg_opa": 0,
               "border_width": 0,
               "radius": 8,
@@ -81,7 +81,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#131b2b",
+              "bg_color": "#27211c",
               "bg_opa": 255,
               "border_width": 0,
               "radius": 6,
@@ -99,14 +99,14 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#1a2232",
+              "bg_color": "#352f2a",
               "bg_opa": 255,
               "radius": 9999
             }
           },
           "INDICATOR": {
             "DEFAULT": {
-              "bg_color": "#42c8ff",
+              "bg_color": "#83cddf",
               "bg_opa": 255,
               "radius": 9999
             }
@@ -119,14 +119,14 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#1a2232",
+              "bg_color": "#352f2a",
               "bg_opa": 255,
               "radius": 9999
             }
           },
           "INDICATOR": {
             "DEFAULT": {
-              "bg_color": "#ff3b3b",
+              "bg_color": "#ff7b7f",
               "bg_opa": 255,
               "radius": 9999
             }
@@ -139,14 +139,14 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#1a2232",
+              "bg_color": "#352f2a",
               "bg_opa": 255,
               "radius": 9999
             }
           },
           "INDICATOR": {
             "DEFAULT": {
-              "bg_color": "#3ddc84",
+              "bg_color": "#49ba71",
               "bg_opa": 255,
               "radius": 9999
             }
@@ -159,14 +159,14 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#1a2232",
+              "bg_color": "#352f2a",
               "bg_opa": 255,
               "radius": 9999
             }
           },
           "INDICATOR": {
             "DEFAULT": {
-              "bg_color": "#ffffff",
+              "bg_color": "#eee8dd",
               "bg_opa": 255,
               "radius": 9999
             }
@@ -333,7 +333,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -380,7 +380,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -427,7 +427,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -474,7 +474,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -521,7 +521,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -595,7 +595,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -623,10 +623,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -673,7 +673,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -701,7 +701,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -789,7 +789,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -836,7 +836,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -867,7 +867,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#131b2b",
+                      "bg_color": "#27211c",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -933,7 +933,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "CENTER"
                         }
                       }
@@ -980,7 +980,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "CENTER"
                         }
                       }
@@ -1011,7 +1011,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#1f4e8c",
+                      "bg_color": "#352f2a",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1077,7 +1077,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1124,7 +1124,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1155,7 +1155,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#131b2b",
+                      "bg_color": "#27211c",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1221,7 +1221,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1268,7 +1268,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1299,7 +1299,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#131b2b",
+                      "bg_color": "#27211c",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1365,7 +1365,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1412,7 +1412,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1443,7 +1443,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#131b2b",
+                      "bg_color": "#27211c",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1509,7 +1509,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1556,7 +1556,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1587,7 +1587,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#131b2b",
+                      "bg_color": "#27211c",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1636,7 +1636,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 1
                     }
@@ -1728,7 +1728,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#83cddf",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -1756,7 +1756,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#070b14",
+                  "bg_color": "#110c08",
                   "bg_opa": 0
                 }
               }
@@ -1821,7 +1821,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -1868,7 +1868,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "CENTER"
                     }
                   }
@@ -1915,7 +1915,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -1962,7 +1962,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "CENTER"
                     }
                   }
@@ -2009,7 +2009,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -2056,7 +2056,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "CENTER"
                     }
                   }
@@ -2103,7 +2103,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -2150,7 +2150,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "CENTER"
                     }
                   }
@@ -2197,7 +2197,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -2244,7 +2244,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "CENTER"
                     }
                   }
@@ -2291,7 +2291,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -2338,7 +2338,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "CENTER"
                     }
                   }
@@ -2369,7 +2369,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#070b14",
+                  "bg_color": "#110c08",
                   "bg_opa": 255
                 }
               }
@@ -2385,7 +2385,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -2457,7 +2457,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -2504,7 +2504,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -2551,7 +2551,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -2598,7 +2598,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -2645,7 +2645,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -2719,7 +2719,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -2747,10 +2747,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#dc2828",
+                      "bg_color": "#c01c28",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -2797,7 +2797,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -2825,7 +2825,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#dc2828",
+                  "bg_color": "#c01c28",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -2869,7 +2869,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
@@ -2938,7 +2938,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER"
                     }
                   }
@@ -2969,7 +2969,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#131b2b",
+                  "bg_color": "#27211c",
                   "bg_opa": 255,
                   "radius": 6
                 }
@@ -3013,7 +3013,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "RIGHT"
                 }
               }
@@ -3060,7 +3060,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "bg_color": "#000000",
+                  "bg_color": "#110c08",
                   "bg_opa": 255
                 }
               }
@@ -3108,7 +3108,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3157,7 +3157,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3206,7 +3206,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3255,7 +3255,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3304,7 +3304,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3353,7 +3353,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3402,7 +3402,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3451,7 +3451,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3500,7 +3500,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3549,7 +3549,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3598,7 +3598,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3647,7 +3647,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3696,7 +3696,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3745,7 +3745,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3794,7 +3794,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3843,7 +3843,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -3909,7 +3909,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#7888a2",
+                      "text_color": "#948f87",
                       "text_align": "LEFT",
                       "pad_top": -1
                     }
@@ -3957,7 +3957,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT",
                       "pad_top": -1
                     }
@@ -4032,7 +4032,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#070b14",
+                  "bg_color": "#110c08",
                   "bg_opa": 0,
                   "radius": 6
                 }
@@ -4049,7 +4049,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -4121,7 +4121,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -4168,7 +4168,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -4215,7 +4215,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -4262,7 +4262,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -4309,7 +4309,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -4383,7 +4383,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -4411,10 +4411,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#5a1418",
+                      "bg_color": "#3a1a1d",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -4461,7 +4461,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -4489,7 +4489,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#5a1418",
+                  "bg_color": "#3a1a1d",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -4533,7 +4533,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ff3b3b",
+                  "text_color": "#ff7b7f",
                   "text_align": "LEFT",
                   "pad_top": -3
                 }
@@ -4581,7 +4581,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
@@ -4628,7 +4628,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "LEFT"
                 }
               }
@@ -4675,7 +4675,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "LEFT"
                 }
               }
@@ -4695,7 +4695,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -4767,7 +4767,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#000000",
+                      "text_color": "#110c08",
                       "text_align": "LEFT"
                     }
                   }
@@ -4814,7 +4814,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#000000",
+                      "text_color": "#110c08",
                       "text_align": "LEFT"
                     }
                   }
@@ -4861,7 +4861,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -4908,7 +4908,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -4955,7 +4955,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -5029,7 +5029,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -5057,10 +5057,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#3ddc84",
+                      "bg_color": "#49ba71",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -5107,7 +5107,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -5135,7 +5135,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#3ddc84",
+                  "bg_color": "#49ba71",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -5179,7 +5179,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "CENTER",
                   "pad_top": -2
                 }
@@ -5227,7 +5227,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "CENTER"
                 }
               }
@@ -5274,7 +5274,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#7888a2",
+                  "text_color": "#948f87",
                   "text_align": "CENTER"
                 }
               }
@@ -5321,7 +5321,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -5384,7 +5384,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -5456,7 +5456,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -5503,7 +5503,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -5550,7 +5550,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -5597,7 +5597,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -5644,7 +5644,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -5718,7 +5718,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -5746,10 +5746,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -5796,7 +5796,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -5824,7 +5824,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -5895,7 +5895,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#83cddf",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -5939,7 +5939,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "CENTER"
                     }
                   }
@@ -5991,7 +5991,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#344055",
+                      "bg_color": "#766f66",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -6035,7 +6035,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -6082,10 +6082,10 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#1f4e8c",
+                      "text_color": "#352f2a",
                       "text_align": "CENTER",
                       "pad_top": -2,
-                      "bg_color": "#ffffff",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 3
                     }
@@ -6133,7 +6133,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -6164,7 +6164,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1f4e8c",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 8
                 }
@@ -6235,7 +6235,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#83cddf",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6279,7 +6279,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "CENTER"
                     }
                   }
@@ -6331,7 +6331,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#344055",
+                      "bg_color": "#766f66",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -6375,7 +6375,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -6422,10 +6422,10 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#1f4e8c",
+                      "text_color": "#352f2a",
                       "text_align": "CENTER",
                       "pad_top": -2,
-                      "bg_color": "#ffffff",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 3
                     }
@@ -6473,7 +6473,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -6504,7 +6504,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1f4e8c",
+                  "bg_color": "#352f2a",
                   "bg_opa": 0,
                   "radius": 8
                 }
@@ -6575,7 +6575,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#83cddf",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6619,7 +6619,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "CENTER"
                     }
                   }
@@ -6671,7 +6671,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#344055",
+                      "bg_color": "#766f66",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -6715,7 +6715,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -6762,10 +6762,10 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#1f4e8c",
+                      "text_color": "#352f2a",
                       "text_align": "CENTER",
                       "pad_top": -2,
-                      "bg_color": "#ffffff",
+                      "bg_color": "#eee8dd",
                       "bg_opa": 255,
                       "radius": 3
                     }
@@ -6813,7 +6813,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -6844,7 +6844,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1f4e8c",
+                  "bg_color": "#352f2a",
                   "bg_opa": 0,
                   "radius": 8
                 }
@@ -6915,7 +6915,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 1
                     }
@@ -6943,7 +6943,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -6987,7 +6987,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -7007,7 +7007,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -7079,7 +7079,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -7126,7 +7126,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -7173,7 +7173,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -7220,7 +7220,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -7267,7 +7267,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -7341,7 +7341,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -7369,10 +7369,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -7419,7 +7419,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -7447,7 +7447,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -7491,7 +7491,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#7888a2",
+                  "text_color": "#948f87",
                   "text_align": "CENTER"
                 }
               }
@@ -7538,7 +7538,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "CENTER"
                 }
               }
@@ -7585,7 +7585,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -7605,7 +7605,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -7677,7 +7677,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "LEFT"
                     }
                   }
@@ -7724,7 +7724,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "LEFT"
                     }
                   }
@@ -7771,7 +7771,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -7818,7 +7818,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -7865,7 +7865,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -7939,7 +7939,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -7967,10 +7967,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -8017,7 +8017,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -8045,7 +8045,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -8089,7 +8089,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
@@ -8158,7 +8158,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#000000",
+                      "text_color": "#110c08",
                       "text_align": "CENTER",
                       "pad_top": -1
                     }
@@ -8190,7 +8190,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#42c8ff",
+                  "bg_color": "#83cddf",
                   "bg_opa": 255,
                   "radius": 6
                 }
@@ -8234,7 +8234,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
@@ -8281,7 +8281,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "LEFT"
                 }
               }
@@ -8457,7 +8457,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -8477,7 +8477,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -8549,7 +8549,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "LEFT"
                     }
                   }
@@ -8596,7 +8596,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -8648,7 +8648,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#83cddf",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -8692,7 +8692,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "LEFT"
                     }
                   }
@@ -8761,7 +8761,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#000000",
+                          "text_color": "#110c08",
                           "text_align": "CENTER"
                         }
                       }
@@ -8792,7 +8792,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#42c8ff",
+                      "bg_color": "#83cddf",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -8863,7 +8863,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -8891,10 +8891,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -8941,7 +8941,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -8969,7 +8969,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -9105,7 +9105,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1f4e8c",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 3
                         }
@@ -9154,7 +9154,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1a2232",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 1
                         }
@@ -9198,7 +9198,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "LEFT"
                         }
                       }
@@ -9250,7 +9250,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1a2232",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 1
                         }
@@ -9294,7 +9294,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "LEFT"
                         }
                       }
@@ -9346,7 +9346,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1a2232",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 1
                         }
@@ -9390,7 +9390,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "LEFT"
                         }
                       }
@@ -9442,7 +9442,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1a2232",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 1
                         }
@@ -9486,7 +9486,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "LEFT"
                         }
                       }
@@ -9538,7 +9538,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1a2232",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 1
                         }
@@ -9582,7 +9582,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "LEFT"
                         }
                       }
@@ -9634,7 +9634,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#1a2232",
+                          "bg_color": "#352f2a",
                           "bg_opa": 255,
                           "radius": 1
                         }
@@ -9678,7 +9678,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#ffffff",
+                          "text_color": "#eee8dd",
                           "text_align": "LEFT"
                         }
                       }
@@ -9725,7 +9725,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#9cb0ce",
+                          "text_color": "#b6b0a7",
                           "text_align": "LEFT"
                         }
                       }
@@ -9756,7 +9756,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#070b14",
+                      "bg_color": "#110c08",
                       "bg_opa": 0,
                       "radius": 0
                     }
@@ -9784,7 +9784,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#070b14",
+                  "bg_color": "#110c08",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -9801,7 +9801,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -9873,7 +9873,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -9920,7 +9920,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -9967,7 +9967,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -10014,7 +10014,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -10061,7 +10061,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -10135,7 +10135,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -10163,10 +10163,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#dc2828",
+                      "bg_color": "#c01c28",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -10213,7 +10213,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -10241,7 +10241,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#dc2828",
+                  "bg_color": "#c01c28",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -10285,7 +10285,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "CENTER"
                 }
               }
@@ -10332,7 +10332,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -10422,7 +10422,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -10442,7 +10442,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -10514,7 +10514,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -10561,7 +10561,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -10608,7 +10608,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -10655,7 +10655,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -10702,7 +10702,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -10776,7 +10776,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -10804,10 +10804,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -10854,7 +10854,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -10882,7 +10882,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -10948,7 +10948,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -10995,7 +10995,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11026,7 +11026,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1f4e8c",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 8
                 }
@@ -11092,7 +11092,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -11139,7 +11139,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11170,7 +11170,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1f4e8c",
+                  "bg_color": "#352f2a",
                   "bg_opa": 0,
                   "radius": 8
                 }
@@ -11236,7 +11236,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -11283,7 +11283,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11314,7 +11314,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1f4e8c",
+                  "bg_color": "#352f2a",
                   "bg_opa": 0,
                   "radius": 8
                 }
@@ -11385,7 +11385,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 1
                     }
@@ -11413,7 +11413,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#1a2232",
+                  "bg_color": "#352f2a",
                   "bg_opa": 255,
                   "radius": 1
                 }
@@ -11457,7 +11457,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -11526,7 +11526,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -11600,7 +11600,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#070b14",
+                  "bg_color": "#110c08",
                   "bg_opa": 0
                 }
               }
@@ -11616,7 +11616,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -11688,7 +11688,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -11735,7 +11735,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -11782,7 +11782,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -11829,7 +11829,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11876,7 +11876,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -11950,7 +11950,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -11978,10 +11978,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -12028,7 +12028,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -12056,7 +12056,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -12100,14 +12100,14 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT"
                 }
               }
             }
           },
           "identifier": "about_title",
-          "text": "Cassini OpenFW v0.7",
+          "text": "Zirmeto OpenFW v0.7",
           "textType": "literal",
           "longMode": "CLIP",
           "recolor": false
@@ -12147,7 +12147,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "LEFT"
                 }
               }
@@ -12194,7 +12194,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "LEFT"
                 }
               }
@@ -12241,7 +12241,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -12261,7 +12261,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -12333,7 +12333,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "LEFT"
                     }
                   }
@@ -12380,7 +12380,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "LEFT"
                     }
                   }
@@ -12427,7 +12427,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -12474,7 +12474,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -12521,7 +12521,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -12595,7 +12595,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -12623,10 +12623,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -12673,7 +12673,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -12701,7 +12701,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -12767,7 +12767,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "CENTER"
                     }
                   }
@@ -12798,7 +12798,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#131b2b",
+                  "bg_color": "#27211c",
                   "bg_opa": 255,
                   "radius": 6
                 }
@@ -12842,7 +12842,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT",
                   "pad_top": -1
                 }
@@ -12890,7 +12890,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#42c8ff",
+                  "text_color": "#83cddf",
                   "text_align": "LEFT"
                 }
               }
@@ -12937,7 +12937,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffb020",
+                  "text_color": "#fcb700",
                   "text_align": "LEFT"
                 }
               }
@@ -12984,7 +12984,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#3ddc84",
+                  "text_color": "#49ba71",
                   "text_align": "LEFT"
                 }
               }
@@ -13031,7 +13031,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "RIGHT"
                 }
               }
@@ -13051,7 +13051,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -13123,7 +13123,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -13170,7 +13170,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#ffffff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -13217,7 +13217,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -13264,7 +13264,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -13311,7 +13311,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -13385,7 +13385,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -13413,10 +13413,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -13463,7 +13463,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -13491,7 +13491,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -13557,7 +13557,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#83cddf",
                       "text_align": "CENTER"
                     }
                   }
@@ -13588,7 +13588,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#131b2b",
+                  "bg_color": "#27211c",
                   "bg_opa": 255,
                   "radius": 6
                 }
@@ -13632,7 +13632,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "LEFT",
                   "pad_top": -1
                 }
@@ -13680,7 +13680,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "LEFT"
                 }
               }
@@ -13727,14 +13727,14 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#7888a2",
+                  "text_color": "#948f87",
                   "text_align": "LEFT"
                 }
               }
             }
           },
           "identifier": "bt_l2_lbl",
-          "text": "Open the Cassini app",
+          "text": "Open the Zirmeto app",
           "textType": "literal",
           "longMode": "CLIP",
           "recolor": false
@@ -13817,7 +13817,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -13837,7 +13837,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -13909,7 +13909,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#3ddc84",
+                      "text_color": "#49ba71",
                       "text_align": "LEFT"
                     }
                   }
@@ -13956,7 +13956,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#3ddc84",
+                      "text_color": "#49ba71",
                       "text_align": "LEFT"
                     }
                   }
@@ -14003,7 +14003,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "LEFT"
                     }
                   }
@@ -14050,7 +14050,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#9cb0ce",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -14097,7 +14097,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#42c8ff",
+                      "text_color": "#eee8dd",
                       "text_align": "LEFT"
                     }
                   }
@@ -14171,7 +14171,7 @@
                           "pad_bottom": 0,
                           "pad_left": 0,
                           "pad_right": 0,
-                          "bg_color": "#3ddc84",
+                          "bg_color": "#49ba71",
                           "bg_opa": 255,
                           "radius": 0
                         }
@@ -14199,10 +14199,10 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#111827",
+                      "bg_color": "#211b16",
                       "bg_opa": 0,
                       "radius": 1,
-                      "border_color": "#9cb0ce"
+                      "border_color": "#b6b0a7"
                     }
                   }
                 }
@@ -14249,7 +14249,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#9cb0ce",
+                      "bg_color": "#b6b0a7",
                       "bg_opa": 255,
                       "radius": 0
                     }
@@ -14277,7 +14277,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#111827",
+                  "bg_color": "#211b16",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -14321,7 +14321,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#3ddc84",
+                  "text_color": "#49ba71",
                   "text_align": "CENTER"
                 }
               }
@@ -14368,7 +14368,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -14388,7 +14388,7 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#070b14",
+              "bg_color": "#110c08",
               "bg_opa": 255
             }
           }
@@ -14438,7 +14438,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#ffffff",
+                  "text_color": "#eee8dd",
                   "text_align": "CENTER"
                 }
               }
@@ -14528,7 +14528,7 @@
             "definition": {
               "MAIN": {
                 "DEFAULT": {
-                  "text_color": "#9cb0ce",
+                  "text_color": "#b6b0a7",
                   "text_align": "CENTER"
                 }
               }
@@ -14660,24 +14660,24 @@
       "objID": "ee680851-5df4-5fbd-94be-33de93250f68",
       "name": "Dark",
       "colors": [
-        "#070b14",
-        "#111827",
-        "#131b2b",
-        "#1f4e8c",
-        "#2a64b0",
-        "#1a2232",
-        "#344055",
-        "#7888a2",
-        "#9cb0ce",
-        "#ffffff",
-        "#000000",
-        "#42c8ff",
-        "#ff3b3b",
-        "#dc2828",
-        "#5a1418",
-        "#ffb020",
-        "#3ddc84",
-        "#ff7ac8"
+        "#110c08",
+        "#211b16",
+        "#27211c",
+        "#352f2a",
+        "#524a42",
+        "#352f2a",
+        "#766f66",
+        "#948f87",
+        "#b6b0a7",
+        "#eee8dd",
+        "#110c08",
+        "#83cddf",
+        "#ff7b7f",
+        "#c01c28",
+        "#3a1a1d",
+        "#fcb700",
+        "#49ba71",
+        "#e96cad"
       ]
     }
   ]

@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ASSETS = Path(__file__).resolve().parents[2] / 'docs' / 'assets'
-BG = '#141418'
+BG = '#110C08'
 
 
 def load(path, size):
@@ -33,10 +33,10 @@ def main():
     # One image: responsive Markdown cannot shrink one firmware independently of the other.
     comparison = Image.new('RGB', (1016, 704), BG)
     draw = ImageDraw.Draw(comparison)
-    draw.text((8, 8), 'Factory firmware  /  portrait', font=font, fill='white')
-    draw.text((688, 8), 'OpenFW  /  landscape', font=font, fill='white')
+    draw.text((8, 8), 'Factory firmware  /  portrait', font=font, fill='#EEE8DD')
+    draw.text((688, 8), 'Zirmeto OpenFW  /  landscape', font=font, fill='#EEE8DD')
     comparison.paste(stock, (8, 32))
-    for i, img in enumerate((load(ASSETS / 'openfw_qemu_home.png', (320, 160)), rec, frame(4), frame(11))):
+    for i, img in enumerate((frame(0), rec, frame(4), frame(11))):
         comparison.paste(img, (688, 32 + i * 168))
     comparison.save(ASSETS / 'firmware_comparison.png')
 
@@ -49,7 +49,7 @@ def main():
     draw = ImageDraw.Draw(gallery)
     for i, (label, img) in enumerate(screens):
         x, y = 8 + (i % 3) * 340, 8 + (i // 3) * 200
-        draw.text((x, y), label, font=font, fill='white')
+        draw.text((x, y), label, font=font, fill='#EEE8DD')
         gallery.paste(img, (x, y + 24))
     gallery.save(ASSETS / 'openfw_ui_showcase.png')
 

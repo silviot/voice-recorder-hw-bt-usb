@@ -1,5 +1,5 @@
 /*
- * Cassini OpenFW — LVGL Design Tokens, Formatting Helpers & Toast Overlay
+ * Zirmeto OpenFW — LVGL Design Tokens, Formatting Helpers & Toast Overlay
  *
  * SPDX-License-Identifier: MIT
  */

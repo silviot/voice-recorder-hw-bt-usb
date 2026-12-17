@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Generate open_fw/cassini.eez-project (EEZ Studio LVGL 9.2.2 visual UI project)
+Generate open_fw/zirmeto.eez-project (EEZ Studio LVGL 9.2.2 visual UI project)
 and its matching initial EEZ Studio C code in open_fw/src/ui/eez/.
 
-Once generated, you can open open_fw/cassini.eez-project directly in EEZ Studio
+Once generated, you can open open_fw/zirmeto.eez-project directly in EEZ Studio
 (https://www.envox.eu/studio/studio-introduction/), edit screens visually, and
 click Build to regenerate open_fw/src/ui/eez/ — while open_fw/src/ui/ui_screens.c
 binds firmware state (ui_model_t) cleanly to EEZ's generated `objects.*` handles.
@@ -24,26 +24,26 @@ def uid(key: str) -> str:
     return str(uuid.uuid5(NS, key))
 
 
-# 14-color dark-mode palette
+# dark-mode palette
 PALETTE = [
-    ("bg",      "#070b14"),
-    ("bar",     "#111827"),
-    ("tile",    "#131b2b"),
-    ("pill",    "#1f4e8c"),
-    ("pill_hi", "#2a64b0"),
-    ("off",     "#1a2232"),
-    ("faint",   "#344055"),
-    ("mute",    "#7888a2"),
-    ("dim",     "#9cb0ce"),
-    ("text",    "#ffffff"),
-    ("black",   "#000000"),
-    ("cyan",    "#42c8ff"),
-    ("red",     "#ff3b3b"),
-    ("red_bar", "#dc2828"),
-    ("dred",    "#5a1418"),
-    ("amber",   "#ffb020"),
-    ("green",   "#3ddc84"),
-    ("pink",    "#ff7ac8"),
+    ("bg",      "#110c08"),
+    ("bar",     "#211b16"),
+    ("tile",    "#27211c"),
+    ("pill",    "#352f2a"),
+    ("pill_hi", "#524a42"),
+    ("off",     "#352f2a"),
+    ("faint",   "#766f66"),
+    ("mute",    "#948f87"),
+    ("dim",     "#b6b0a7"),
+    ("text",    "#eee8dd"),
+    ("black",   "#110c08"),
+    ("cyan",    "#83cddf"),
+    ("red",     "#ff7b7f"),
+    ("red_bar", "#c01c28"),
+    ("dred",    "#3a1a1d"),
+    ("amber",   "#fcb700"),
+    ("green",   "#49ba71"),
+    ("pink",    "#e96cad"),
 ]
 COL = dict(PALETTE)
 
@@ -237,7 +237,7 @@ def make_status_bar(pfx: str, left_txt: str = "", right_txt: str = "14:32",
             w_label(f"{pfx}_bar_l", f"{pfx}_bar_l", 3, -1, 90, 15, left_txt, "ui_font_sm", fg),
             w_label(f"{pfx}_bar_sub", f"{pfx}_bar_sub", 52, -1, 36, 15, "", "ui_font_sm", COL["dim"]),
             w_label(f"{pfx}_bar_r", f"{pfx}_bar_r", 113, -1, 26, 15, right_txt, "ui_font_sm", COL["dim"], "RIGHT"),
-            w_label(f"{pfx}_bar_hp", f"{pfx}_bar_hp", 102, -1, 10, 15, "\uE006", "ui_font_sm", COL["cyan"]),
+            w_label(f"{pfx}_bar_hp", f"{pfx}_bar_hp", 102, -1, 10, 15, "\uE006", "ui_font_sm", COL["text"]),
             w_panel(
                 f"{pfx}_batt", f"{pfx}_batt", 142, 4, 14, 7, "default",
                 bg=bar_bg, bg_opa=0, radius=1, border_w=1, border_col=COL["dim"],
@@ -310,7 +310,7 @@ def build_pages() -> list[dict]:
                 bg=COL["bg"], bg_opa=0, children=[
                     *home_tiles,
                     w_panel("home_focus_mark", "home_focus_mark", 31, 27, 14, 2,
-                            bg=COL["cyan"], bg_opa=255, radius=1),
+                            bg=COL["text"], bg_opa=255, radius=1),
                     w_bar("home_sync_bar", "home_sync_bar", 134, 23, 16, 2,
                           "st_prog_cyan", 0, 100, 0, flags="HIDDEN"),
                     w_panel("home_sync_pip", "home_sync_pip", 148, 2, 4, 4, "default",
@@ -510,7 +510,7 @@ def build_pages() -> list[dict]:
     # 11. About
     pages.append(make_page("about", COL["bg"], [
         make_status_bar("about", "About", "14:32"),
-        w_label("ab_t", "about_title", 4, 15, 152, 20, "Cassini OpenFW v0.7", "ui_font_md", COL["text"]),
+        w_label("ab_t", "about_title", 4, 15, 152, 20, "Zirmeto OpenFW v0.7", "ui_font_md", COL["text"]),
         w_label("ab_st", "about_storage", 4, 33, 152, 16, "Storage 58.1 GB \u00b7 18h left", "ui_font_sm", COL["dim"]),
         w_label("ab_bt", "about_batt_lbl", 4, 46, 152, 16, "Battery 3.92 V \u00b7 72%", "ui_font_sm", COL["dim"]),
         w_label("ab_ft", "about_footer", 0, FOOT_Y, 160, FOOT_H, "Hold OK Update mode", "ui_font_sm", COL["dim"], "CENTER"),
@@ -538,7 +538,7 @@ def build_pages() -> list[dict]:
         # ui_screens.c, which also packs the transfer view's name, bar and sizes into these rows)
         w_label("bt_nm", "bt_name_lbl", 36, 14, 120, 28, "HW_76", "ui_font_lg", COL["text"], pad_top=-1),
         w_label("bt_l1", "bt_l1_lbl", 36, 39, 120, 16, "Waiting for phone\u2026", "ui_font_sm", COL["dim"]),
-        w_label("bt_l2", "bt_l2_lbl", 36, 52, 120, 16, "Open the Cassini app", "ui_font_sm", COL["mute"]),
+        w_label("bt_l2", "bt_l2_lbl", 36, 52, 120, 16, "Open the Zirmeto app", "ui_font_sm", COL["mute"]),
         w_bar("bt_pb", "bt_prog", 36, 54, 118, 3, "st_prog_cyan", 0, 100, 45),
         w_label("bt_ft", "bt_footer", 0, FOOT_Y, 160, FOOT_H, "BACK Stop sync", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
@@ -551,14 +551,14 @@ def build_pages() -> list[dict]:
     ]))
 
     # 15. Power Off
-    pages.append(make_page("power", COL["black"], [
+    pages.append(make_page("power", "#000000", [
         w_label("pwr_t", "pwr_title", 4, 9, 152, 31, "Power off", "ui_font_lg", COL["text"], "CENTER"),
         w_bar("pwr_b", "pwr_hold_bar", 24, 45, 112, 6, "st_prog_white", 0, 100, 60),
         w_label("pwr_s", "pwr_sub", 0, FOOT_Y, 160, FOOT_H, "Keep holding POWER", "ui_font_sm", COL["dim"], "CENTER"),
     ]))
 
     # 16. Off (blank black screen)
-    pages.append(make_page("off", COL["black"], []))
+    pages.append(make_page("off", "#000000", []))
 
     return pages
 
@@ -1059,7 +1059,7 @@ def emit_eez_c_files(pages: list[dict], out_dir: Path) -> None:
 def main() -> int:
     pages = build_pages()
     proj = build_eez_project_json(pages)
-    proj_path = Path("open_fw/cassini.eez-project")
+    proj_path = Path("open_fw/zirmeto.eez-project")
     proj_path.write_text(json.dumps(proj, indent=2) + "\n", encoding="utf-8")
     eez_dir = Path("open_fw/src/ui/eez")
     emit_eez_c_files(pages, eez_dir)

@@ -1,4 +1,4 @@
-# `+XREC` v5 Bluetooth protocol (open_fw `Cassini_XX`, Smartlink SL6801)
+# `+XREC` v5 Bluetooth protocol (open_fw `Zirmeto_XX`, Smartlink SL6801)
 
 This document specifies the `+XREC v5` wire protocol over Classic Bluetooth BR/EDR SPP (RFCOMM channel 1), used by
 the mobile app (`cassini-android`) and the desktop client (`tools/bt_sync.py`).
@@ -16,10 +16,10 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
 ## 1. Transport
 
 * Classic BR/EDR only (the SL6801 RW-BT silicon has no BLE).
-* **Device name `Cassini_XX`**: `XX` = 2 uppercase hex digits of `bd_addr[0]`. Class of Device `0x200404` (Android may
+* **Device name `Zirmeto_XX`**: `XX` = 2 uppercase hex digits of `bd_addr[0]`. Class of Device `0x200404` (Android may
   show a headset icon). IO capability DisplayYesNo.
 * **SPP server**: RFCOMM server channel 1, SDP UUID `0x1101` (`00001101-0000-1000-8000-00805F9B34FB`), service name
-  `"Cassini"`, security AUTHENTICATE | ENCRYPT | MITM. On Android use the secure
+  `"Zirmeto"`, security AUTHENTICATE | ENCRYPT | MITM. On Android use the secure
   `createRfcommSocketToServiceRecord(SPP_UUID)`, not the insecure variant.
 * **An SPP open requires a MITM-authenticated bond** (SSP numeric comparison). Without one the device closes the link
   at once. On Android call `createBond()` during the device's pairing window first (section 2).
@@ -44,7 +44,7 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
 * Recording while in BT mode only via `+XREC:RECSTART`; leaving BT mode stops it.
 * First-time binding (within 60 s of ENTER; ENTER again extends):
   1. User presses ENTER on the recorder's BT screen (window opens, PIN shown).
-  2. Client finds `Cassini_XX` and bonds (`createBond()`); the user confirms on the phone.
+  2. Client finds `Zirmeto_XX` and bonds (`createBond()`); the user confirms on the phone.
   3. Client opens the SPP socket, sends `+XREC:PING`, expects `pair=1`.
   4. User types the PIN shown on the recorder; client generates a random 32-byte key and sends
      `+XREC:PAIR,<pin>,<64 lowercase hex>` -> `+XREC:OK,PAIR` (session authenticated). Store the key securely per
@@ -275,7 +275,7 @@ skip only `REC_<rec_idx>.wav` (the device refuses it anyway, `ERR,BUSY`) and dow
 numbering restarts after the card is wiped.
 
 ### 7.2 CWX1 format (summary)
-Reader: `open_fw/src/cwx.c`, `open_fw/include/openfw_cwx.h`. Reference encoder: `tools/cassini_to_device.py`
+Reader: `open_fw/src/cwx.c`, `open_fw/include/openfw_cwx.h`. Reference encoder: `tools/zirmeto_to_device.py`
 (`build_cwx_bytes`). Sample: `web_emu/samples/cassini-final-moments.cwx`. All little-endian.
 
 * **Header (64 B)**: 0 `"CWX1"`; 4 u16 version = 1; 6 u16 speaker_count (<= 16); 8 u32 duration_ms; 12 u32

@@ -38,7 +38,7 @@
 #define BT_XREC_BENCH_TX_RING_MAX BT_XREC_TX_RING   /* bench images: largest TX ring bt_xrec_set_bench_tput() takes */
 #define BT_XREC_EVQ_SLOTS      32u     /* GAP/SPP event records (DATA/WRITE coalesce, so this only holds control events) */
 #define BT_XREC_SPP_SCN        1u      /* RFCOMM channel 1: tools/bt_sync.py connects to it directly (no SDP) */
-#define BT_XREC_SPP_NAME       "Cassini"  /* legacy SDP ServiceName (src/bt_spp.c:352) */
+#define BT_XREC_SPP_NAME       "Zirmeto"  /* legacy SDP ServiceName (src/bt_spp.c:352) */
 
 /* ---- deadlines (ms) ---- */
 #define BT_XREC_SHUTDOWN_DEADLINE_MS 2500u   /* plan M1 recovery ladder: one absolute deadline (>1.5 s A2DP deinit wait) */

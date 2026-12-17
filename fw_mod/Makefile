@@ -18,7 +18,7 @@ BUILD_DIR ?= /tmp/sl6801_build
 PAYLOAD   := $(BUILD_DIR)/bt_filesync.bin
 
 STOCK_BIN ?= ../dumps/firmware_2M.bin
-ART_PNG   ?= ../assets/cassini_welcome_80x40.png
+ART_PNG   ?= ../assets/zirmeto_welcome_80x40.png
 OUT_BIN   ?= ../dumps/firmware_2M_custom.bin
 OUT_UP    ?= ../dumps/update_custom.up
 
