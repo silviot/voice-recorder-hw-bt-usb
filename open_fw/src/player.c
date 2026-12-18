@@ -74,22 +74,23 @@ static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
 static struct {
     uint64_t start, last_write, io_us, dec_us, io_max, dec_max, gap_max, out_us, out_max;
     uint32_t blocks, frames, full, index_reads;
+    int speed;
 } ph;
 
-static void ph_poll(int playing, const wav_stream_info_t *w)
+static void ph_poll(int speed, const wav_stream_info_t *w)
 {
-    if (!playing) {
-        ph.start = 0;
-        return;
-    }
+    if (!speed && !ph.start) return;
     uint64_t now = us_timer_now();
-    if (ph.start && now - ph.start < 10000000u) return;
-    if (ph.start) {
+    if (ph.start && speed == ph.speed && now - ph.start < 10000000u) return;
+    if (ph.start && now - ph.start >= 500000u) {
         openfw_log_puts(w->format_tag == PLAYER_FMT_MP3 ? "PH mp3 " : "PH aac ");
         openfw_log_u32(w->sample_rate);
         openfw_log_putc('/'); openfw_log_u32(w->channels);
         openfw_log_puts(" t="); openfw_log_u32(millis() / 1000u);
         openfw_log_puts(" ms="); openfw_log_u32((uint32_t)((now - ph.start) / 1000u));
+        openfw_log_puts(" speed=");
+        if (ph.speed < 0) openfw_log_putc('-');
+        openfw_log_u32((uint32_t)(ph.speed < 0 ? -ph.speed : ph.speed));
         openfw_log_puts(" pcm="); openfw_log_u32(ph.frames);
         openfw_log_puts(" blk="); openfw_log_u32(ph.blocks);
         openfw_log_puts(" dec_ms="); openfw_log_u32((uint32_t)(ph.dec_us / 1000u));
@@ -103,8 +104,9 @@ static void ph_poll(int playing, const wav_stream_info_t *w)
         openfw_log_putc('/'); openfw_log_u32((uint32_t)ph.gap_max);
         openfw_log_putc('\n');
     }
-    uint64_t last = ph.start ? ph.last_write : now;
-    ph.start = now;
+    uint64_t last = ph.start && ph.speed == speed ? ph.last_write : now;
+    ph.speed = speed;
+    ph.start = speed ? now : 0u;
     ph.last_write = last;
     ph.frames = ph.blocks = ph.full = ph.index_reads = 0;
     ph.out_us = ph.out_max = 0;
@@ -128,11 +130,20 @@ static void ph_write(int n)
     ph.last_write = now;
     ph.frames += n;
 }
+/* A local tap becomes a skip on release. The next file's first accepted
+ * samples precede SBC transmission and the headset's presentation delay. */
+static void ph_mark(const char *label, uint32_t ms)
+{
+    openfw_log_puts(label);
+    openfw_log_u32(ms);
+    openfw_log_putc('\n');
+}
 #define PH_INDEX_READ() do { if (ph.start) ph.index_reads++; } while (0)
 #define PH_BLOCK() do { if (ph.start) ph.blocks++; } while (0)
 #else
 #define ph_poll(playing, w) ((void)0)
 #define ph_write(n) ((void)0)
+#define ph_mark(label, ms) ((void)0)
 #define PH_BEGIN() ((void)0)
 #define PH_END(kind) ((void)0)
 #define PH_INDEX_READ() ((void)0)
@@ -2543,7 +2554,10 @@ static int player_m4a_seek(uint32_t target, uint32_t *data_off, uint32_t *played
                              g_m4a_ws.mid.io.in_buf, pre_sz, &pre_got) != 0 || pre_got != pre_sz) {
             return -1;
         }
+        PH_BEGIN();
         (void)m4a_aac_decode_frame(&g_m4a_ws, pre_sz);
+        PH_END(dec);
+        PH_BLOCK();
     }
     g_m4a_rt.cur_fidx = want_fidx;
     g_m4a_rt.eof      = 0u;
@@ -2644,6 +2658,7 @@ typedef struct {
     uint32_t pending_pos;
     uint32_t pending_count;
     uint32_t overlap;
+    unsigned aac_left;       /* consecutive AUs left in the current forward stereo grain */
     uint32_t silent_ms;      /* silent clock: last time next was advanced */
     uint32_t silent_rem;     /* sub-frame remainder of the silent clock */
     int64_t cont;            /* source boundary right after the last grain's audio */
@@ -2982,7 +2997,7 @@ static int scrub_copy(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
 
 /* Search a short window for the best match to both channels of the old tail.
  * Sparse comparisons bound CPU time; the splice itself is sample-accurate. */
-static uint32_t scrub_match(const int16_t *tx_buf, uint32_t search, uint32_t overlap)
+static OPENFW_UI_FASTFUNC __attribute__((noinline)) uint32_t scrub_match(const int16_t *tx_buf, uint32_t search, uint32_t overlap)
 {
     uint32_t best = 0, best_error = UINT32_MAX;
     uint32_t stride = 1u + overlap / 32u;
@@ -3001,6 +3016,82 @@ static uint32_t scrub_match(const int16_t *tx_buf, uint32_t search, uint32_t ove
         }
     }
     return best;
+}
+
+static void scrub_blend(int16_t *tx_buf, uint32_t blend)
+{
+    for (uint32_t i = 0; i < blend; i++) {
+        for (unsigned ch = 0; ch < 2; ch++) {
+            uint32_t k = 2u * i + ch;
+            int32_t delta = (int32_t)tx_buf[k] - g_scrub_tail[k];
+            tx_buf[k] = (int16_t)(g_scrub_tail[k] + delta * (int32_t)(i + 1u) / (int32_t)blend);
+        }
+    }
+}
+
+/* One 44.1 kHz AAC access unit supplies 23 ms of music. Searching, then
+ * rereading a 384-frame grain across AU boundaries can cost several full
+ * decodes for 9 ms of output. Instead decode consecutive AUs in place.
+ * Only the join needs a seek and the AAC predictor's one AU of pre-roll.
+ * The file clock still advances by exactly speed * submitted frames.
+ * Keep the original small grains for speech and reverse. */
+#define SCRUB_AAC_UNITS 4u
+#define SCRUB_AAC_RECOVERY_UNITS 7u
+
+static int scrub_aac_forward(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
+                             const wav_stream_info_t *w, int16_t *pcm)
+{
+    if (s->next < 0 || s->next >= w->total_samples) return 0;
+    uint32_t pos = (uint32_t)s->next;
+    uint32_t limit = 1u + (w->total_samples - pos - 1u) / (uint32_t)s->speed;
+    uint32_t frame = pos;
+    if (s->aac_left || (s->speed == 1 && s->cont_speed == 1)) {
+        frame = (uint32_t)s->cont;
+    } else if (s->speed > 1) {
+        /* Start the grain at an AU boundary. Matching its first few ms
+         * against the previous continuation never needs another decode. */
+        frame = m4a_fidx_net_start(m4a_net_to_fidx(pos));
+        /* A low output queue needs fewer seeks. Extend this grain only
+         * until the next join. A key can still end it at the next AU. */
+        s->aac_left = aout_has_read_slack(1u, w->sample_rate / 10u)
+                    ? SCRUB_AAC_UNITS : SCRUB_AAC_RECOVERY_UNITS;
+    }
+    if (frame >= w->total_samples) return 0;
+    if (frame - s->cache_start >= s->cache_frames &&
+        !scrub_load(s, vol, file, w, frame)) return 0;
+
+    uint32_t offset = frame - s->cache_start;
+    uint32_t count = s->cache_frames - offset;
+    uint32_t blend = s->overlap;
+    if (blend > count) blend = count;
+    if (blend > limit) blend = limit;
+    if (blend) {
+        uint32_t search = count - blend;
+        if (search > 128u) search = 128u;
+        uint32_t shift = scrub_match(pcm + 2u * offset, search, blend);
+        offset += shift;
+        count -= shift;
+        scrub_blend(pcm + 2u * offset, blend);
+    }
+    s->overlap = 0;
+    if (s->aac_left) s->aac_left--;
+    if (s->target != s->speed || s->fade) s->aac_left = 0;
+    if (count >= limit) {
+        count = limit;
+        s->aac_left = 0;
+    } else if (!s->aac_left && s->speed > 1 && count > SCRUB_OVERLAP_MAX) {
+        count -= SCRUB_OVERLAP_MAX;
+        s->overlap = SCRUB_OVERLAP_MAX;
+        __builtin_memcpy(g_scrub_tail, pcm + 2u * (offset + count), sizeof(g_scrub_tail));
+    }
+    s->cont = s->cache_start + offset + count;
+    s->cont_speed = s->speed;
+    s->pending_pos = offset;
+    s->pending_count = count;
+    /* A blended block is no longer a pristine seek cache. It remains
+     * live until the output has consumed every pending frame. */
+    s->cache_frames = 0;
+    return 1;
 }
 
 /* Waveform-similarity overlap-add: advance the file clock at seek speed, but play
@@ -3031,13 +3122,7 @@ static int scrub_grain(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
     s->cont = frame + direction * (int32_t)hop; /* used for forward 1x hand-over */
     s->cont_speed = s->speed;
     if (!scrub_copy(s, vol, file, w, pcm, frame, direction, tx_buf, hop)) return 0;
-    for (uint32_t i = 0; i < blend; i++) {
-        for (unsigned ch = 0; ch < 2; ch++) {
-            uint32_t k = 2u * i + ch;
-            int32_t delta = (int32_t)tx_buf[k] - g_scrub_tail[k];
-            tx_buf[k] = (int16_t)(g_scrub_tail[k] + delta * (int32_t)(i + 1u) / (int32_t)blend);
-        }
-    }
+    scrub_blend(tx_buf, blend);
     uint32_t tail = w->sample_rate / 160u;
     if (tail > SCRUB_OVERLAP_MAX) tail = SCRUB_OVERLAP_MAX;
     if (tail > available - shift - hop) tail = available - shift - hop;
@@ -3065,7 +3150,7 @@ static void scrub_queue(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
                         int16_t *tx_buf, uint32_t tx_cap_frames, uint32_t now_ms)
 {
     for (unsigned slot = 0; slot < AUDIO_DAC_QUEUE_SLOTS; slot++) {
-        if (!s->pending_count) scrub_apply(s, now_ms);
+        if (!s->pending_count && !s->aac_left) scrub_apply(s, now_ms);
         if (!s->pending_count && scrub_at_1x(s)) return; /* hand over to normal playback */
         if (scrub_silent(s->speed)) {
             /* Nothing is read or submitted. Hold the clock while the faded grain
@@ -3077,6 +3162,9 @@ static void scrub_queue(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
             s->silent_ms = now_ms;
             return;
         }
+        int grouped = w->format_tag == PLAYER_FMT_M4A && w->channels == 2u &&
+                      w->sample_rate >= 32000u && s->speed > 0;
+        int16_t *out = grouped ? g_m4a_ws.dec_pcm : tx_buf;
         if (!s->pending_count) {
             if (s->prime) {
                 /* Seed the WSOLA overlap with the audio normal playback would play next. */
@@ -3092,21 +3180,25 @@ static void scrub_queue(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
                     s->fade_in = 1;
                 }
             }
-            if (s->finished || !scrub_grain(s, vol, file, w, pcm, tx_buf, tx_cap_frames)) {
+            if (s->finished || !(grouped ? scrub_aac_forward(s, vol, file, w, out)
+                                        : scrub_grain(s, vol, file, w, pcm, out, tx_cap_frames))) {
                 if (!s->read_error) {
                     s->finished = 1; /* End of this directional pass. */
                 }
                 break;
             }
             if (s->fade == 1u) {
-                scrub_ramp(tx_buf, s->pending_count, 0);
+                scrub_ramp(out + 2u * s->pending_pos, s->pending_count, 0);
                 s->fade = 2u;
             } else if (s->fade_in) {
-                scrub_ramp(tx_buf, s->pending_count, 1);
+                scrub_ramp(out + 2u * s->pending_pos, s->pending_count, 1);
             }
             s->fade_in = 0;
         }
-        int sent = aout_write(tx_buf + 2 * s->pending_pos, s->pending_count, 2);
+        PH_BEGIN();
+        int sent = aout_write(out + 2u * s->pending_pos, s->pending_count, 2);
+        PH_END(out);
+        ph_write(sent);
         if (sent <= 0) break;
         s->pending_pos += (uint32_t)sent;
         s->pending_count -= (uint32_t)sent;
@@ -3468,6 +3560,34 @@ __attribute__((weak)) int recorder_is_active(void)
     return 0;
 }
 
+/* This scan runs on every decoded sample between the decoder and the
+ * headset queue. Keep it off uncached flash along with the decoder. */
+static OPENFW_UI_FASTFUNC __attribute__((noinline)) void player_pcm_peaks(
+    const int16_t *pcm_buf, uint32_t start_pos, uint32_t decoded_frames,
+    uint16_t channels, uint8_t *peak_l_pct, uint8_t *peak_r_pct)
+{
+    int32_t pl = 0, pr = 0;
+    if (channels == 1u) {
+        for (uint32_t i = start_pos; i < decoded_frames; i++) {
+            int16_t s = pcm_buf[i];
+            int32_t a = (s < 0) ? -(int32_t)s : (int32_t)s;
+            if (a > pl) pl = a;
+        }
+        pr = pl;
+    } else {
+        for (uint32_t i = start_pos; i < decoded_frames; i++) {
+            int16_t l = pcm_buf[i * 2u + 0u];
+            int16_t r = pcm_buf[i * 2u + 1u];
+            int32_t al = (l < 0) ? -(int32_t)l : (int32_t)l;
+            int32_t ar = (r < 0) ? -(int32_t)r : (int32_t)r;
+            if (al > pl) pl = al;
+            if (ar > pr) pr = ar;
+        }
+    }
+    *peak_l_pct = (uint8_t)((pl * 100) / 32767);
+    *peak_r_pct = (uint8_t)((pr * 100) / 32767);
+}
+
 int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_name,
                         ui_model_t *m)
 {
@@ -3491,6 +3611,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     }
 
 #if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
+    /* Aligned bulk clears use the SRAM word loop on ARM. A volatile byte
+     * loop here otherwise fetches from flash once per byte on every skip. */
     /* The wired cache starts empty and every entry is filled before use. */
     __builtin_memset(&g_openfw_mode_scratch.player, 0, __builtin_offsetof(openfw_mode_scratch_t, player.wired_pcm));
 #endif
@@ -3606,7 +3728,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     } else {
         int m4a_ok = 0;
 #if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
-        openfw_mode_scratch_zero(&g_openfw_mode_scratch.m4a, (uint32_t)sizeof(g_openfw_mode_scratch.m4a));
+        __builtin_memset(&g_openfw_mode_scratch.m4a, 0, sizeof(g_openfw_mode_scratch.m4a));
 #else
         for (uint32_t zi = 0u; zi < (uint32_t)sizeof(g_m4a_ws); zi++) {
             ((uint8_t *)&g_m4a_ws)[zi] = 0u;
@@ -3637,7 +3759,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
         if (!m4a_ok) {
 #if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
-            openfw_mode_scratch_zero(&g_openfw_mode_scratch.mp3, (uint32_t)sizeof(g_openfw_mode_scratch.mp3));
+            __builtin_memset(&g_openfw_mode_scratch.mp3, 0, sizeof(g_openfw_mode_scratch.mp3));
 #endif
             g_mp3_rt.vol = vol;
             g_mp3_rt.ent = &wav_ent;
@@ -3759,6 +3881,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     m->play_file.duration_known = (winfo.format_tag == PLAYER_FMT_MP3) ? g_mp3_rt.info.duration_exact : 1u;
     m->play_file.has_transcript = (uint8_t)has_cwx;
     m->play_file.channels       = (uint8_t)winfo.channels;
+    m->play_file.wav_probed     = 1u;
     m->play_has_transcript      = has_cwx;
     player_keys_set_mode(&keys, (m->player_track_first || m->cfg.skip_mode == UI_SKIP_TRACK) ? 1u : 0u,
                          has_cwx != 0);
@@ -4668,6 +4791,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
         if (file_dir != 0) {
             if ((file_dir > 0) ? m->play_has_next : m->play_has_prev) {
+                ph_mark("PH skip_ms=", act_t_ms);
                 ret_code = file_dir;
                 break;
             }
@@ -4686,8 +4810,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
         }
 
         /* Refill PCM decode staging buffer & fill the DAC queue before doing display work */
-        ph_poll(!paused && !scrub.speed && !eof_reached &&
-                (winfo.format_tag == PLAYER_FMT_MP3 || winfo.format_tag == PLAYER_FMT_M4A), &winfo);
+        ph_poll(!paused && !eof_reached && !scrub_silent(scrub.speed) &&
+                (winfo.format_tag == PLAYER_FMT_MP3 || winfo.format_tag == PLAYER_FMT_M4A)
+                ? (scrub.speed ? scrub.speed : 1) : 0, &winfo);
         int eof_before_refill = eof_reached;
         if (scrub.speed) {
             if (scrub.speed > 0 && winfo.format_tag == PLAYER_FMT_MP3 && !g_mp3_rt.info.duration_exact) {
@@ -4716,7 +4841,16 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             }
             if (scrub_at_1x(&scrub)) {
                 /* Normal playback continues sample-exactly after the last 1x grain. */
-                if (player_seek_to_frame(&winfo, (uint64_t)scrub.cont, &data_off, &played_frames) < 0) {
+                if (aac && g_m4a_rt.scrub_seq_valid && !g_m4a_rt.bad_frame_run &&
+                    scrub.cont == m4a_fidx_net_start(g_m4a_rt.scrub_cur_fidx)) {
+                    /* The preceding AU is already in the decoder. Reuse
+                     * its overlap instead of seeking back and decoding it again. */
+                    g_m4a_rt.cur_fidx = g_m4a_rt.scrub_cur_fidx;
+                    g_m4a_rt.scrub_seq_valid = 0u;
+                    g_m4a_rt.eof = 0u;
+                    played_frames = (uint32_t)scrub.cont;
+                    data_off = 0u;
+                } else if (player_seek_to_frame(&winfo, (uint64_t)scrub.cont, &data_off, &played_frames) < 0) {
                     goto playback_done;
                 }
                 skip_frames = ((uint32_t)scrub.cont > played_frames) ? ((uint32_t)scrub.cont - played_frames) : 0u;
@@ -4910,26 +5044,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         skip_frames   -= start_pos;
                     }
 
-                    int32_t pl = 0, pr = 0;
-                    if (winfo.channels == 1u) {
-                        for (uint32_t i = start_pos; i < decoded_frames; i++) {
-                            int16_t s = pcm_buf[i];
-                            int32_t a = (s < 0) ? -(int32_t)s : (int32_t)s;
-                            if (a > pl) pl = a;
-                        }
-                        pr = pl;
-                    } else {
-                        for (uint32_t i = start_pos; i < decoded_frames; i++) {
-                            int16_t l = pcm_buf[i * 2u + 0u];
-                            int16_t r = pcm_buf[i * 2u + 1u];
-                            int32_t al = (l < 0) ? -(int32_t)l : (int32_t)l;
-                            int32_t ar = (r < 0) ? -(int32_t)r : (int32_t)r;
-                            if (al > pl) pl = al;
-                            if (ar > pr) pr = ar;
-                        }
-                    }
-                    peak_l_pct = (uint8_t)((pl * 100) / 32767);
-                    peak_r_pct = (uint8_t)((pr * 100) / 32767);
+                    player_pcm_peaks(pcm_buf, start_pos, decoded_frames, winfo.channels, &peak_l_pct, &peak_r_pct);
                     buf_pos    = start_pos;
                     buf_frames = decoded_frames;
                 }
@@ -4967,6 +5082,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     if (sent <= 0) {
                         break;
                     }
+                    if (!any_audio_submitted) ph_mark("PH first_pcm_ms=", millis());
                     any_audio_submitted = 1;
                     buf_pos       += (uint32_t)sent;
                     played_frames += (uint32_t)sent;
@@ -5140,7 +5256,16 @@ playback_done:
     } else {
         s_player_pos_calibrated = 1u;
     }
-    aout_stop();
+#if PLAYER_BT
+    if ((ret_code == 1 || ret_code == -1 || ret_code == PLAYER_RC_AUTO_NEXT) &&
+        openfw_browse_starts_with_ci(dir_path, "/music")) {
+        PA_SET(0);
+        aout_next_track();
+    } else
+#endif
+    {
+        aout_stop();
+    }
     PLAYER_PLAY_STATE(BT_HP_PLAY_STOPPED);   /* no file plays: the headset's PLAY / PAUSE have nothing to act on */
     m->play_text_hold = 0u;
     m->play_jump      = 0;

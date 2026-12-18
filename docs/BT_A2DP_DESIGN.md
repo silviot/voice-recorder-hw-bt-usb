@@ -98,7 +98,7 @@ channel count, so mono can pass through and scrub can keep writing stereo (`play
 
 ```c
 /* include/audio_out.h */
-int      aout_start(uint32_t src_rate, uint8_t vol_0_31);              /* 0 = ok; never blocks (§3.2) */
+int      aout_start(uint32_t src_rate, uint8_t vol_0_31);              /* 0 = ok, DAC setup can block (§3.2) */
 int      aout_write(const int16_t *pcm, uint32_t n, uint8_t ch);      /* frames accepted, 0 = full (partial ok) */
 int      aout_is_busy(void);                                          /* real (non-pad) audio still to be heard */
 void     aout_flush(void);                                            /* drop everything not yet heard (best effort) */
@@ -106,6 +106,7 @@ uint32_t aout_queued_frames(void);                                    /* in SOUR
 void     aout_set_mute(int muted);
 void     aout_set_volume(uint8_t vol_0_31, uint16_t dig_0_511);
 void     aout_stop(void);                                             /* end of this file, not end of the session */
+void     aout_next_track(void);                                       /* BT=1, Music file transitions */
 int      aout_is_bt(void);                                            /* PA, hp-detect, hp_vol vs bt_vol routing */
 ```
 
@@ -117,6 +118,12 @@ int      aout_is_bt(void);                                            /* PA, hp-
   restarts the output mid-file, at the heard position, when the headset comes or goes, under the privacy rule of
   §6.7 (audio never moves from the headset to the speaker by itself; `docs/BT_A2DP_HP_SESSION.md`, "Output follows
   the headset"). A link drop in the middle of a file on the headset alone still auto-pauses (§6.7).
+- **Music track changes.** On Next, Previous or automatic advance, `aout_next_track()` drops the
+  old track's queued audio. For route BOTH the player switches the speaker amp off, mutes and
+  flushes the DAC and leaves its clock and analog bias running. `aout_start()` checks the available
+  outputs again. Only another BOTH start at the same sample rate reuses the DAC. A different rate
+  or route requires a full stop. On leaving the playlist, `aout_stop()` also releases a muted DAC
+  if opening the next file failed. This preserves the headset buffer available during playback.
 - **Mono.** In the A2DP sink the ring keeps the source channel count. The player skips its mono expansion
   (`player.c:992-1002`) only when `aout_is_bt()`. Scrub keeps writing stereo with `ch = 2`; the sink downmixes
   `(L+R)/2` into a mono ring, or the ring is stereo for stereo files. `ch` must equal the ring's channel count or be 2
@@ -135,17 +142,21 @@ int      aout_is_bt(void);                                            /* PA, hp-
   into BOTH **in place**: the DAC starts and the ring's tap (§3.3, the second reader output Both uses) opens at the
   newest ring frame. The headset's reader, its ring frames and the stream state are not touched: no START / SUSPEND,
   no flush, no rewind, no gap on the headset. The only cost is the ~50 ms of `mdelay` in `audio_dac_start()` on the
-  app task (priority 1). The BTC tick (priority 4) preempts it and keeps draining the 16 KiB ring: 85 ms at 48 kHz
-  stereo, 256 ms at 16 kHz stereo, 512 ms at 16 kHz mono. So the plug waits for a refilled ring (at most 1/8 free,
+  app task (priority 1). The BTC tick (priority 4) preempts it and keeps draining the ring. At 48 kHz stereo
+  the two banks hold 171 ms (85 ms with a single bank). At 16 kHz the ring holds 256 ms of stereo or 512 ms
+  of mono. So the plug waits for a refilled ring (at most 1/8 free,
   normally the next pass after a write; at once while paused; forced ~330 ms after the plug). In step or early:
   `pump_dac` holds the jack back to the headset's timing only while the tap's trail leaves the headset
-  `AOUT_HP_KEEP_MS` (80 ms) of the ring plus one 512-frame tap chunk. Where in step needs more (on the 16 KiB ring
+  80 ms of audio plus one 512-frame tap chunk, or 160 ms plus the chunk for stereo at 44.1 kHz and up.
+  Where in step needs more (on the 16 KiB ring
   roughly above 16 kHz stereo, mono above 24-32 kHz, with the headset's latency) the jack runs early instead: the
   tap feeds the DAC as fast as it takes, so it leads the headset's reader, the headset keeps the whole ring and the
   DAC its 4 slots, and a tap left behind by more than the headset can spare (a gap longer than the DAC slots, clock
   drift) drops the excess on the jack's side. Review 2026-12-03: pinned at half the ring as in output Both, a 48 kHz stereo headset kept only 10-43 ms of
   ring and starved on every app pause over ~10-20 ms (host model: 5376 / 25600 / 40960 pad frames for 20 pauses of
-  20 / 45 / 60 ms, now 0), and the DAC ran near empty. Output Both keeps its half-ring cap. (2) A start, resume,
+  20 / 45 / 60 ms, now 0), and the DAC ran near empty. Output Both also protects the headset's reserve.
+  In early mode a contiguous block of 1,024 stereo frames can fill a whole DMA slot directly from the tap.
+  Lockstep and reads spanning a bank boundary use the original 512-frame scratch buffer. (2) A start, resume,
   track change or reroute with the headset ready and the jack in starts BOTH directly. A rate the DAC refuses (wav.c
   takes any 8..192 kHz, the headset resamples it) leaves the jack out and plays on the headset, as without a jack.
   (3) Unplug: the tap closes and the DAC stops, in place, back to BT. No pause, no toast. (4) The headset lost under
@@ -203,12 +214,12 @@ Position math: "heard" is played minus `queued_frames` (`player.c:317-322`), and
 
 ### 3.3 Ring, flush and concurrency
 
-- **Storage.** The ring reuses the 16 KiB `g_dac_buf` (`audio_dac.c:46`), idle in A2DP mode, so it costs no RAM;
-  main SRAM is nearly full (`sl6801_firm.ld:85`). `audio_dac.c` exports `audio_dac_borrow_buf(&len)` under `BT=1`;
-  it fails while the DAC runs.
-- **Layout.** Source rate, source channel count: 4096 stereo or 8192 mono frames = 256 ms of 16 kHz stereo, 512 ms
-  of 16 kHz mono, about 93 ms of 44.1 kHz stereo. Exp 4d checks whether 93 ms covers SD stalls at priority 1
-  **[S]**. Fallback: `HP_RING_FRAMES` from the heap (8 KB more for 44.1 kHz stereo).
+- **Storage.** Firmware reserves a 16 KiB bank in `.bss_hi` for the PCM ring. The headphone session requests
+  another 16 KiB from the heap before publishing the sink to BTC and frees it after BTC stops. Allocation
+  failure leaves the dedicated bank available on both routes. The `BT hp ready` log reports `banks=1` or `banks=2`.
+- **Layout.** Mono uses 8,192 source frames. Stereo uses 4,096 frames, or 8,192 with both banks at 44.1 kHz
+  and up. A 44.1 kHz AAC capture showed up to 143 ms between refills. Two banks cover 186 ms at that rate.
+  Producer and consumer each update their own capacity on a format change. The bank pointers stay fixed for the session.
 - **Concurrency.** One producer (app task), one consumer (BTC tick). Free-running 32-bit `volatile uint32_t wr, rd`
   with `__DMB()` between payload and index stores. No locks.
 - **Flush without the race (critique #8).** `aout_flush()` stores `flush_wr = wr` and then bumps `flush_gen`. The
@@ -1074,7 +1085,7 @@ stream (v1 forbids discovery while STARTED); `0C1A` with exactly one headset lin
 | `hp_sbc` `SBC_ENC_PARAMS` | ~1.7 KB static in `.bt_bss` (RTOS heap region, not main SRAM) | §4.2 |
 | PCM holdover | **0** (rev 3: removed; rev 2's `hold_pcm` would have been 5.6 KB at fpp 11, 7.7 KB at fpp 15, unbudgeted) | §4.3 |
 | Packet-record FIFO | ~60 B | §4.4 |
-| PCM ring | 0 B extra | reuses `g_dac_buf` |
+| PCM ring | 16 KiB static and up to 16 KiB heap | §3.3 |
 | Resampler state + table | ~1.3 KB heap (72 or 1024 coefficients, Q15) | §3.4 |
 | Encoded packets, steady state | ~2-3 KB heap (1-2 in flight × ≤ 1.03 KB: `BT_HDR` 8 + offset 24 + data ≤ 992) | `btc_av.c:3852-3856` |
 | Encoded packets, worst case | ~11.4 KB heap: `TXQ_PKT_CAP` 4 + `a2d_list` 1 + L2CAP 5 + 1 being built | §4.4 |

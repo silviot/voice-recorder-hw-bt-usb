@@ -39,6 +39,10 @@ void     aout_set_volume(uint8_t vol_0_31, uint16_t dig_0_511);
  * its own volume then sets the level; output mode BOTH must not take the speaker / jack to 31 with it). */
 void     aout_set_volume_split(uint8_t dac_vol_0_31, uint8_t bt_vol_0_31, uint16_t dig_0_511);
 void     aout_stop(void);                                       /* end of this file, not end of the BT session */
+/* Between music files. Drop queued audio as on stop, but allow a same-rate
+ * BOTH route to reuse the muted DAC. End the playlist with aout_stop() even
+ * if selecting or opening the next file failed. */
+void     aout_next_track(void);
 int      aout_is_bt(void);                                      /* the current file goes to a headset */
 
 void         aout_set_mode(aout_mode_t mode);

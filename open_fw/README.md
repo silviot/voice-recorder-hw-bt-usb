@@ -110,8 +110,9 @@ make -C open_fw DEV_EXP=1 all update-up
 ### Diagnosing headset gaps in `cassini/bt.log`
 
 With `LOGS=1`, the player samples `HH` every ten seconds during playback. Quiet samples
-are omitted between five-minute heartbeats. Match `t` (uptime seconds) with the nearest
-BT LOG header. A headset resume starts a fresh measurement interval.
+are omitted between five-minute heartbeats unless `PROFILE_PLAY=1` is set. Match `t`
+(uptime seconds) with the nearest BT LOG header. A headset resume starts a fresh
+measurement interval.
 
 - `pad` counts packets with no source audio. `pad_pcm` counts missing output frames,
   including short gaps within partially filled packets. At 48 kHz, divide `pad_pcm`
@@ -211,19 +212,39 @@ and uses a fixed service rate. It does not simulate baseband retransmissions.
 
 Build with `make -C open_fw BT=1 LOGS=1 PROFILE_PLAY=1 all update-up`, then use the normal
 `tools/dev_cycle.py flash` (without `--build`). Play the problem MP3 or M4A/M4B at 1× for
-30 seconds without seeking or pausing. Exit playback, enter USB Disk mode, and read
-`cassini/bt.log`. Capture the route and whether the gaps were audible. Compare the same
-passage on the speaker with the headset disconnected if needed.
+30 seconds without seeking or pausing. For a speed-dial issue in Music, hold
+RIGHT for about one second, release at 4×, and listen through the return to 1×.
+Music steps the dial every half second after the initial hold. In Jump mode,
+release at 2×, step to 4× and use OK to return to 1×. Exit playback, enter USB Disk mode,
+and read `cassini/bt.log`. Compare the `HH` and `PH` windows by uptime `t`.
 
-`PH` is opt-in. It writes one summary to the existing SRAM log per ten seconds of normal
-compressed playback, **not** to the card on each refill. Match `t` (uptime seconds) with `HH`.
-`pcm` is source frames accepted during `ms` elapsed milliseconds (compare with rate × ms / 1000);
-`blk` counts codec calls. `dec_ms`, `io_ms` and `out_ms` are total wall time in the codec,
-aligned player file reads (including metadata/cache hits), and PCM submission respectively.
-`max_us` gives the worst codec call / file read / submission / interval between successful
-submissions. `full` counts writes that accepted no frames; a full queue is normal back-pressure,
-not itself an underrun. Wall times include preemption and are **not** CPU utilization. Use
-steady-state windows: startup buffering or a seek can skew a single window.
+`PROFILE_PLAY=1` writes `PH` summaries to the existing SRAM log at ten-second intervals.
+An audible speed change, pause or exit also closes a window of at least 500 ms.
+`speed` gives the signed dial setting. Speeds of 8× and above seek silently by design.
+`pcm` counts frames accepted at the file sample rate in `ms` elapsed milliseconds.
+At 2× or 4× this should still be close to rate × ms / 1000, since the speed dial
+advances the source position further for each output frame. `blk` counts codec
+calls, including AAC pre-roll. `dec_ms`, `io_ms` and `out_ms` measure wall time in
+the codec, aligned player reads and PCM submission. These times include preemption.
+`max_us` gives the worst codec call, file read, submission and interval between
+successful submissions, in that order. `full` counts writes that accepted no frames.
+A full queue can produce these without losing audio. Check `HH pad_pcm` for silence
+and measure steady playback separately from startup, track changes and seeks.
+
+For a track change, tap RIGHT or LEFT and let the next song play normally.
+Subtract `PH skip_ms` from the following `PH first_pcm_ms` using unsigned 32-bit
+arithmetic. Both are uptime in milliseconds. This measures the time from the
+skip event (key release on the recorder) to the first samples accepted by the
+output. The time holding the key, Bluetooth transmission and buffering inside
+the headphones add to the delay the listener hears.
+
+Forward 2× and 4× stereo AAC at 32 kHz and up uses groups of four consecutive AAC
+access units. When the headset holds less than 100 ms of audio or the DAC runs
+dry, the next group can span seven units to reduce pre-roll work. The player
+matches and crossfades the stereo samples at each join. It can end a group at
+the next access unit after a key press. Reverse and lower-rate audio retain the
+smaller WSOLA grains. The host test `test-bt-hp` exercises the dial on synthetic
+44.1 kHz AAC with a running Bluetooth consumer and a simulated decode cost.
 
 ## Memory Layout (`sl6801_firm.ld`)
 

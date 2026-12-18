@@ -920,7 +920,11 @@ void bt_hp_health(uint32_t now, int ev, int hs)
         g_hh.at = now ? now : 1u;
         int trouble = (d_pad | d_pad_pcm | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u ||
                       nocp_up || acl_ms >= 250u || g_hh.reduced;
+#if defined(OPENFW_PROFILE_PLAY) && OPENFW_PROFILE_PLAY
+        int beat = bt_hp_streaming();   /* pair clean intervals with the player's PH samples */
+#else
         int beat = bt_hp_streaming() && (g_hh.hb_at == 0u || (uint32_t)(now - g_hh.hb_at) >= 300000u);
+#endif
         if (!trouble && !beat) {
             g_hh.pkts = t->st.pkts;   /* quiet stretch: the next line counts from here */
             g_hh.nocp = t->st.nocp_gap_max_ms;
@@ -5746,6 +5750,7 @@ static void apm_power_off(int screen)
 static void bt_after_player(void)
 {
 #if OPENFW_BT_HP
+    aout_stop(); /* release a muted DAC if the next track never started */
     if (bt_hp_active()) {
         uint32_t now = millis();
         g_hp_idle_since_ms = now ? now : 1u;
@@ -5814,7 +5819,10 @@ static void play_file_at_index(int start_idx)
            !g_files[idx].is_header && g_files[idx].mark != UI_MARK_SHUFFLE) {
         char cur_dir[MENU_DIR_CAP];
         entry_dir(idx, cur_dir, (int)sizeof(cur_dir));
-        if (!g_files[idx].wav_probed) {
+        /* Music always starts at zero. Use the player's probe for a new
+         * song. Books and Files need duration before resolving bookmarks. */
+        int in_music = openfw_browse_starts_with_ci(cur_dir, "/music");
+        if (!in_music && !g_files[idx].wav_probed) {
             exfat_entry_t wav_ent = {0};
             openfw_wav_loc_to_exfat(&g_scan_locs[idx], &wav_ent);
             if (wav_ent.size == 0u && exfat_find_path(&g_exfat_vol, cur_dir, &wav_ent) == 0) {
@@ -5849,7 +5857,6 @@ static void play_file_at_index(int start_idx)
         }
 
         int in_books = openfw_browse_starts_with_ci(cur_dir, "/audiobooks");
-        int in_music = openfw_browse_starts_with_ci(cur_dir, "/music");
         uint16_t item_idx = 0u, item_total = 0u;
         if (g_browse.dir[0] != '\0' && !g_ui.files_is_grouped && openfw_browse_eq_ci(cur_dir, g_browse.dir)) {
             item_idx   = (uint16_t)(idx + 1);
@@ -5919,6 +5926,12 @@ static void play_file_at_index(int start_idx)
             g_files[idx].mark       = done ? UI_MARK_DONE : (eff_pos ? UI_MARK_PLAY : UI_MARK_NONE);
             g_files[idx].resume_sec = eff_pos;
         } else if (in_music) {
+            if (!g_files[idx].wav_probed) {
+                g_files[idx].duration_sec   = g_ui.play_file.duration_sec;
+                g_files[idx].duration_known = g_ui.play_file.duration_known;
+                g_files[idx].channels       = g_ui.play_file.channels;
+                g_files[idx].wav_probed     = 1u;
+            }
             for (int k = 0; k < g_ui.file_count; k++) {
                 if (g_files[k].mark == UI_MARK_PLAY) {
                     g_files[k].mark = UI_MARK_NONE;
@@ -6072,7 +6085,7 @@ static void run_music_shuffle(void)
                 continue;
             }
         }
-        if (!trk_ok || !media_path_is_playable(alb_dir, g_files[slot_idx].filename)) {
+        if (!trk_ok) {
             if (keys_read_rec_switch() || shuffle_back_requested()) {
                 keys_ignore_held();
                 break;
@@ -6103,25 +6116,10 @@ static void run_music_shuffle(void)
             continue;
         }
 
-        exfat_entry_t wav_ent = {0};
-        openfw_wav_loc_to_exfat(&g_scan_locs[slot_idx], &wav_ent);
-        media_read_metadata(&g_exfat_vol, &wav_ent, &g_files[slot_idx]);
-        g_files[slot_idx].wav_probed = 1u;
+        /* The player probes the stream and opens its CWX file. Shuffle has
+         * no browser row to populate. A failed open follows the same bounded
+         * retry path as a failed first decode below, before committing Last. */
         g_files[slot_idx].loose_root = loose_rt ? 1u : 0u;
-        {
-            char cpath[MENU_DIR_CAP + 64];
-            if (openfw_browse_join_path(cpath, (int)sizeof(cpath), alb_dir, g_files[slot_idx].filename)) {
-                int p = (int)openfw_browse_strlen(cpath);
-                if (p >= 5 && cpath[p - 4] == '.') {
-                    cpath[p - 3] = 'c';
-                    cpath[p - 2] = 'w';
-                    cpath[p - 1] = 'x';
-                    exfat_entry_t cent;
-                    g_files[slot_idx].has_transcript =
-                        (exfat_find_path(&g_exfat_vol, cpath, &cent) == 0 && !cent.is_dir) ? 1u : 0u;
-                }
-            }
-        }
 
         g_ui_screen            = UI_SCR_PLAYER;
         g_ui.play_has_prev     = (g_music_shuffle.cursor > 0u) ? 1u : 0u;

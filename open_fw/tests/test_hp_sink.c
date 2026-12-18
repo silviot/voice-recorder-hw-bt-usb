@@ -52,6 +52,35 @@ static void test_ring_basic(void)
     CHECK(hp_sink_write(&s, in, 5, 1) == 0u && s.ch_mismatch == 1u, "mismatch");
 }
 
+static void test_music_banks(void)
+{
+    hp_sink_t s;
+    int16_t first[128], extra[128], pcm[256], out[256];
+    for (unsigned i = 0; i < 256; i++) pcm[i] = (int16_t)(i - 128);
+    hp_sink_init_banks(&s, first, extra, sizeof(first));
+    hp_sink_set_format(&s, 48000, 2);
+    hp_sink_set_out_rate(&s, 48000);
+    hp_sink_tap_enable(&s, 1);
+    CHECK(s.cap == 128 && hp_sink_write(&s, pcm, 128, 2) == 128, "both banks fill");
+    CHECK(hp_sink_tap_stereo(&s, 64) == first && !hp_sink_tap_stereo(&s, 65), "first bank span");
+    CHECK(hp_sink_pull(&s, out, 128, 2, NULL) == 128 && !memcmp(out, pcm, sizeof(pcm)), "BTC bank crossing");
+    CHECK(hp_sink_free(&s) == 0, "tap still owns both banks");
+    hp_sink_tap_advance(&s, 60);
+    CHECK(!hp_sink_tap_stereo(&s, 8) && hp_sink_tap_peek(&s, out, 8) == 8 &&
+          !memcmp(out, pcm + 120, 16 * sizeof(*out)), "tap bank crossing");
+    hp_sink_tap_advance(&s, 4);
+    CHECK(hp_sink_tap_stereo(&s, 64) == extra, "second bank span");
+    CHECK(hp_sink_write(&s, pcm, 64, 2) == 64, "producer wraps while tap trails");
+    hp_sink_set_format(&s, 22050, 2);
+    CHECK(s.cap == 64 && hp_sink_queued(&s) == 0 && !hp_sink_tap_stereo(&s, 1), "flush and shrink");
+    hp_sink_set_format(&s, 48000, 1);
+    CHECK(s.cap == 128 && hp_sink_write(&s, pcm, 16, 1) == 16 && !hp_sink_tap_stereo(&s, 1), "mono uses one bank");
+    CHECK(hp_sink_pull(&s, out, 16, 1, NULL) == 16 && !memcmp(out, pcm, 16 * sizeof(*out)), "mono after flush");
+    hp_sink_set_format(&s, 44100, 2);
+    hp_sink_sync(&s);
+    CHECK(s.cap == 128 && s.c_cap == 128, "music capacity restored");
+}
+
 /* Jump the cursors forward as though one track had played for hours. There
  * has been no seek or flush since zero. Cross the signed half-range, then
  * the uint32 wrap, with both ring readers live. */
@@ -357,8 +386,8 @@ static void *consumer(void *arg)
 
 static void test_stress(double secs)
 {
-    static int16_t store[2 * 512];
-    hp_sink_init(&g_ss, store, sizeof(store));
+    static int16_t store[512], extra[512];
+    hp_sink_init_banks(&g_ss, store, extra, sizeof(store));
     hp_sink_set_format(&g_ss, 48000, 2);
     hp_sink_set_out_rate(&g_ss, 48000);
     __atomic_store_n(&g_stop, 0, __ATOMIC_RELAXED);
@@ -385,6 +414,7 @@ int main(int argc, char **argv)
     }
     if (!stress_only) {
         test_ring_basic();
+        test_music_banks();
         test_long_track();
         test_flush_races();
         test_format_and_mapping();

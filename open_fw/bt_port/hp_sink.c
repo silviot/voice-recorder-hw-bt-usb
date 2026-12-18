@@ -214,12 +214,18 @@ uint32_t hp_rs_process(hp_rs_t *rs, const int16_t *in, uint32_t n_in, uint32_t *
 
 HP_COLD void hp_sink_init(hp_sink_t *s, int16_t *buf, uint32_t buf_bytes)
 {
+    hp_sink_init_banks(s, buf, NULL, buf_bytes);
+}
+
+HP_COLD void hp_sink_init_banks(hp_sink_t *s, int16_t *buf, int16_t *extra, uint32_t buf_bytes)
+{
     memset(s, 0, sizeof(*s));
     uint32_t samples = buf_bytes / 2u, n = 1u;
     while (n * 2u <= samples) {
         n *= 2u;
     }
     s->buf = (buf && samples >= 2u) ? buf : 0;
+    s->extra = extra;
     s->samples = s->buf ? n : 0u;
     s->cap = s->samples / 2u;
     s->c_cap = s->cap;
@@ -235,6 +241,19 @@ HP_COLD void hp_sink_init(hp_sink_t *s, int16_t *buf, uint32_t buf_bytes)
  * generation re-check (seqlock) and discarded, so it must not be a C data race. */
 static inline int16_t slot_ld(const int16_t *p) { return HP_LD(p); }
 static inline void slot_st(int16_t *p, int16_t v) { HP_ST(p, v); }
+
+/* Preserve the speech ring and its timing. At 44.1/48 kHz stereo a 16 KiB
+ * bank lasts only 93/85 ms. The two readers switch capacity at their own
+ * format boundary, so an in-flight copy always uses its old mask. */
+static inline uint32_t ring_frames(const hp_sink_t *s, uint32_t rate, uint8_t ch)
+{
+    return (ch == 2u && rate >= 44100u && s->extra) ? s->samples : s->samples / ch;
+}
+
+static inline int16_t *ring_slot(const hp_sink_t *s, uint32_t sample)
+{
+    return sample < s->samples ? s->buf + sample : s->extra + (sample - s->samples);
+}
 
 /* A pending flush immediately frees everything before flush_wr. Once the
  * consumer has applied it, only rd matters: flush_wr can be over 2^31
@@ -269,7 +288,7 @@ HP_COLD void hp_sink_set_format(hp_sink_t *s, uint32_t src_rate, uint8_t ch)
 {
     s->p_rate = src_rate;
     s->p_ch = (ch == 1u) ? 1u : 2u;
-    s->cap = s->samples / s->p_ch;   /* 16 KiB: 4096 stereo or 8192 mono frames (§3.3) */
+    s->cap = ring_frames(s, src_rate, s->p_ch);
     HP_ST(&s->fmt_rate, src_rate);
     HP_ST(&s->fmt_ch, s->p_ch);
     publish_flush(s);
@@ -296,7 +315,7 @@ uint32_t hp_sink_write(hp_sink_t *s, const int16_t *pcm, uint32_t n, uint8_t ch)
     uint32_t k = n < space ? n : space;
     const uint32_t mask = s->cap - 1u;
     for (uint32_t i = 0; i < k; i++) {
-        int16_t *d = &s->buf[((w + i) & mask) * rch];
+        int16_t *d = ring_slot(s, ((w + i) & mask) * rch);
         if (rch == 2u) {
             slot_st(&d[0], pcm[2u * i]);
             slot_st(&d[1], pcm[2u * i + 1u]);
@@ -365,7 +384,7 @@ uint32_t hp_sink_tap_peek(const hp_sink_t *s, int16_t *out_lr, uint32_t max)
     uint32_t avail = HP_LD(&s->wr) - s->tap_rd, k = avail < max ? avail : max;
     const uint32_t mask = s->cap - 1u;
     for (uint32_t i = 0; i < k; i++) {
-        const int16_t *src = &s->buf[((s->tap_rd + i) & mask) * s->p_ch];
+        const int16_t *src = ring_slot(s, ((s->tap_rd + i) & mask) * s->p_ch);
         int16_t l = slot_ld(&src[0]);
         out_lr[2u * i] = l;
         out_lr[2u * i + 1u] = (s->p_ch == 2u) ? slot_ld(&src[1]) : l;
@@ -377,8 +396,8 @@ const int16_t *hp_sink_tap_stereo(const hp_sink_t *s, uint32_t frames)
 {
     if (s->p_ch != 2u || !frames || frames > hp_sink_tap_avail(s)) return NULL;
     uint32_t at = (s->tap_rd & (s->cap - 1u)) * 2u;
-    uint32_t left = s->samples - at;
-    return frames <= left / 2u ? s->buf + at : NULL;
+    uint32_t left = s->samples - (at & (s->samples - 1u));
+    return frames <= left / 2u ? ring_slot(s, at) : NULL;
 }
 
 void hp_sink_tap_advance(hp_sink_t *s, uint32_t n)
@@ -410,7 +429,7 @@ static void consumer_sync(hp_sink_t *s)
     uint32_t f = HP_LD(&s->flush_wr), r = HP_LD(&s->rd);
     s->c_rate = HP_LD(&s->fmt_rate);
     s->c_ch = HP_LD(&s->fmt_ch);
-    s->c_cap = s->samples / s->c_ch;
+    s->c_cap = ring_frames(s, s->c_rate, s->c_ch);
     if ((int32_t)(f - r) > 0) {
         HP_STR(&s->rd, f);
     }
@@ -440,7 +459,7 @@ static int consumer_refill(hp_sink_t *s)
         uint32_t k = avail < HP_SINK_CHUNK ? avail : HP_SINK_CHUNK;
         const uint32_t mask = s->c_cap - 1u, ch = s->c_ch;
         for (uint32_t i = 0; i < k; i++) {
-            const int16_t *src = &s->buf[((r + i) & mask) * ch];
+            const int16_t *src = ring_slot(s, ((r + i) & mask) * ch);
             s->chunk[i * ch] = slot_ld(&src[0]);
             if (ch == 2u) {
                 s->chunk[i * ch + 1u] = slot_ld(&src[1]);

@@ -2334,7 +2334,11 @@ static void config_finish(void)
         return;
     }
 #endif
-    hp_sink_init(&g->sink, g->ring, bytes);
+    /* A second bank absorbs long refill gaps at music rates. Reserve it
+     * once, before publishing the sink to BTC. The dedicated first bank
+     * still works if no contiguous heap block is available. */
+    int16_t *extra = g->ring_is_dac ? NULL : bt_xrec_plat_alloc(bytes);
+    hp_sink_init_banks(&g->sink, g->ring, extra, bytes);
     if (hp_tx_bd_init(&g->sink, &tun, tx_event) != 0) {
         log1("hp_tx init failed (alarm)");
         fault(BT_XREC_FAULT_CONFIG);
@@ -2350,6 +2354,7 @@ static void config_finish(void)
     lbegin("ready");
     lks("name", g->dev_name);
     lku("last", s_cfg.last_valid);
+    lku("banks", extra ? 2u : 1u);
     lks("gate", why == NULL ? "ok" : why);
     lku("hp_rows", hp_rows_on() ? 1u : 0u);   /* 0: release image, search/connect refused (BT=1 BENCH=1 HP_GATES=1) */
     lend();
@@ -2400,6 +2405,9 @@ static void free_session(void)
     g = NULL;
     bt_xrec_plat_unlock();
     if (b != NULL) {
+        if (b->sink.extra) {
+            bt_xrec_plat_free(b->sink.extra);
+        }
         if (b->ring != NULL && !b->ring_is_dac
 #if !defined(OPENFW_BT_HOST_HARNESS) && !defined(BT_HP_HOST)
             && b->ring != s_hp_ring

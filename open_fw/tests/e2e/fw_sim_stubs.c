@@ -1609,6 +1609,7 @@ void aout_set_mute(int muted) { audio_dac_set_mute(muted); }
 void aout_set_volume(uint8_t vol_0_31, uint16_t dig_0_511) { audio_dac_set_volume(vol_0_31, dig_0_511); }
 void aout_set_volume_split(uint8_t dac_vol, uint8_t bt_vol, uint16_t dig) { (void)bt_vol; audio_dac_set_volume(dac_vol, dig); }
 void aout_stop(void) { audio_dac_stop(); }
+void aout_next_track(void) { aout_stop(); }   /* The simulator's sole route is DAC. */
 int aout_is_bt(void) { return 0; }
 void aout_bt_attach(void *tx, void *sink, const aout_bt_link_t *link, int ring_is_dac_buf) {
     (void)tx; (void)sink; (void)link; (void)ring_is_dac_buf;

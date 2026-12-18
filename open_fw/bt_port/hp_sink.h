@@ -55,9 +55,9 @@ typedef struct {
 
 typedef struct {
     /* storage (set once) */
-    int16_t *buf;
-    uint32_t samples;         /* int16 capacity, power of two */
-    uint32_t cap;             /* producer: frames at the producer's channel count (samples / p_ch) */
+    int16_t *buf, *extra;     /* optional second bank, same size and lifetime as buf */
+    uint32_t samples;         /* int16 capacity per bank, power of two */
+    uint32_t cap;             /* producer: usable frames in the selected format */
     /* shared indices */
     uint32_t wr;         /* producer */
     uint32_t rd;         /* consumer */
@@ -89,6 +89,8 @@ typedef struct {
 
 /* Storage: buf_bytes / 2 samples rounded down to a power of two (16 KiB: 4096 stereo or 8192 mono frames). */
 void     hp_sink_init(hp_sink_t *s, int16_t *buf, uint32_t buf_bytes);
+/* Both banks must remain valid until the consumer stops. NULL extra keeps the single-bank path. */
+void     hp_sink_init_banks(hp_sink_t *s, int16_t *buf, int16_t *extra, uint32_t bank_bytes);
 
 /* ---- producer (app task) ---- */
 /* New file: source rate and channel count (1 or 2). Drops everything queued; the consumer applies it at its next

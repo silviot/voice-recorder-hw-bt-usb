@@ -229,6 +229,45 @@ static void setup_bt(void)
     setup_bt_ring(sizeof(g_ring));
 }
 
+static void test_music_track_change(void)
+{
+    memset(&D, 0, sizeof(D));
+    setup_bt();
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_src_channels(2);
+    aout_set_mode(AOUT_MODE_BOTH);
+    CHECK(aout_start(44100, 13) == 0 && aout_route() == AOUT_ROUTE_BOTH, "music start");
+    const int16_t old[2] = { 100, -100 };
+    CHECK(aout_write(old, 1, 2) == 1 && audio_dac_write_stereo(old, 1) == 1, "both queues primed");
+    uint32_t drop = T.drop_req;
+    aout_next_track();
+    CHECK(aout_route() == AOUT_ROUTE_NONE && D.running && D.muted && !D.n && !D.stops &&
+          !S.tap_on && !hp_sink_queued(&S) && T.drop_req == drop + 1u, "old track dropped on both outputs");
+    CHECK(aout_start(44100, 19) == 0 && D.starts == 1 && !D.stops && !D.muted && D.vol == 19 &&
+          S.tap_on && !hp_sink_tap_avail(&S), "same rate avoids both analog delays");
+    aout_next_track();
+    CHECK(aout_start(48000, 12) == 0 && D.stops == 1 && D.starts == 2 && D.rate == 48000,
+          "rate change restarts the DAC");
+    aout_next_track();
+    aout_stop();
+    CHECK(!D.running && D.stops == 2, "leaving shuffle before another file opens releases DAC");
+    CHECK(aout_start(48000, 20) == 0, "restart after exit");
+    aout_next_track();
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_jack(0);
+    CHECK(aout_start(48000, 12) == 0 && aout_route() == AOUT_ROUTE_BT && !D.running && !aout_spk_ok(),
+          "headset alone never retains the DAC");
+    aout_stop();
+    aout_set_jack(1);
+    CHECK(aout_start(44100, 13) == 0 && aout_route() == AOUT_ROUTE_BOTH, "wired jack beside headset");
+    aout_next_track();
+    aout_set_jack(0);
+    g_ready = 0;
+    CHECK(aout_start(44100, 13) < 0 && !D.running && !aout_spk_ok(), "disconnect cannot start speaker");
+    g_ready = 1;
+    aout_stop();
+}
+
 static void test_routes(void)
 {
     int16_t m[64];
@@ -687,6 +726,49 @@ static uint32_t share_pads(aout_mode_t mode, int jack, int pause_ms, int unplug_
     hp_tx_stop(&T, HP_STOP_SUSPEND);
     aout_set_jack(0);
     return pads;
+}
+
+/* Worst measured gaps between successful AAC submissions in eight playback
+ * windows, rounded up to ms. Keep BTC and the hardware DAC clock running. */
+static void test_music_refills(void)
+{
+    static const int gaps[] = {144, 102, 91, 73, 69, 72, 118, 71};
+    static int16_t extra[8192];
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t rate = i ? 48000u : 44100u;
+        setup_bt_ring(sizeof(extra));
+        hp_sink_init_banks(&S, g_ring, extra, sizeof(extra));
+        aout_bt_attach(&T, &S, &k_link, 0);
+        aout_set_mode(AOUT_MODE_BOTH);
+        aout_set_src_channels(2);
+        g_jch = 2;
+        g_ready = 1;
+        memset(&D, 0, sizeof(D));
+        D.whole_slots = 1;
+        g_src_idx = 0;
+        CHECK(aout_start(rate, 20) == 0 && aout_route() == AOUT_ROUTE_BOTH, "music route");
+        write_some(2);
+        g_tick_ms = hp_tx_start(&T);
+        g_next_tick = g_now;
+        run_ms(1000, 1);
+        uint32_t pads = T.st.pad_pcm;
+        g_dac_dry_ms = 0;
+        for (unsigned j = 0; j < 20; j++) {
+            run_ms(140, 1);
+            run_ms(55, 0);
+        }
+        CHECK(!g_dac_dry_ms, "%u Hz DAC empty for %u ms under 55 ms stalls", rate, g_dac_dry_ms);
+        for (unsigned j = 0; j < sizeof(gaps) / sizeof(gaps[0]); j++) {
+            run_ms(500, 1);
+            run_ms(gaps[j], 0);
+        }
+        run_ms(500, 1);
+        CHECK(T.st.pad_pcm == pads, "%u Hz music refill stalls padded %u frames", rate, T.st.pad_pcm - pads);
+        printf("  %u Hz stereo, 2 banks, up to 144 ms between refills: %u padded frames\n",
+               rate, T.st.pad_pcm - pads);
+        aout_stop();
+        hp_tx_stop(&T, HP_STOP_SUSPEND);
+    }
 }
 
 static void test_jack_share(void)
@@ -1269,6 +1351,7 @@ int main(void)
     test_jack_inplace();
     test_jack_alignment();
     test_jack_share();
+    test_music_refills();
     test_jack_start_early();
     test_jack_drift();
     test_jack_bad_rate();
@@ -1276,6 +1359,7 @@ int main(void)
     test_lockstep_drift_and_dry();
     test_rf_jitter_no_flip_or_dry();
     test_pause_recovery();
+    test_music_track_change();
     aout_set_mode(AOUT_MODE_SPEAKER);
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

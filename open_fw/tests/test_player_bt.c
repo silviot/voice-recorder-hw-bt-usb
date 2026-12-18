@@ -41,7 +41,11 @@ enum {
     MAX_PKTS = 4096,
 };
 
-static uint8_t recording[44 + FRAMES * 4];
+enum { TEST_AAC_AUS = 1024 };
+static uint8_t recording[512u * (TEST_AAC_AUS + 1u)];
+static int aac_dial;
+static unsigned aac_missing, aac_active, aac_speeds;
+static void aac_keys(void);
 static unsigned channels, file_size, now_ms, time_limit_ms;
 static int ended, stall_on;
 static aout_route_t seen_route;
@@ -85,6 +89,10 @@ static void btc_run_ms(void)
             if (book_hash) {
                 for (uint32_t j = 0; j < 2u * got; j++)
                     book_hash = (book_hash ^ (uint16_t)pull_buf[j]) * 16777619u;
+            }
+            if (aac_dial && now_ms >= 500u && now_ms < 8200u) {
+                aac_missing += 128u - got;
+                for (uint32_t j = 0; j < 2u * got; j++) aac_active += pull_buf[j] != 0;
             }
             real += used;
         }
@@ -147,6 +155,7 @@ static void advance(unsigned ms)
 {
     for (unsigned i = 0; i < ms; i++) {
         now_ms++;
+        if (aac_dial) aac_keys();
         assert(now_ms < time_limit_ms);
         if (now_ms == jack_on_at) jack_raw = 1;
         if (now_ms == jack_off_at) jack_raw = 0;
@@ -156,7 +165,8 @@ static void advance(unsigned ms)
             jack_on_queued = 0;
         }
         btc_run_ms();
-        unsigned frames = s_cur_rate / 1000u;
+        unsigned frames = (unsigned)(((uint64_t)now_ms * s_cur_rate) / 1000u -
+                                     ((uint64_t)(now_ms - 1u) * s_cur_rate) / 1000u);
         if (dac_running && dac_next && dac_next < s_cur_frames && !dac_count) {
             dac_starved_ms++;                   /* the DAC ran dry mid-file (an audible gap on the speaker) */
         }
@@ -374,7 +384,9 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent, uint64_t o
     }
     memcpy(dst, recording + offset, len);
     *got = len;
-    advance(1);
+    /* Each synthetic AAC block occupies one sector. Charge a decode to
+     * each read, including the frame decoded for pre-roll during a seek. */
+    advance(aac_dial && offset >= 512u ? 16u : 1u);
     return 0;
 }
 static int screen_off;   /* pocket lock: the display is off (the player is "blind": VOL and OK act) */
@@ -387,6 +399,8 @@ int ui_screen_is_off(void) { return screen_off; }
 void ui_render_screen(ui_screen_id_t screen, const ui_model_t *m)
 {
     assert(screen == UI_SCR_PLAYER);
+    if (aac_dial && m->play_scrub_speed == 2) aac_speeds |= 1u;
+    if (aac_dial && m->play_scrub_speed == 4) aac_speeds |= 2u;
     ended = m->play_state == 2;
     seen_route = aout_route();
     seen_gain = sink.gain_q15;
@@ -1999,6 +2013,134 @@ static void bt_jump_vol_hook(const ui_model_t *m)
     }
 }
 
+/* Small, self-contained 44.1 kHz stereo AAC-LC fixture. An access unit
+ * contains one CPE with a single nonzero spectral bin per channel and
+ * gains 192 and 188, followed by END and zero padding. */
+static void aac_be32(unsigned off, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) recording[off + i] = (uint8_t)(v >> (24u - 8u * i));
+}
+
+static void aac_box(unsigned off, const char tag[4], unsigned size)
+{
+    aac_be32(off, size);
+    memcpy(recording + off + 4u, tag, 4u);
+}
+
+static void make_aac_music(void)
+{
+    static const uint8_t au[] = {0x21,0x00,0x46,0x00,0x84,0x29,0x78,0x21,0x0a,0x70};
+    static const uint8_t es[] = {3,22,0,1,0,4,17,0x40,0x15,0,0,0,0,0,0,0,0,0,0,0,5,2,0x12,0x10};
+    file_size = sizeof(recording);
+    memset(recording, 0, file_size);
+    aac_box(0, "ftyp", 20);
+    memcpy(recording + 8, "M4A \0\0\0\0M4A ", 12);
+    aac_box(20, "moov", 328);
+    aac_box(28, "mvhd", 28);
+    aac_be32(48, s_cur_rate);
+    aac_be32(52, s_cur_frames);
+    aac_box(56, "trak", 292);
+    aac_box(64, "tkhd", 32);
+    aac_be32(84, 1);
+    aac_be32(92, s_cur_frames);
+    aac_box(96, "mdia", 252);
+    aac_box(104, "mdhd", 28);
+    aac_be32(124, s_cur_rate);
+    aac_be32(128, s_cur_frames);
+    aac_box(132, "hdlr", 20);
+    memcpy(recording + 148, "soun", 4);
+    aac_box(152, "minf", 196);
+    aac_box(160, "stbl", 188);
+    aac_box(168, "stsd", 88);
+    aac_be32(180, 1);
+    aac_box(184, "mp4a", 72);
+    aac_be32(196, 1);
+    aac_be32(208, 0x00020010);
+    aac_be32(216, s_cur_rate << 16);
+    aac_box(220, "esds", 36);
+    memcpy(recording + 232, es, sizeof(es));
+    aac_box(256, "stts", 24);
+    aac_be32(268, 1);
+    aac_be32(272, TEST_AAC_AUS);
+    aac_be32(276, 1024);
+    aac_box(280, "stsc", 28);
+    aac_be32(292, 1);
+    aac_be32(296, 1);
+    aac_be32(300, TEST_AAC_AUS);
+    aac_be32(304, 1);
+    aac_box(308, "stsz", 20);
+    aac_be32(320, 512);
+    aac_be32(324, TEST_AAC_AUS);
+    aac_box(328, "stco", 20);
+    aac_be32(340, 1);
+    aac_be32(344, 512);
+    aac_box(348, "free", 156);
+    aac_box(504, "mdat", 8u + TEST_AAC_AUS * 512u);
+    for (unsigned i = 0; i < TEST_AAC_AUS; i++) memcpy(recording + 512u * (i + 1u), au, sizeof(au));
+}
+
+static void aac_keys(void)
+{
+    if (aac_dial == 2) {
+        /* Music uses track-first controls. A one-second hold goes
+         * through 2x and 4x. Release must take us directly back to 1x. */
+        switch (now_ms) {
+        case 1000: case 3600: bt_push_dev_key(KEY_RIGHT, 1); break;
+        case 2050: case 4650: bt_push_dev_key(KEY_RIGHT, 0); break;
+        case 8300: bt_push_dev_key(KEY_BACK, 1); break;
+        }
+        return;
+    }
+    switch (now_ms) {
+    case 1000: bt_push_dev_key(KEY_RIGHT, 1); break;  /* hold to enter 2x */
+    case 1440: bt_push_dev_key(KEY_RIGHT, 0); break;
+    case 3600: bt_push_dev_key(KEY_RIGHT, 1); break;  /* step to 4x */
+    case 3680: bt_push_dev_key(KEY_RIGHT, 0); break;
+    case 6400: bt_push_dev_key(KEY_ENTER, 1); break;  /* return to 1x */
+    case 6480: bt_push_dev_key(KEY_ENTER, 0); break;
+    case 8300: bt_push_dev_key(KEY_BACK, 1); break;
+    case 8380: bt_push_dev_key(KEY_BACK, 0); break;
+    }
+}
+
+static void test_aac_dial(int track_first)
+{
+    static ui_model_t m;
+    static int16_t second[RING_BYTES / 2];
+    exfat_vol_t vol = {0};
+    s_cur_rate = 44100u;
+    s_cur_frames = TEST_AAC_AUS * 1024u;
+    make_aac_music();
+    s_skip_sample_check = 1;
+    s_bt_test_path = "/music/song.m4a";
+    channels = 2;
+    memset(&m, 0, sizeof(m));
+    m.cfg.spk_vol = 10u;
+    m.player_track_first = track_first;
+    bt_reset_dev_keys();
+    bt_ready = 1;
+    screen_off = ended = stall_on = jack_raw = 0;
+    bt_tick_hook = NULL;
+    time_limit_ms = 15000;
+    pkts = src_consumed = pkt_credit = now_ms = 0;
+    dac_head = dac_count = dac_next = dac_starved_ms = 0;
+    hp_sink_init_banks(&sink, ring, second, sizeof(ring));
+    hp_sink_set_out_rate(&sink, CONN_RATE);
+    aout_bt_attach(&fake_tx, &sink, &k_link, 0);
+    aout_set_mode(AOUT_MODE_BOTH);
+    aac_missing = aac_active = aac_speeds = 0;
+    aac_dial = track_first ? 2 : 1;
+    assert(openfw_play_file_ui(&vol, "/music", "song.m4a", &m) == 0);
+    aac_dial = 0;
+    printf("AAC %s 1x -> 2x -> 4x -> 1x at %u ms: pos %u ms, padded %u, nonzero %u\n",
+           track_first ? "Music" : "Jump", now_ms, m.play_pos_ms, aac_missing, aac_active);
+    assert(aac_speeds == 3u && !ended && m.play_scrub_speed == 0);
+    if (track_first) assert(m.play_pos_ms >= 9800 && m.play_pos_ms < 11500);
+    else assert(m.play_pos_ms >= 18200 && m.play_pos_ms < 20900);
+    assert(!aac_missing && aac_active > 500000u);
+    puts("[OK] Stereo AAC forward speed changes on Bluetooth keep the stream fed and the file clock on pace");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2661,6 +2803,8 @@ int main(void)
         aout_set_src_channels(2u);
         puts("[OK] Disconnected headset refuses in-file M4B chapter NEXT/PREV skips and stays paused");
     }
+    test_aac_dial(0);
+    test_aac_dial(1);
     /* every play / pause the player made reached the HH log hook (main.c bt_hp_health) */
     assert(s_health_pause > 0u && s_health_play > 0u && s_health_play_hs <= s_health_play);
     printf("[OK] HH hook: %u pauses, %u resumes (%u from the headset)\n", (unsigned)s_health_pause,

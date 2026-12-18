@@ -49,6 +49,9 @@
 /* Mode HEADPHONES + jack: the tap trails the headset's ring reader (to keep the jack in step) only while the headset
  * keeps this much of the ring plus one tap chunk (pump_dac, hp_trail_max) */
 #define AOUT_HP_KEEP_MS       80u
+/* On 44.1 kHz stereo AAC we observed up to 143 ms between refills.
+ * Keep the extra bank for the headset even when a wired tap is active. */
+#define AOUT_MUSIC_KEEP_MS    160u
 /* BOTH: cap transient stack in-flight packet bursts (RF retransmissions + catch-up) in pump_dac alignment so L2CAP/ACL
  * queue jitter neither flips early mode nor starves the DAC while the headset's own jitter buffer absorbs the fade */
 #define AOUT_INFLIGHT_CAP_MS  90u
@@ -86,6 +89,7 @@ static struct {
     uint32_t              arm_us;        /* pump_dac: low 32 bits of now_us when DAC first queued audio */
     uint32_t              lost_tap;      /* BOTH -> DAC by a detach: tap frames the DAC never got (still unheard on
                                           * the speaker): counted as queued until the next start / flush / stop */
+    uint32_t              idle_dac_rate; /* muted, flushed and disconnected between music tracks */
     uint32_t              wav_end;       /* absolute source frame after last write to BT, 0 outside independent playback */
     uint32_t              wav_next;      /* absolute source frame for the next DAC slot */
     uint64_t              wav_deadline;  /* latest start when the headset is already stalled */
@@ -219,6 +223,14 @@ static int tap_ready(void)
     return 1;
 }
 
+static void release_idle_dac(void)
+{
+    if (g_ao.idle_dac_rate) {
+        audio_dac_stop();
+        g_ao.idle_dac_rate = 0u;
+    }
+}
+
 int aout_start(uint32_t src_rate, uint8_t vol)
 {
     aout_route_t r = AOUT_ROUTE_DAC;
@@ -232,6 +244,7 @@ int aout_start(uint32_t src_rate, uint8_t vol)
     s_dac_was_dry = 1u;
     g_ao.dac_spk = 1u;
     if (src_rate < 8000u || src_rate > 192000u) {
+        release_idle_dac();
         g_ao.route = AOUT_ROUTE_NONE;
         return -1;
     }
@@ -246,14 +259,23 @@ int aout_start(uint32_t src_rate, uint8_t vol)
             g_ao.st.jack_starts++;
         } else {
             g_ao.st.start_no_bt++;
+            release_idle_dac();
             g_ao.route = AOUT_ROUTE_NONE;
             return -1;   /* no stream and no play press behind this start: never the speaker by itself */
         }
     } else if (g_ao.mode == AOUT_MODE_BOTH && bt_usable()) {
         r = tap_ready() ? AOUT_ROUTE_BOTH : AOUT_ROUTE_BT;
     }
-    if (r == AOUT_ROUTE_DAC || r == AOUT_ROUTE_BOTH) {
-        if (audio_dac_start(src_rate, vol) != 0) {
+    /* Select the new route normally, including the no-speaker fallback
+     * rule. A different rate or route still needs a full restart. */
+    if (r == AOUT_ROUTE_BOTH && g_ao.idle_dac_rate == src_rate) {
+        g_ao.idle_dac_rate = 0u;
+        audio_dac_set_volume(vol, 0x1FFu);
+        audio_dac_set_mute(0);
+    } else {
+        release_idle_dac();
+        if ((r == AOUT_ROUTE_DAC || r == AOUT_ROUTE_BOTH) &&
+            audio_dac_start(src_rate, vol) != 0) {
             if (g_ao.mode != AOUT_MODE_HEADPHONES || r != AOUT_ROUTE_BOTH) {
                 g_ao.route = AOUT_ROUTE_NONE;
                 return -1;
@@ -321,7 +343,9 @@ int aout_jack_follow(uint8_t dac_vol, int force)
  * into the headset's AOUT_HP_KEEP_MS share). */
 static uint32_t hp_trail_max(const hp_sink_t *s)
 {
-    uint32_t keep = hp_sink_src_rate(s) * AOUT_HP_KEEP_MS / 1000u + AOUT_TAP_FRAMES;
+    uint32_t rate = hp_sink_src_rate(s);
+    uint32_t ms = rate >= 44100u && hp_sink_channels(s) == 2u ? AOUT_MUSIC_KEEP_MS : AOUT_HP_KEEP_MS;
+    uint32_t keep = rate * ms / 1000u + AOUT_TAP_FRAMES;
     uint32_t most = s->cap > keep ? s->cap - keep : 0u;
     return most < s->cap / 2u ? most : s->cap / 2u;
 }
@@ -508,8 +532,17 @@ static void pump_dac(void)
         } else {
             return;
         }
-        uint32_t got = hp_sink_tap_peek(s, g_ao.tap_buf, want);
-        int took = audio_dac_write_stereo(g_ao.tap_buf, got);
+        /* In early mode a 512-frame slot lasts only 11 ms at music rates.
+         * The producer owns the tap until advance, and the DAC copies the
+         * samples synchronously. Take a full DMA slot directly if contiguous.
+         * Lockstep, mono and bank crossings keep the bounded copy path. */
+        uint32_t got = 2u * AOUT_TAP_FRAMES;
+        const int16_t *pcm = early && rate >= 44100u ? hp_sink_tap_stereo(s, got) : NULL;
+        if (!pcm) {
+            got = hp_sink_tap_peek(s, g_ao.tap_buf, want);
+            pcm = g_ao.tap_buf;
+        }
+        int took = audio_dac_write_stereo(pcm, got);
         if (took <= 0) {
             /* DAC queue full (R2: both early and lockstep modes): if the tap has drifted behind the headset's reader
              * by more than the headset can spare (slow DAC clock, repeated app stalls), drop the excess so the
@@ -805,14 +838,21 @@ void aout_set_volume(uint8_t vol, uint16_t dig)
     aout_set_volume_split(vol, vol, dig);
 }
 
-void aout_stop(void)
+static void end_file(int next_track)
 {
     g_ao.lost_tap = 0u;
     reset_wired();
     g_ao.after_armed = 0u;
     g_ao.early_on = 0u;
     s_dac_was_dry = 1u;
-    if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
+    release_idle_dac();
+    if (next_track && g_ao.route == AOUT_ROUTE_BOTH) {
+        /* Preserve the clock and analog bias only. No DMA slot, tap or
+         * headset sample from this file belongs to the next one. */
+        audio_dac_set_mute(1);
+        audio_dac_flush();
+        g_ao.idle_dac_rate = hp_sink_src_rate(g_ao.sink);
+    } else if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
         audio_dac_stop();
     }
     if (g_ao.route == AOUT_ROUTE_BT || g_ao.route == AOUT_ROUTE_BOTH) {
@@ -823,6 +863,9 @@ void aout_stop(void)
     }
     g_ao.route = AOUT_ROUTE_NONE;
 }
+
+void aout_next_track(void) { end_file(1); }
+void aout_stop(void) { end_file(0); }
 
 int aout_is_bt(void)
 {
