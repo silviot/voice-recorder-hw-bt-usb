@@ -14,10 +14,11 @@ ENTRY(_start)
 
 MEMORY
 {
+    /* LLD assigns OVERLAY members to the first compatible region. */
+    EXP_ARENA (rwx) : ORIGIN = 0x00850000, LENGTH = 0x00008000
     RAM_BOOT  (rwx) : ORIGIN = 0x00804C00, LENGTH = 0x00001000
     XIP       (rx)  : ORIGIN = 0x00C0F430, LENGTH = 0x001ECBD0
     SRAM      (rwx) : ORIGIN = 0x0081A380, LENGTH = 0x00035C80
-    EXP_ARENA (rwx) : ORIGIN = 0x00850000, LENGTH = 0x00008000
     EXP_OUT   (rw)  : ORIGIN = 0x00858000, LENGTH = 0x00004000
     SRAM_HI   (rwx) : ORIGIN = 0x0085C000, LENGTH = 0x0000B000
     /* Physical SRAM extends to 0x0087FFFF (stock FIRM used it for heaps). Unused by open_fw
@@ -125,15 +126,15 @@ SECTIONS
         *(.exp_arena)
     } > EXP_ARENA
 
-    /* A live experiment loader references the entire arena. The region bound
-     * also makes accidentally enabling both uses a link-time error. */
-    .mp3_fast : ALIGN(4) {
-        _smp3_fast = .;
-        *(.mp3_fast.text .mp3_fast.rodata)
+    /* The BTC tick and the browser need these tables independently of the
+     * active file. Only the space after them can change on a codec switch. */
+    .codec_tables : ALIGN(4) {
+        _scodec_tables = .;
+        *(.codec_tables)
         . = ALIGN(4);
-        _emp3_fast = .;
+        _ecodec_tables = .;
     } > EXP_ARENA AT > XIP
-    _simp3_fast = LOADADDR(.mp3_fast);
+    _sicodec_tables = LOADADDR(.codec_tables);
 
     .exp_out 0x00858000 (NOLOAD) : ALIGN(4) {
         KEEP(*(.exp_out))
@@ -255,6 +256,24 @@ SECTIONS
      * deliberately, with the reason in the commit (docs/DEVELOPMENT_WORKFLOW.md "Memory Budget Checks"). */
     ASSERT(_ertos_heap0 - _srtos_heap0 >= 33528, "heap_5 high region shrank: a new static in .bt_bss? see the ratchet note")
     ASSERT((_ertos_heap_lo - _srtos_heap_lo) + (_ertos_heap0 - _srtos_heap0) >= 0x13000, "total heap_5 below 76 KiB (Bluedroid + tasks need headroom)")
+
+    /* Last loadable bytes in XIP. Each decoder has a distinct flash image
+     * and runs at the same SRAM address. DEV_EXP reserves the whole arena
+     * and has no tables or overlays. Keep the two flash copies word aligned. */
+    OVERLAY _ecodec_tables : AT(LOADADDR(.ui_fast) + SIZEOF(.ui_fast)) {
+        .mp3_fast { *(.mp3_fast.text .mp3_fast.rodata) }
+        .aac_fast { *(.aac_fast.text .aac_fast.rodata) }
+    }
+    _scodec = _ecodec_tables;
+    _simp3_fast = LOADADDR(.mp3_fast);
+    _siaac_fast = LOADADDR(.aac_fast);
+    _emp3_fast = _scodec + SIZEOF(.mp3_fast);
+    _eaac_fast = _scodec + SIZEOF(.aac_fast);
+    ASSERT(ADDR(.mp3_fast) == _scodec && ADDR(.aac_fast) == _scodec, "decoder overlay address mismatch")
+    ASSERT((_scodec | _simp3_fast | _siaac_fast) % 4 == 0, "unaligned decoder address")
+    ASSERT((SIZEOF(.mp3_fast) % 4) == 0 && (SIZEOF(.aac_fast) % 4) == 0, "unaligned decoder copy")
+    ASSERT(MAX(_emp3_fast, _eaac_fast) <= ORIGIN(EXP_ARENA) + LENGTH(EXP_ARENA), "decoder overflows EXP_ARENA")
+    ASSERT(_siaac_fast + SIZEOF(.aac_fast) <= ORIGIN(XIP) + LENGTH(XIP), "decoder overflows XIP")
 
     /DISCARD/ : {
         *(.ARM.exidx* .ARM.extab* .comment .note*)

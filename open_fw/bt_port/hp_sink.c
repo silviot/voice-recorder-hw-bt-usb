@@ -5,7 +5,7 @@
 /* Reading two rows per output sample from uncached flash competes with the
  * player on 44.1 -> 48 kHz stereo. The normal BT image has SRAM for the taps. */
 #if defined(OPENFW_HP_TAPS_IN_SRAM)
-#pragma clang section rodata=".mp3_fast.rodata"
+#pragma clang section rodata=".codec_tables"
 #endif
 #include "hp_rs_taps.h"
 #if defined(OPENFW_HP_TAPS_IN_SRAM)

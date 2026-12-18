@@ -8352,6 +8352,20 @@ static void test_m4a_probe_decode_and_browse(void)
         assert(m4a_probe_stream(mem_m4a_read_cb, &mp3_m, 0x100000000ull, pbuf, sizeof(pbuf), &bad) < 0);
     }
 
+    /* A 44.1 kHz stereo PCE with seven associated data tags crosses the
+     * 24-bit reader limit. Reject every truncated prefix, including one
+     * with the END element still in memory just past the declared AU. */
+    {
+        static const uint8_t pce[] = { 0xA0, 0xA0, 0x80, 0x1C, 0x04, 0x00, 0x48, 0xD1, 0x58, 0x00, 0xE0 };
+        m4a_stream_info_t info = { .sample_rate = 44100u, .channels = 2u, .sr_idx = 4u, .aot = 2u };
+        m4a_aac_dec_init(&ws.dec, &info);
+        memcpy(ws.mid.io.in_buf, pce, sizeof(pce));
+        for (uint32_t len = 0u; len < sizeof(pce); len++) {
+            assert(m4a_aac_decode_frame(&ws, len) < 0);
+        }
+        assert(m4a_aac_decode_frame(&ws, sizeof(pce)) == 1024);
+    }
+
     /* 2. 22.05 kHz stereo transient .m4a (EIGHT_SHORT + ONLY_LONG + M/S + TNS): golden PCM parity vs FFmpeg */
     {
         mem_m4a_t m2 = { g_test_m4a_22k_stereo, (uint32_t)sizeof(g_test_m4a_22k_stereo) };

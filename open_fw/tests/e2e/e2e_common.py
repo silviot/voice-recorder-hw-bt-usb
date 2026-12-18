@@ -1312,7 +1312,7 @@ def check_elf_bss_hi(elf_path: Path, bt: Optional[int] = None) -> Tuple[bool, st
     if nm_res.returncode != 0:
         return False, f"llvm-nm failed ({nm_res.returncode}): {nm_res.stderr.strip()}"
     sec_res = subprocess.run(
-        [readelf, "-S", "-W", str(elf_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60.0
+        [readelf, "-S", "-s", "-W", str(elf_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60.0
     )
     if sec_res.returncode != 0:
         return False, f"llvm-readelf failed ({sec_res.returncode}): {sec_res.stderr.strip()}"
@@ -1329,9 +1329,16 @@ def check_elf_bss_hi(elf_path: Path, bt: Optional[int] = None) -> Tuple[bool, st
 
     # Parse `llvm-readelf -S -W` section table rows: `[Nr] Name Type Addr Off Size ES Flg ...`
     sections: Dict[str, Tuple[int, int, str, str]] = {}
+    section_locations: Dict[str, Tuple[int, int]] = {}
+    symbol_sections: Dict[str, int] = {}
     for line in sec_res.stdout.splitlines():
         s = line.strip()
         if not s.startswith("["):
+            # Symbol rows end in "Vis Ndx Name". An address alone cannot
+            # distinguish functions in different overlays at the same VMA.
+            fields = s.split()
+            if len(fields) == 8 and fields[0].endswith(":") and fields[6].isdigit():
+                symbol_sections[fields[7]] = int(fields[6])
             continue
         rb = s.find("]")
         if rb < 0:
@@ -1339,13 +1346,14 @@ def check_elf_bss_hi(elf_path: Path, bt: Optional[int] = None) -> Tuple[bool, st
         rest = s[rb + 1 :].split()
         if len(rest) < 6:
             continue
-        sec_name, sec_type, addr_hex, _off_hex, size_hex = rest[:5]
+        sec_name, sec_type, addr_hex, off_hex, size_hex = rest[:5]
         # ES is rest[5], Flags may be empty (if next token is Lk integer); check if rest[6] has letters.
         flags = ""
         if len(rest) >= 7 and not rest[6].isdigit():
             flags = rest[6]
         try:
             sections[sec_name] = (int(addr_hex, 16), int(size_hex, 16), sec_type, flags)
+            section_locations[sec_name] = (int(s[1:rb]), int(off_hex, 16))
         except ValueError:
             pass
 
@@ -1397,13 +1405,41 @@ def check_elf_bss_hi(elf_path: Path, bt: Optional[int] = None) -> Tuple[bool, st
             errors.append(f".bt_fast={bt_fast}")
 
         if "g_exp_arena" not in syms:
-            # The normal BT image uses the idle upload arena for MP3 + A2DP.
-            hot_symbols = ["L3_decode", "mp3d_synth_granule", "g_l3_huff_tabs"]
+            # The browser and the BTC task must still see their tables when
+            # either decoder owns the rest of the 32 KiB upload arena.
+            resident = ["g_l3_huff_tabs"]
             if "hp_rs_process" in syms:
-                hot_symbols += ["hp_rsg_up_taps", "hp_rsg_down_taps"]
-            for name in hot_symbols:
-                if not 0x00850000 <= syms.get(name, 0) < 0x00858000:
-                    errors.append(f"{name} outside playback SRAM")
+                resident += ["hp_rsg_up_taps", "hp_rsg_down_taps"]
+            layout = {
+                ".codec_tables": resident,
+                ".mp3_fast": ["L3_decode", "mp3d_synth_granule"],
+                ".aac_fast": ["aac_decode_frame", "aac_decode_ics", "aac_filterbank_to_pcm", "aac_imdct",
+                              "k_m4a_imdct_a_2048", "k_m4a_imdct_b_2048"],
+            }
+            # Member VMAs coincide. Compare the *separate* flash copies
+            # against the ELF so a missing objcopy -j cannot silently pass.
+            xip_path = elf_path.with_name("xip.bin")
+            xip = xip_path.read_bytes() if xip_path.exists() else None
+            elf = elf_path.read_bytes()
+            for sec, names in layout.items():
+                start, size, _, flags = sections.get(sec, (0, 0, "", ""))
+                expected = 0x00850000 if sec == ".codec_tables" else syms.get("_ecodec_tables")
+                if start != expected or not size or start + size > 0x00858000 or (start | size) & 3:
+                    errors.append(f"{sec} invalid SRAM range {start:#x}+{size:#x}")
+                    continue
+                if sec != ".codec_tables" and "X" not in flags:
+                    errors.append(f"{sec} is not executable")
+                index, src = section_locations[sec]
+                for name in names:
+                    if symbol_sections.get(name) != index or not start <= syms.get(name, 0) < start + size:
+                        errors.append(f"{name} outside {sec}")
+                if xip is not None:
+                    off = syms.get("_si" + sec[1:], 0) - 0x00C0F430
+                    if off < 0 or xip[off:off + size] != elf[src:src + size]:
+                        errors.append(f"{sec} flash copy missing or corrupt")
+            for name in ("openfw_codec_select", "mp3_decode_frame_ex", "m4a_aac_decode_frame"):
+                if not 0x00C0F430 <= syms.get(name, 0) < 0x00DFC000:
+                    errors.append(f"{name} outside XIP")
 
     ok = len(errors) == 0
     return ok, (

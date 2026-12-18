@@ -11,6 +11,7 @@
 #include "sl6801_regs.h"
 #include "sl6801_rom.h"
 #include "openfw.h"
+#include "openfw_codec_sram.h"
 
 extern uint32_t _estack;
 extern uint32_t _sidata, _sdata, _edata;
@@ -432,9 +433,9 @@ __attribute__((noinline)) static void bt_static_init(void)
     for (volatile uint32_t *dst = &_sbt_fast; dst < &_ebt_fast; dst++, src++) {
         *dst = *src;
     }
-    extern uint32_t _simp3_fast, _smp3_fast, _emp3_fast;
-    src = &_simp3_fast;
-    for (volatile uint32_t *dst = &_smp3_fast; dst < &_emp3_fast; dst++, src++) {
+    extern uint32_t _sicodec_tables, _scodec_tables, _ecodec_tables;
+    src = &_sicodec_tables;
+    for (volatile uint32_t *dst = &_scodec_tables; dst < &_ecodec_tables; dst++, src++) {
         *dst = *src;
     }
     for (volatile uint32_t *dst = &_sbt_bss; dst < &_ebt_bss; dst++) {
@@ -443,6 +444,27 @@ __attribute__((noinline)) static void bt_static_init(void)
     for (volatile uint32_t *dst = &_sbt_lo_bss; dst < &_ebt_lo_bss; dst++) {
         *dst = 0u;
     }
+}
+#endif
+
+#if OPENFW_CODEC_SRAM
+/* Called from the XIP decoder entry points, never from an overlay. CPU0
+ * owns this region exclusively. IRQs and the BTC tick can run throughout
+ * the copy since the resampler tables stay resident next to it. */
+void openfw_codec_select(openfw_codec_t codec)
+{
+    static openfw_codec_t loaded;
+    if (loaded == codec) return;
+
+    extern uint32_t _scodec, _simp3_fast, _emp3_fast, _siaac_fast, _eaac_fast;
+    const volatile uint32_t *src = codec == OPENFW_CODEC_AAC ? &_siaac_fast : &_simp3_fast;
+    const uint32_t *end = codec == OPENFW_CODEC_AAC ? &_eaac_fast : &_emp3_fast;
+    for (volatile uint32_t *dst = &_scodec; dst < end; dst++, src++) {
+        *dst = *src;
+    }
+    OPENFW_DSB();
+    OPENFW_ISB();
+    loaded = codec;
 }
 #endif
 

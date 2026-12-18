@@ -1,5 +1,5 @@
 /*
- * ISO/IEC 14496-3 AAC-LC Read-Only Tables (XIP .rodata)
+ * ISO/IEC 14496-3 AAC-LC Read-Only Tables (M4A_TABLE selects hot SRAM tables)
  *
  * Incorporates 0BSD (BSD Zero Clause) window, twiddle, TNS, and SWB data from
  * John Regan's miniaac (https://buffering.party/software/miniaac/) plus
@@ -73,7 +73,7 @@ static const uint8_t k_m4a_tns_max_bands_short[16] = {
     9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0, 0,
 };
 
-static const uint8_t k_m4a_cb_params[12] = {
+static const uint8_t k_m4a_cb_params[12] M4A_TABLE = {
     0x00u, 0x61u, 0x61u, 0xE2u, 0xE2u, 0x24u, 0x24u, 0xA7u, 0xA7u, 0xACu, 0xACu, 0xB0u,
 };
 
@@ -81,7 +81,7 @@ static const uint8_t k_m4a_hcb_max_len[12] = {
     19, 11, 9, 16, 12, 13, 11, 12, 10, 15, 12, 12,
 };
 
-static const uint16_t k_m4a_hcb_sym_base[12] = {
+static const uint16_t k_m4a_hcb_sym_base[12] M4A_TABLE = {
     0, 0, 81, 162, 243, 324, 405, 486, 550, 614, 783, 952,
 };
 
@@ -96,7 +96,7 @@ static const uint8_t k_m4a_hcb_sf_sym[121] = {
     15, 16, 18, 20, 17, 11, 12, 14, 13,
 };
 
-static const int8_t k_m4a_hcb_tuples[1241][4] = {
+static const int8_t k_m4a_hcb_tuples[1241][4] __attribute__((aligned(4))) = {
     {0,0,0,0}, {1,0,0,0}, {-1,0,0,0}, {0,0,0,-1}, {0,1,0,0}, {0,0,0,1}, {0,0,-1,0}, {0,0,1,0},
     {0,-1,0,0}, {1,-1,0,0}, {-1,1,0,0}, {0,0,-1,1}, {0,1,-1,0}, {0,-1,1,0}, {0,0,1,-1}, {1,1,0,0},
     {0,0,-1,-1}, {-1,-1,0,0}, {0,-1,-1,0}, {1,0,-1,0}, {0,1,0,-1}, {-1,0,1,0}, {0,0,1,1}, {1,0,1,0},
@@ -519,7 +519,7 @@ static const uint16_t k_m4a_hcb_base_local[12][20] = {
     { 0u, 0u, 0u, 0u, 0u, 2u, 8u, 15u, 31u, 90u, 145u, 240u, 283u, 0u, 0u, 0u, 0u, 0u, 0u, 0u },
 };
 
-static const float k_m4a_iq_small[256] = {
+static const float k_m4a_iq_small[256] M4A_TABLE = {
     0.000000000e+00f, 1.000000000e+00f, 2.519842100e+00f, 4.326748711e+00f, 6.349604208e+00f, 8.549879733e+00f,
     1.090272356e+01f, 1.339051828e+01f, 1.600000000e+01f, 1.872075441e+01f, 2.154434690e+01f, 2.446378100e+01f,
     2.747314182e+01f, 3.056735094e+01f, 3.374199170e+01f, 3.699318111e+01f, 4.031747360e+01f, 4.371178704e+01f,
@@ -595,7 +595,7 @@ static const uint8_t k_m4a_bitrev8[256] = {
     0x0Fu, 0x8Fu, 0x4Fu, 0xCFu, 0x2Fu, 0xAFu, 0x6Fu, 0xEFu, 0x1Fu, 0x9Fu, 0x5Fu, 0xDFu, 0x3Fu, 0xBFu, 0x7Fu, 0xFFu,
 };
 
-static const float k_m4a_imdct_a_2048[1024] = {
+static const float k_m4a_imdct_a_2048[1024] M4A_TABLE = {
     1.000000000e+00f, -0.000000000e+00f, 9.999811649e-01f, -6.135884672e-03f, 9.999247193e-01f, -1.227153838e-02f,
     9.998306036e-01f, -1.840673015e-02f, 9.996988177e-01f, -2.454122901e-02f, 9.995294213e-01f, -3.067480400e-02f,
     9.993223548e-01f, -3.680722415e-02f, 9.990777373e-01f, -4.293825850e-02f, 9.987954497e-01f, -4.906767607e-02f,
@@ -769,7 +769,7 @@ static const float k_m4a_imdct_a_2048[1024] = {
     -9.999247193e-01f, -1.227153838e-02f, -9.999811649e-01f, -6.135884672e-03f,
 };
 
-static const float k_m4a_imdct_b_2048[1024] = {
+static const float k_m4a_imdct_b_2048[1024] M4A_TABLE = {
     9.999997020e-01f, 7.669902989e-04f, 9.999973774e-01f, 2.300969092e-03f, 9.999926686e-01f, 3.834942589e-03f,
     9.999855757e-01f, 5.368907005e-03f, 9.999761581e-01f, 6.902858615e-03f, 9.999644160e-01f, 8.436794393e-03f,
     9.999502897e-01f, 9.970709682e-03f, 9.999338388e-01f, 1.150460169e-02f, 9.999150038e-01f, 1.303846762e-02f,

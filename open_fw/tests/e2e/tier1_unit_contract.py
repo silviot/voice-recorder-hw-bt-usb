@@ -511,7 +511,7 @@ def t1_f06_01(w: Path) -> Tuple[bool, str]:
     for bt in (1, 0):
         bdir = w / f"arm_bt{bt}"
         res = subprocess.run(
-            ["make", "-C", str(ec.OPEN_FW_DIR), f"BT={bt}", f"LLD={lld}", f"BUILD_DIR={bdir}", f"{bdir}/open_fw.elf"],
+            ["make", "-C", str(ec.OPEN_FW_DIR), f"BT={bt}", f"LLD={lld}", f"BUILD_DIR={bdir}", f"{bdir}/xip.bin"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=300.0,
         )
         if res.returncode != 0:

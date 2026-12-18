@@ -235,10 +235,16 @@ The [linker script](sl6801_firm.ld) defines the region limits. Actual section si
 | Lower SRAM | `0x00805C00..0x0081A37F` | Hot BT/SBC and UI code, diagnostic statics when enabled, then the lower RTOS heap. |
 | `.text` / `.rodata` | `0x00C0F430` | Quad SPI NOR XIP; hot routines and selected tables are copied into SRAM. |
 | Main SRAM | `0x0081A380..0x0084FFFF` | `.data`, `.bss` and `.noinit`, including hot LVGL/LCD code, frame buffer, audio rings and static LVGL pool. |
-| Experiment / MP3 region | `0x00850000..0x00857FFF` | Uploaded probes with `DEV_EXP=1`; normal BT images use this space for hot Layer III decode code and tables instead. |
+| Experiment / decoder region | `0x00850000..0x00857FFF` | Uploaded probes with `DEV_EXP=1`. Normal BT images keep the headset filters and MP3 probe tables here and load the active AAC or MP3 decoder alongside them. |
 | Experiment output | `0x00858000..0x0085BFFF` | 16 KiB capture buffer. |
 | `.bss_hi` | `0x0085C000..0x00866FFF` | Upper static buffers below the main stack. |
 | Upper RTOS region | `0x0086B000..0x0087FFFF` | RTOS and Bluetooth statics, then the upper FreeRTOS heap. |
+
+CPU0 copies the decoder from flash on the first frame and on changes between AAC
+and MP3. The two decoders share a run address. Keep their entry points, metadata
+probes and anything used by the Bluetooth task outside both overlays. The
+`T1-F06-01` test checks the SRAM layout and compares each flash copy in
+`xip.bin` with its ELF section.
 
 ## microSD Disk Layout (exFAT)
 

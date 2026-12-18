@@ -9,16 +9,18 @@
  * SPDX-License-Identifier: MIT
  */
 #include "openfw_m4a.h"
-#include "m4a_tables.h"
+#include "openfw_codec_sram.h"
 
-/* Place the hottest AAC-LC inner kernels (2048-point FFT/IMDCT + Huffman tuple
- * decoders) into the idle experiment arena SRAM alongside MP3 & headset FIR taps
- * on BT=1 builds (SL6801 has no XIP flash cache). */
-#if defined(__arm__) && OPENFW_BT_BLUEDROID && !OPENFW_ENABLE_USB_EXP && !defined(OPENFW_HOST_MMIO)
-#define M4A_HOT __attribute__((section(".mp3_fast.text"), noinline))
+/* Only decode-time code and tables may use the overlay. Probing a stream
+ * (including its ASC bit reader) must work with either codec resident. */
+#if OPENFW_CODEC_SRAM
+#define M4A_HOT   __attribute__((section(".aac_fast.text"), noinline))
+#define M4A_TABLE __attribute__((section(".aac_fast.rodata")))
 #else
 #define M4A_HOT
+#define M4A_TABLE
 #endif
+#include "m4a_tables.h"
 
 /* =========================================================================
  * Freestanding Memory & IEEE-754 Float Helpers (Zero libc / libm dependency)
@@ -133,6 +135,14 @@ static float m4a_inv_sqrt(float x)
 
 static inline int16_t m4a_clamp_s16(float x)
 {
+#if defined(__arm__) && defined(__ARM_FEATURE_DSP) && defined(__ARM_FP)
+    /* VCVT to signed integer truncates with saturation even for a
+     * malformed stream outside int32 range. SSAT clips to the PCM rails.
+     * Bias by copysign(0.5, x) for the same tie rule as the portable path. */
+    float rounded, half = __builtin_copysignf(0.5f, x);
+    __asm__("vcvt.s32.f32 %0, %1" : "=t"(rounded) : "t"(x + half));
+    return (int16_t)__builtin_arm_ssat((int32_t)m4a_f32_to_u32(rounded), 16);
+#else
     if (x >= 32767.0f) {
         return 32767;
     }
@@ -140,6 +150,7 @@ static inline int16_t m4a_clamp_s16(float x)
         return -32768;
     }
     return (int16_t)((x >= 0.0f) ? (x + 0.5f) : (x - 0.5f));
+#endif
 }
 
 /* =========================================================================
@@ -164,41 +175,30 @@ static inline int bs_has(const m4a_bs_t *bs, uint32_t nbits)
     return (nbits <= bs->total_bits && bs->bit_pos <= bs->total_bits - nbits) ? 1 : 0;
 }
 
-static uint32_t bs_read(m4a_bs_t *bs, uint32_t nbits)
+/* A 32-bit window covers the largest field (24 bits) at any bit offset.
+ * Read bytes only within the AU. Huffman lookahead pads the last 1-3 bytes
+ * with zeros and the decoder checks the actual code length before consuming. */
+static inline uint32_t bs_peek(const m4a_bs_t *bs, uint32_t nbits)
 {
-    if (nbits == 0u) {
-        return 0u;
-    }
     uint32_t byte_idx = bs->bit_pos >> 3;
-    uint32_t bit_off  = bs->bit_pos & 7u;
     uint32_t byte_end = bs->total_bits >> 3;
-    uint64_t acc      = 0u;
-    for (uint32_t k = 0u; k < 5u; k++) {
-        acc <<= 8;
-        if (byte_idx + k < byte_end) {
-            acc |= (uint64_t)bs->buf[byte_idx + k];
+    uint32_t acc = 0u;
+    if (byte_idx + 4u <= byte_end) {
+        acc = rd_be32(bs->buf + byte_idx);
+    } else {
+        for (uint32_t k = 0u; byte_idx + k < byte_end; k++) {
+            acc |= (uint32_t)bs->buf[byte_idx + k] << (24u - 8u * k);
         }
     }
-    bs->bit_pos += nbits;
-    uint32_t shift = 40u - bit_off - nbits;
-    uint32_t mask  = (nbits >= 32u) ? 0xFFFFFFFFu : ((1u << nbits) - 1u);
-    return (uint32_t)(acc >> shift) & mask;
+    return (acc << (bs->bit_pos & 7u)) >> (32u - nbits);
 }
 
-/* Peek 19 bits left-aligned (zero-padded past EOF; caller validates consumed length). */
-static inline uint32_t bs_peek19(const m4a_bs_t *bs)
+/* Read 1..24 bits. Skip longer variable-length fields by advancing bit_pos. */
+static inline uint32_t bs_read(m4a_bs_t *bs, uint32_t nbits)
 {
-    uint32_t byte_idx = bs->bit_pos >> 3;
-    uint32_t bit_off  = bs->bit_pos & 7u;
-    uint32_t byte_end = bs->total_bits >> 3;
-    uint32_t acc      = 0u;
-    for (uint32_t k = 0u; k < 4u; k++) {
-        acc <<= 8;
-        if (byte_idx + k < byte_end) {
-            acc |= (uint32_t)bs->buf[byte_idx + k];
-        }
-    }
-    return (acc << bit_off) >> 13; /* top 19 bits of (acc << bit_off) */
+    uint32_t value = bs_peek(bs, nbits);
+    bs->bit_pos += nbits;
+    return value;
 }
 
 static inline void bs_byte_align(m4a_bs_t *bs)
@@ -263,14 +263,11 @@ static int m4a_skip_or_parse_pce(m4a_bs_t *bs, uint8_t *out_sr_idx, uint8_t *out
         (void)bs_read(bs, 4u);
         ch_total += is_cpe ? 2u : 1u;
     }
-    if (!bs_has(bs, n_lfe * 4u + n_assoc * 4u + n_cc * 5u)) {
+    uint32_t skip_bits = n_lfe * 4u + n_assoc * 4u + n_cc * 5u;
+    if (!bs_has(bs, skip_bits)) {
         return -1;
     }
-    (void)bs_read(bs, n_lfe * 4u);
-    (void)bs_read(bs, n_assoc * 4u);
-    for (uint32_t i = 0u; i < n_cc; i++) {
-        (void)bs_read(bs, 5u);
-    }
+    bs->bit_pos += skip_bits;
     bs_byte_align(bs);
     if (!bs_has(bs, 8u)) {
         return -1;
@@ -1662,7 +1659,7 @@ void m4a_aac_dec_init(m4a_aac_dec_t *dec, const m4a_stream_info_t *info)
 /* O(1) 8-bit prefix + canonical fallback Huffman symbol index decoder (cb 0 = sf, 1..11 = spectral) */
 static M4A_HOT int aac_huff_decode_local(m4a_bs_t *bs, uint8_t cb)
 {
-    uint32_t peek = bs_peek19(bs);
+    uint32_t peek = bs_peek(bs, 19u);
     uint16_t f8   = k_m4a_hcb_fast8[cb][peek >> 11];
     if ((f8 & 0x8000u) == 0u) {
         uint32_t len = (uint32_t)(f8 >> 10);
@@ -1699,10 +1696,18 @@ static M4A_HOT int aac_decode_spectral_tuple(m4a_bs_t *bs, uint8_t cb, int16_t o
     uint32_t      dim = 1u + ((prm >> 5) & 3u);
     int           uns = (prm >> 7) & 1;
 
-    out[0] = (int16_t)tup[0];
-    out[1] = (int16_t)tup[1];
-    out[2] = (int16_t)tup[2];
-    out[3] = (int16_t)tup[3];
+#if defined(__arm__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    /* Keep this a single aligned word read from uncached flash. */
+    uint32_t packed;
+    __builtin_memcpy(&packed, __builtin_assume_aligned(tup, 4), sizeof(packed));
+    __asm__("" : "+r"(packed));
+    out[0] = (int8_t)packed;
+    out[1] = (int8_t)(packed >> 8);
+    out[2] = (int8_t)(packed >> 16);
+    out[3] = (int8_t)(packed >> 24);
+#else
+    for (unsigned i = 0u; i < 4u; i++) out[i] = tup[i];
+#endif
 
     if (uns) {
         uint32_t signs_needed = 0u;
@@ -1802,7 +1807,7 @@ static int aac_parse_ics_info(m4a_bs_t *bs, uint8_t sr_idx, m4a_ics_t *ics)
     return 0;
 }
 
-static int aac_decode_ics(m4a_bs_t *bs, uint8_t sr_idx, int common_window,
+static M4A_HOT int aac_decode_ics(m4a_bs_t *bs, uint8_t sr_idx, int common_window,
                           m4a_ics_t *ics, float *spec)
 {
     if (!bs_has(bs, 8u)) {
@@ -2086,7 +2091,7 @@ static void aac_apply_pns_single(const m4a_ics_t *ics, uint8_t sr_idx, float *sp
     }
 }
 
-static void aac_apply_cpe_stereo_and_pns(const m4a_aac_work_t *work, uint8_t sr_idx,
+static M4A_HOT void aac_apply_cpe_stereo_and_pns(const m4a_aac_work_t *work, uint8_t sr_idx,
                                          float *spec_l, float *spec_r, uint32_t *rng)
 {
     const m4a_ics_t *ics_l = &work->ics[0];
@@ -2218,7 +2223,29 @@ static void aac_apply_cpe_stereo_and_pns(const m4a_aac_work_t *work, uint8_t sr_
     }
 }
 
-static void aac_apply_tns(const m4a_ics_t *ics, uint8_t sr_idx, float *spec, float lpc[16])
+/* The preceding bins already contain the predictor history in processing
+ * order. At a band edge the missing history is zero. Keep the subtraction
+ * order intact and make the direction constant in the inner loop. */
+static inline __attribute__((always_inline)) void aac_tns_filter(float *p, int32_t size, int32_t order,
+                                                                const float *restrict lpc, int32_t inc)
+{
+    for (int32_t i = 0; i < size; i++) {
+        float *cur = p + i * inc;
+        float val = *cur;
+        int32_t count = i < order ? i : order;
+        int32_t j = 1;
+        for (; j + 3 <= count; j += 4) {
+            val -= lpc[j]     * cur[-j * inc];
+            val -= lpc[j + 1] * cur[-(j + 1) * inc];
+            val -= lpc[j + 2] * cur[-(j + 2) * inc];
+            val -= lpc[j + 3] * cur[-(j + 3) * inc];
+        }
+        for (; j <= count; j++) val -= lpc[j] * cur[-j * inc];
+        *cur = val;
+    }
+}
+
+static M4A_HOT void aac_apply_tns(const m4a_ics_t *ics, uint8_t sr_idx, float *spec, float lpc[16])
 {
     if (ics->tns_n_filt == 0u) {
         return;
@@ -2278,22 +2305,8 @@ static void aac_apply_tns(const m4a_ics_t *ics, uint8_t sr_idx, float *spec, flo
         int32_t size = (int32_t)(end - start);
         int32_t inc  = flt->direction ? -1 : 1;
         float  *p    = &spec[(uint32_t)flt->win * 128u + (flt->direction ? (end - 1u) : start)];
-        float   st[12];
-        for (uint8_t j = 0u; j < ord; j++) {
-            st[j] = 0.0f;
-        }
-        for (int32_t i = 0; i < size; i++) {
-            float val = *p;
-            for (uint8_t j = 0u; j < ord; j++) {
-                val -= lpc[j + 1u] * st[j];
-            }
-            for (uint8_t j = (uint8_t)(ord - 1u); j > 0u; j--) {
-                st[j] = st[j - 1u];
-            }
-            st[0] = val;
-            *p    = val;
-            p    += inc;
-        }
+        if (inc > 0) aac_tns_filter(p, size, ord, lpc, 1);
+        else aac_tns_filter(p, size, ord, lpc, -1);
     }
 }
 
@@ -2303,61 +2316,68 @@ static void aac_apply_tns(const m4a_ics_t *ics, uint8_t sr_idx, float *spec, flo
 
 static inline uint16_t aac_bitrev16(uint16_t n)
 {
+#if defined(__arm__) && defined(__clang__)
+    return __builtin_bitreverse16(n);   /* RBIT instead of two uncached flash reads */
+#else
     return (uint16_t)(((uint16_t)k_m4a_bitrev8[n & 0xFFu] << 8) | (uint16_t)k_m4a_bitrev8[n >> 8]);
+#endif
 }
 
-static M4A_HOT void aac_imdct(float *buf, uint16_t n)
+static M4A_HOT void aac_imdct(float *buf, uint32_t n, int folded)
 {
+    /* Use full-width counters so the Cortex-M4 can step pointers without
+     * truncating the index after each butterfly. n is 256 or 2048. */
     const float *A  = (n == 2048u) ? k_m4a_imdct_a_2048 : k_m4a_imdct_a_256;
     const float *B  = (n == 2048u) ? k_m4a_imdct_b_2048 : k_m4a_imdct_b_256;
     const float *C  = (n == 2048u) ? k_m4a_imdct_c_2048 : k_m4a_imdct_c_256;
-    const uint16_t ld   = (n == 2048u) ? 11u : 8u;
-    const uint16_t n2   = (uint16_t)(n >> 1);
-    const uint16_t n4   = (uint16_t)(n >> 2);
-    const uint16_t n8   = (uint16_t)(n >> 3);
-    const uint16_t n3_4 = (uint16_t)(n - n4);
+    const uint32_t ld   = (n == 2048u) ? 11u : 8u;
+    const uint32_t n2   = n >> 1;
+    const uint32_t n4   = n >> 2;
+    const uint32_t n8   = n >> 3;
 
-    /* Step 0: mirror odd symmetry into upper half */
-    for (uint16_t k = n2; k < n; k++) {
-        buf[k] = -buf[n - k - 1u];
+    /* Fold the odd mirror into the pre-rotation and the first butterfly.
+     * Each input meets its own negation. Defer that factor of two to the
+     * final power-of-two scale. Only the odd slots hold FFT results. */
+    for (uint32_t k = 0u; k < n2; k += 4u) {
+        uint32_t j = n2 - k - 4u;
+        uint32_t t = j / 2u;
+        float x = buf[j], y = buf[j + 2u];
+        float u = -buf[k + 3u], v = -buf[k + 1u];
+        float a = x * A[t] - y * A[t + 1u];
+        float b = x * A[t + 1u] + y * A[t];
+        float c = u * A[t + n4] - v * A[t + n4 + 1u];
+        float d = u * A[t + n4 + 1u] + v * A[t + n4];
+        buf[n2 + k + 3u] = a + c;
+        buf[n2 + k + 1u] = b + d;
+        buf[k + 3u] = (a - c) * A[j] - (b - d) * A[j + 1u];
+        buf[k + 1u] = (b - d) * A[j] + (a - c) * A[j + 1u];
     }
 
-    /* Step 1: pre-twiddle into odd indices */
-    for (uint16_t k = 0u, k2 = 0u, k4 = 0u; k < n4; k++, k2 = (uint16_t)(k2 + 2u), k4 = (uint16_t)(k4 + 4u)) {
-        float a = buf[n - k4 - 1u];
-        float b = buf[n - k4 - 3u];
-        float c = buf[k4];
-        float d = buf[k4 + 2u];
-        buf[n - k4 - 1u] = (c - a) * A[k2]     - (d - b) * A[k2 + 1u];
-        buf[n - k4 - 3u] = (c - a) * A[k2 + 1u] + (d - b) * A[k2];
-    }
-
-    /* Step 2: first butterfly stage */
-    for (uint16_t k = 0u, k4 = 0u; k < n8; k++, k4 = (uint16_t)(k4 + 4u)) {
-        float a = buf[n2 + k4 + 3u];
-        float b = buf[n2 + k4 + 1u];
-        float c = buf[k4 + 3u];
-        float d = buf[k4 + 1u];
-        buf[n2 + k4 + 3u] = a + c;
-        buf[n2 + k4 + 1u] = b + d;
-        buf[k4 + 3u]      = (a - c) * A[n2 - 4u - k4] - (b - d) * A[n2 - 3u - k4];
-        buf[k4 + 1u]      = (b - d) * A[n2 - 4u - k4] + (a - c) * A[n2 - 3u - k4];
-    }
-
-    /* Step 3: remaining DIF FFT butterfly stages */
-    for (uint16_t l = 0u; l < (uint16_t)(ld - 3u); l++) {
-        uint16_t k0    = (uint16_t)(n >> (l + 2u));
-        uint16_t k1    = (uint16_t)(1u << (l + 3u));
-        uint16_t r_end = (uint16_t)(n >> (l + 4u));
-        uint16_t s_end = (uint16_t)(1u << (l + 1u));
-        for (uint16_t r = 0u, r4 = 0u; r < r_end; r++, r4 = (uint16_t)(r4 + 4u)) {
+    /* Remaining DIF FFT butterfly stages. */
+    for (uint32_t l = 0u; l < ld - 3u; l++) {
+        uint32_t k0    = n >> (l + 2u);
+        uint32_t k1    = 1u << (l + 3u);
+        uint32_t r_end = n >> (l + 4u);
+        uint32_t s_end = 1u << (l + 1u);
+        /* At r = 0 the twiddle is always (1, 0). This is a quarter
+         * of all remaining butterflies in a long window. */
+        for (uint32_t s = 0u; s < s_end; s++) {
+            uint32_t i = n - 1u - 2u * k0 * s;
+            uint32_t j = i - k0;
+            float a = buf[i], b = buf[i - 2u], c = buf[j], d = buf[j - 2u];
+            buf[i] = a + c;
+            buf[i - 2u] = b + d;
+            buf[j] = a - c;
+            buf[j - 2u] = b - d;
+        }
+        for (uint32_t r = 1u, r4 = 4u; r < r_end; r++, r4 += 4u) {
             float wr = A[r * k1];
             float wi = A[r * k1 + 1u];
-            for (uint16_t s = 0u, s2 = 0u; s < s_end; s++, s2 = (uint16_t)(s2 + 2u)) {
-                uint16_t i0 = (uint16_t)(n - 1u - k0 * s2 - r4);
-                uint16_t i1 = (uint16_t)(n - 3u - k0 * s2 - r4);
-                uint16_t j0 = (uint16_t)(n - 1u - k0 * (s2 + 1u) - r4);
-                uint16_t j1 = (uint16_t)(n - 3u - k0 * (s2 + 1u) - r4);
+            for (uint32_t s = 0u, s2 = 0u; s < s_end; s++, s2 += 2u) {
+                uint32_t i0 = n - 1u - k0 * s2 - r4;
+                uint32_t i1 = n - 3u - k0 * s2 - r4;
+                uint32_t j0 = n - 1u - k0 * (s2 + 1u) - r4;
+                uint32_t j1 = n - 3u - k0 * (s2 + 1u) - r4;
                 float a = buf[i0], b = buf[i1], c = buf[j0], d = buf[j1];
                 buf[i0] = a + c;
                 buf[i1] = b + d;
@@ -2367,63 +2387,37 @@ static M4A_HOT void aac_imdct(float *buf, uint16_t n)
         }
     }
 
-    /* Step 4: bit-reversal permutation on odd slots */
-    for (uint16_t i = 1u; i + 1u < n8; i++) {
-        uint16_t j = (uint16_t)(aac_bitrev16(i) >> (16u - ld + 3u));
-        if (i < j) {
-            uint16_t i8 = (uint16_t)(8u * i);
-            uint16_t j8 = (uint16_t)(8u * j);
-            for (uint16_t o = 1u; o <= 7u; o = (uint16_t)(o + 2u)) {
-                float t      = buf[i8 + o];
-                buf[i8 + o]  = buf[j8 + o];
-                buf[j8 + o]  = t;
-            }
-        }
+    /* Read the odd slots in bit-reversed order. Mirroring the group
+     * index also mirrors its reversal, so both sides of the C rotation
+     * can feed the B rotation directly. The four results go into the
+     * unused even slots, one folded quarter in each half of the buffer. */
+    const float scale = n == 2048u ? 1.0f / 1024.0f : 1.0f / 128.0f;
+    for (uint32_t k = 0u; k < n8; k++) {
+        uint32_t r = 8u * (aac_bitrev16((uint16_t)k) >> (16u - ld + 3u));
+        float a = buf[n - 1u - r], b = buf[n - 3u - r];
+        float c = buf[r + 3u], d = buf[r + 1u];
+        uint32_t t = 2u * k, m = n2 - 2u - t;
+        float c0 = C[t], c1 = C[t + 1u];
+        float x = 0.5f * (a + c + c1 * (a - c) + c0 * (b + d));
+        float u = 0.5f * (a + c - c1 * (a - c) - c0 * (b + d));
+        float y = 0.5f * (b - d + c1 * (b + d) - c0 * (a - c));
+        float v = 0.5f * (-b + d + c1 * (b + d) - c0 * (a - c));
+        buf[t]      = (u * B[m + 1u] - v * B[m]) * scale;
+        buf[m]      = (x * B[t + 1u] - y * B[t]) * scale;
+        buf[n2 + m] = -(x * B[t] + y * B[t + 1u]) * scale;
+        buf[n2 + t] = -(u * B[m] + v * B[m + 1u]) * scale;
     }
 
-    /* Step 5: compact odd slots into [0..n/2-1] */
-    for (uint16_t k = 0u, k2 = 0u; k < n2; k++, k2 = (uint16_t)(k2 + 2u)) {
-        buf[k] = buf[k2 + 1u];
-    }
+    if (folded) return;
 
-    /* Step 6: mirror-scatter into upper half */
-    for (uint16_t k = 0u, k2 = 0u, k4 = 0u; k < n8; k++, k2 = (uint16_t)(k2 + 2u), k4 = (uint16_t)(k4 + 4u)) {
-        buf[n    - 1u - k2] = buf[k4];
-        buf[n    - 2u - k2] = buf[k4 + 1u];
-        buf[n3_4 - 1u - k2] = buf[k4 + 2u];
-        buf[n3_4 - 2u - k2] = buf[k4 + 3u];
+    /* Unfold both quarters. The second half is symmetric, the first odd. */
+    for (uint32_t k = 0u; k < n4; k++) {
+        buf[k]      = buf[2u * k];
+        buf[n2 + k] = buf[n2 + 2u * k];
     }
-
-    /* Step 7: C post-rotation */
-    for (uint16_t k = 0u, k2 = 0u; k < n8; k++, k2 = (uint16_t)(k2 + 2u)) {
-        float a = buf[n2 + k2];
-        float b = buf[n2 + k2 + 1u];
-        float c = buf[n - 2u - k2];
-        float d = buf[n - 1u - k2];
-        float c0 = C[k2], c1 = C[k2 + 1u];
-        buf[n2 + k2]      = 0.5f * (a + c + c1 * (a - c) + c0 * (b + d));
-        buf[n - 2u - k2]  = 0.5f * (a + c - c1 * (a - c) - c0 * (b + d));
-        buf[n2 + k2 + 1u] = 0.5f * (b - d + c1 * (b + d) - c0 * (a - c));
-        buf[n - 1u - k2]  = 0.5f * (-b + d + c1 * (b + d) - c0 * (a - c));
-    }
-
-    /* Step 8: B post-twiddle */
-    for (uint16_t k = 0u, k2 = 0u; k < n4; k++, k2 = (uint16_t)(k2 + 2u)) {
-        float a = buf[n2 + k2];
-        float b = buf[n2 + k2 + 1u];
-        buf[k]           = a * B[k2]      + b * B[k2 + 1u];
-        buf[n2 - 1u - k] = a * B[k2 + 1u] - b * B[k2];
-    }
-
-    /* Finalize TDAC unfolding & 1/n scaling */
-    float scale = (n == 2048u) ? (1.0f / 2048.0f) : (1.0f / 256.0f);
-    for (uint16_t k = 0u; k < n4; k++) {
-        buf[n3_4 + k] = -buf[k] * scale;
-        buf[k]        =  buf[k + n4] * scale;
-    }
-    for (uint16_t k = n4; k < n2; k++) {
-        buf[k]      = -buf[n2 - k - 1u];
-        buf[k + n4] =  buf[n + n4 - k - 1u];
+    for (uint32_t k = 0u; k < n4; k++) {
+        buf[n2 - 1u - k] = -buf[k];
+        buf[n - 1u - k]  = buf[n2 + k];
     }
 }
 
@@ -2441,7 +2435,7 @@ static inline float aac_prev_overlap(const m4a_aac_dec_t *dec, uint8_t ch, uint3
  * Run filterbank on 2048-float contiguous workspace `samples` (samples[0..1023] = spec),
  * updating dec->overlap[ch] and writing quantized PCM into pcm_out[i * pcm_stride].
  */
-static void aac_filterbank_to_pcm(float *samples, m4a_aac_dec_t *dec, uint8_t ch,
+static M4A_HOT void aac_filterbank_to_pcm(float *samples, m4a_aac_dec_t *dec, uint8_t ch,
                                   uint8_t wseq, uint8_t wshape,
                                   int16_t *pcm_out, uint32_t pcm_stride)
 {
@@ -2449,22 +2443,36 @@ static void aac_filterbank_to_pcm(float *samples, m4a_aac_dec_t *dec, uint8_t ch
 
     switch (wseq) {
     case AAC_WIN_ONLY_LONG: {
-        aac_imdct(samples, 2048u);
+        aac_imdct(samples, 2048u, dec->prev_long_right[ch]);
         const float *w_prev = wshape_prev ? k_m4a_win_kbd_1024 : k_m4a_win_sin_1024;
-        for (uint32_t i = 0u; i < 1024u; i++) {
-            float y = aac_prev_overlap(dec, ch, i) + samples[i] * w_prev[i];
-            pcm_out[i * pcm_stride] = m4a_clamp_s16(y);
-        }
-        /* Save folded 512 unwindowed floats (samples[1024..1535]); right window applied next frame */
-        for (uint32_t i = 0u; i < 512u; i++) {
-            dec->overlap[ch][i] = samples[1024u + i];
+        if (dec->prev_long_right[ch]) {
+            /* The two mirrored samples share the previous overlap and the
+             * same window pair. Retire that overlap as soon as both have
+             * been emitted, with no second pass over the 1024-point window. */
+            for (uint32_t i = 0u; i < 512u; i++) {
+                uint32_t j = 1023u - i;
+                float prev = dec->overlap[ch][i];
+                float left = w_prev[i], right = w_prev[j];
+                float sample = samples[2u * i];
+                float x = prev * right + sample * left;
+                float y = prev * left - sample * right;
+                pcm_out[i * pcm_stride] = m4a_clamp_s16(x);
+                pcm_out[j * pcm_stride] = m4a_clamp_s16(y);
+                dec->overlap[ch][i] = samples[1024u + 2u * i];
+            }
+        } else {
+            for (uint32_t i = 0u; i < 1024u; i++) {
+                float y = aac_prev_overlap(dec, ch, i) + samples[i] * w_prev[i];
+                pcm_out[i * pcm_stride] = m4a_clamp_s16(y);
+            }
+            for (uint32_t i = 0u; i < 512u; i++) dec->overlap[ch][i] = samples[1024u + i];
         }
         dec->prev_long_right[ch] = 1u;
         break;
     }
 
     case AAC_WIN_LONG_START: {
-        aac_imdct(samples, 2048u);
+        aac_imdct(samples, 2048u, 0);
         const float *w_cur  = wshape      ? k_m4a_win_kbd_128  : k_m4a_win_sin_128;
         const float *w_prev = wshape_prev ? k_m4a_win_kbd_1024 : k_m4a_win_sin_1024;
         for (uint32_t i = 0u; i < 1024u; i++) {
@@ -2483,10 +2491,10 @@ static void aac_filterbank_to_pcm(float *samples, m4a_aac_dec_t *dec, uint8_t ch
 
     case AAC_WIN_EIGHT_SHORT: {
         for (int w = 7; w >= 1; w--) {
-            m4a_copy(&samples[(uint32_t)w * 256u], &samples[(uint32_t)w * 128u], 128u * sizeof(float));
+            __builtin_memcpy(&samples[(uint32_t)w * 256u], &samples[(uint32_t)w * 128u], 128u * sizeof(float));
         }
         for (uint32_t w = 0u; w < 8u; w++) {
-            aac_imdct(&samples[w * 256u], 256u);
+            aac_imdct(&samples[w * 256u], 256u, 0);
         }
         const float *w_cur  = wshape      ? k_m4a_win_kbd_128 : k_m4a_win_sin_128;
         const float *w_prev = wshape_prev ? k_m4a_win_kbd_128 : k_m4a_win_sin_128;
@@ -2549,7 +2557,7 @@ static void aac_filterbank_to_pcm(float *samples, m4a_aac_dec_t *dec, uint8_t ch
 
     case AAC_WIN_LONG_STOP:
     default: {
-        aac_imdct(samples, 2048u);
+        aac_imdct(samples, 2048u, 0);
         const float *w_prev = wshape_prev ? k_m4a_win_kbd_128 : k_m4a_win_sin_128;
         for (uint32_t i = 0u; i < 448u; i++) {
             pcm_out[i * pcm_stride] = m4a_clamp_s16(aac_prev_overlap(dec, ch, i));
@@ -2573,11 +2581,8 @@ static void aac_filterbank_to_pcm(float *samples, m4a_aac_dec_t *dec, uint8_t ch
     dec->prev_win_shape[ch] = wshape;
 }
 
-int m4a_aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
+static M4A_HOT int aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
 {
-    if (!ws || frame_len == 0u || frame_len > M4A_MAX_FRAME_BYTES) {
-        return -1;
-    }
     m4a_aac_dec_t  *dec  = &ws->dec;
     m4a_aac_work_t *work = &ws->mid.io.u.work;
     if (dec->sr_idx < 3u || dec->sr_idx > 11u || dec->out_channels == 0u || dec->out_channels > 2u) {
@@ -2724,7 +2729,7 @@ int m4a_aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
         aac_filterbank_to_pcm(ws->fb_work, dec, 0u, wseq[0], wshape[0], &ws->dec_pcm[0], 1u);
         if (ch_decoded >= 2u) {
             /* Downmix unexpected stereo CPE into mono output cleanly */
-            m4a_copy(ws->fb_work, ws->spec1, 1024u * sizeof(float));
+            __builtin_memcpy(ws->fb_work, ws->spec1, sizeof(ws->spec1));
             int16_t r_tmp;
             for (uint32_t i = 0u; i < 1024u; i++) {
                 ws->fb_work[1024u + i] = 0.0f;
@@ -2739,7 +2744,7 @@ int m4a_aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
     } else {
         aac_filterbank_to_pcm(ws->fb_work, dec, 0u, wseq[0], wshape[0], &ws->dec_pcm[0], 2u);
         if (ch_decoded >= 2u) {
-            m4a_copy(ws->fb_work, ws->spec1, 1024u * sizeof(float));
+            __builtin_memcpy(ws->fb_work, ws->spec1, sizeof(ws->spec1));
             aac_filterbank_to_pcm(ws->fb_work, dec, 1u, wseq[1], wshape[1], &ws->dec_pcm[1], 2u);
         } else {
             /* Mono SCE inside stereo track: duplicate channel 0 to Right */
@@ -2750,4 +2755,13 @@ int m4a_aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
     }
 
     return (int)M4A_SAMPLES_PER_FRAME;
+}
+
+int m4a_aac_decode_frame(openfw_m4a_scratch_t *ws, uint32_t frame_len)
+{
+    if (!ws || frame_len == 0u || frame_len > M4A_MAX_FRAME_BYTES) {
+        return -1;
+    }
+    openfw_codec_select(OPENFW_CODEC_AAC);
+    return aac_decode_frame(ws, frame_len);
 }

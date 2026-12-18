@@ -8,10 +8,11 @@
  * SPDX-License-Identifier: MIT
  */
 #include "openfw_mp3.h"
+#include "openfw_codec_sram.h"
 
 /* The BT image uses the idle experiment arena for Layer III decode and synthesis.
  * Experiment-enabled images reserve that SRAM for uploaded code. */
-#if defined(__arm__) && OPENFW_BT_BLUEDROID && !OPENFW_ENABLE_USB_EXP && !defined(OPENFW_HOST_MMIO)
+#if OPENFW_CODEC_SRAM
 #define MP3_HOT __attribute__((section(".mp3_fast.text"), noinline))
 #define MP3_TABLE __attribute__((section(".mp3_fast.rodata")))
 #else
@@ -635,7 +636,8 @@ static float L3_pow_43(int x)
     return g_pow43[16 + idx] * (1.0f + frac * ((4.0f / 3.0f) + frac * (2.0f / 9.0f))) * (float)mult;
 }
 
-static const int16_t g_l3_huff_tabs[] MP3_TABLE = {
+/* Also used by mp3_validate_stream() in the browser, even after AAC playback. */
+static const int16_t g_l3_huff_tabs[] CODEC_SHARED_TABLE = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     785,785,785,785,784,784,784,784,513,513,513,513,513,513,513,513,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,
     -255,1313,1298,1282,785,785,785,785,784,784,784,784,769,769,769,769,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,290,288,
@@ -1103,7 +1105,7 @@ static void L3_change_sign(float *grbuf)
 
 static void L3_imdct_gr(float *grbuf, float *overlap, unsigned block_type, unsigned n_long_bands)
 {
-    static const float g_mdct_window[2][18] = {
+    static const float g_mdct_window[2][18] MP3_TABLE = {
         {
             0.99904822f,0.99144486f,0.97629601f,0.95371695f,0.92387953f,0.88701083f,0.84339145f,0.79335334f,0.73727734f,
             0.04361938f,0.13052619f,0.21643961f,0.30070580f,0.38268343f,0.46174861f,0.53729961f,0.60876143f,0.67559021f
@@ -1588,6 +1590,7 @@ int mp3_decode_frame_ex(mp3_dec_t *dec, mp3_scratch_t *scratch,
         return (int)hdr_frame_samples(hdr);
     }
 
+    openfw_codec_select(OPENFW_CODEC_MP3);
     if (nch == 2 && dec->last_nch == 1u) {
         mp3_memset(dec->mdct_overlap[1], 0u, sizeof(dec->mdct_overlap[1]));
     }
