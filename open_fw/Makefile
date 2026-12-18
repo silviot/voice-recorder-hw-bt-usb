@@ -244,7 +244,7 @@ endif
 
 include bt/firmware.mk
 
-SPLASH_PNG  := ../assets/zirmeto_welcome_112x44.png
+SPLASH_PNG  := ../assets/zirmeto_welcome_144x45.png
 SPLASH_HDR  := $(BUILD_DIR)/zirmeto_splash.h
 STOCK_DUMP  := ../dumps/firmware_2M.bin
 OUT_BIN     := ../dumps/firmware_2M_openfw.bin

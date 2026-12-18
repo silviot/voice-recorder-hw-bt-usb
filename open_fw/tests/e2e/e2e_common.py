@@ -42,7 +42,7 @@ BUILD_ROOT = SUITE_ROOT / REPO_KEY
 PROBES_DIR = E2E_DIR / "probes"
 
 LVGL_DIR = OPEN_FW_DIR / "third_party" / "lvgl"
-SPLASH_PNG = REPO_ROOT / "assets" / "zirmeto_welcome_112x44.png"
+SPLASH_PNG = REPO_ROOT / "assets" / "zirmeto_welcome_144x45.png"
 
 MKFS_EXFAT = "/usr/sbin/mkfs.exfat"
 FSCK_EXFAT = "/usr/sbin/fsck.exfat"

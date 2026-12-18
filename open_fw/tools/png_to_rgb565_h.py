@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Convert an 112x44 PNG image (e.g. assets/zirmeto_welcome_112x44.png) into a
+Convert a PNG image (e.g. assets/zirmeto_welcome_144x45.png) into a
 C header defining a static const uint16_t RGB565 pixel array for open_fw.
 
 SPDX-License-Identifier: MIT
@@ -18,9 +18,9 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Convert PNG asset to C uint16_t RGB565 header.")
     p.add_argument("png", type=Path, help="Input PNG image")
     p.add_argument("--out", type=Path, required=True, help="Output C header path")
-    p.add_argument("--symbol", default="ZIRMETO_SPLASH_112X44", help="C array symbol name")
-    p.add_argument("--width", type=int, default=112, help="Target width (default 112)")
-    p.add_argument("--height", type=int, default=44, help="Target height (default 44)")
+    p.add_argument("--symbol", default="ZIRMETO_SPLASH", help="C array symbol name")
+    p.add_argument("--width", type=int, default=144, help="Target width (default 144)")
+    p.add_argument("--height", type=int, default=45, help="Target height (default 45)")
     args = p.parse_args()
 
     img = Image.open(args.png).convert("RGB")

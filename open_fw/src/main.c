@@ -7017,9 +7017,9 @@ int openfw_main(void)
         openfw_log_puts("LCD_FILL_US=");
         openfw_log_u32(fill_us);
         openfw_log_putc('\n');
-        lcd_blit_rgb565((uint16_t)((160u - ZIRMETO_SPLASH_112X44_WIDTH) / 2u), 12u,
-                        ZIRMETO_SPLASH_112X44_WIDTH, ZIRMETO_SPLASH_112X44_HEIGHT,
-                        ZIRMETO_SPLASH_112X44);
+        lcd_blit_rgb565((uint16_t)((160u - ZIRMETO_SPLASH_WIDTH) / 2u), 12u,
+                        ZIRMETO_SPLASH_WIDTH, ZIRMETO_SPLASH_HEIGHT,
+                        ZIRMETO_SPLASH);
         backlight_apply(user_bl_pct());
 
         if (g_sd_mounted) {

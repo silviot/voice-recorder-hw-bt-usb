@@ -10,9 +10,10 @@ The [approved Pinecone pack](https://github.com/codemyriad/cassini-ux/tree/be9dc
 | `browser/icon-32.png` | `web_emu/zirmeto.png` |
 | `browser/icon-48.png` | `web_emu/zirmeto-48.png` |
 
-The recorder uses the square artwork at its original placement. The 44 px tile gives a 26 px pinecone next to the 18 px Noto Sans Medium wordmark. From the repository root, render the OpenFW splash and the smaller stock firmware patch asset with Inkscape and ImageMagick.
+OpenFW renders the original SVG at 144×45 px with tighter margins. The 37 px pinecone and the Noto Sans Medium wordmark sit above the progress bar on the 160×80 display. The README and stock patch use the smaller exports. From the repository root, render the OpenFW splash and the smaller stock firmware patch asset with Inkscape and ImageMagick.
 
 ```sh
+inkscape assets/zirmeto-welcome.svg --export-area=8:6:110:38 --export-width=144 -o assets/zirmeto_welcome_144x45.png
 inkscape assets/zirmeto-welcome.svg -o assets/zirmeto_welcome_112x44.png
 magick assets/zirmeto_welcome_112x44.png -resize 80x40 -background '#110C08' -gravity center -extent 80x40 assets/zirmeto_welcome_80x40.png
 ```
