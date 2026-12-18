@@ -49,6 +49,7 @@ static uint8_t sim_hp_out;            /* bt:hp_out: the output setting (BT_HP_OU
 static int sim_hp_active;
 static int sim_hp_parked;             /* bt:hp_park: the headset session parked (state DEAD), the phone session not */
 static int sim_auto_off_preset = -1;   /* bt:auto_off: the auto power-off choice of SD:/bt_phone_cfg.bin (-1: none) */
+static int sim_auto_sync_preset = -1;  /* bt:auto_sync: choose the recorder's Auto sync setting before boot */
 
 static uint16_t sim_col565(lv_color_t c)
 {
@@ -948,6 +949,8 @@ static void dispatch_events_at(uint32_t elapsed_ms)
             } else if (strcmp(ev->str, "auto_off") == 0) {
                 /* SD:/bt_phone_cfg.bin as the firmware will load it (fire before boot loads it, e.g. @1) */
                 sim_auto_off_preset = (int)(ev->arg <= 3u ? ev->arg : 2u);
+            } else if (strcmp(ev->str, "auto_sync") == 0) {
+                sim_auto_sync_preset = ev->arg != 0u;
             } else if (strcmp(ev->str, "park") == 0) {
                 /* a BT fault while a recording runs: the session is silenced and parked (state DEAD) */
                 openfw_log_puts("BT parked (fault while recording), reason 9 (sim)\n");
@@ -978,7 +981,7 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 g_fw_sim.bt_sim_sync_seen = 0u;
                 g_fw_sim.bt_sim_sync_pending = 0u;
             } else if (strcmp(ev->str, "auth") == 0) {
-                /* the app connected and authenticated; it sends +XREC:SYNC only at the end of its pass */
+                /* The app connected and authenticated, but has not reported its queue yet. */
                 g_fw_sim.bt_sim_active = 1u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;
                 g_fw_sim.bt_sim_spp_open = 1u;
@@ -991,6 +994,7 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 g_fw_sim.bt_sim_spp_open = 0u;
                 g_fw_sim.bt_sim_xrec_auth = 0u;
                 g_fw_sim.bt_sim_xfer_active = 0u;
+                g_fw_sim.bt_sim_xfer_total = 0u;
             } else if (strcmp(ev->str, "queue") == 0) {
                 g_fw_sim.bt_sim_active = 1u;
                 g_fw_sim.bt_sim_stop_countdown = 0u;
@@ -999,6 +1003,7 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 g_fw_sim.bt_sim_xfer_active = 0u;
                 g_fw_sim.bt_sim_sync_seen = 1u;
                 g_fw_sim.bt_sim_sync_pending = (uint16_t)ev->arg;
+                g_fw_sim.bt_sim_sync_seq++;
             } else if (strcmp(ev->str, "xfer_dn") == 0 || strcmp(ev->str, "xfer_up") == 0) {
                 uint8_t is_up = (strcmp(ev->str, "xfer_up") == 0) ? 1u : 0u;
                 uint32_t tot = is_up ? 18000u : 2800000u;
@@ -1011,8 +1016,12 @@ static void dispatch_events_at(uint32_t elapsed_ms)
                 g_fw_sim.bt_sim_xfer_total = tot;
                 g_fw_sim.bt_sim_xfer_done = (tot * (ev->arg > 100u ? 100u : ev->arg)) / 100u;
                 snprintf(g_fw_sim.bt_sim_xfer_name, sizeof(g_fw_sim.bt_sim_xfer_name), "REC_0042.wav");
+            } else if (strcmp(ev->str, "xfer_stale") == 0) {
+                /* The two-second transfer display expired before the controller declared a link timeout. */
+                g_fw_sim.bt_sim_xfer_active = 0u;
             } else if (strcmp(ev->str, "idle") == 0) {
                 g_fw_sim.bt_sim_xfer_active = 0u;
+                g_fw_sim.bt_sim_xfer_total = 0u;
                 g_fw_sim.bt_sim_sync_seen = 0u;
                 g_fw_sim.bt_sim_sync_pending = 0u;
                 g_fw_sim.bt_sim_cwx_seq++;
@@ -1656,9 +1665,15 @@ void bt_phone_cfg_defaults(bt_phone_cfg_t *cfg)
 int bt_phone_cfg_load(bt_phone_cfg_t *cfg)
 {
     if (!cfg) return -1;
-    if (!s_phone_cfg_saved && sim_auto_off_preset < 0) return -1;
+    if (!s_phone_cfg_saved && sim_auto_off_preset < 0 && sim_auto_sync_preset < 0) return -1;
     *cfg = s_phone_cfg;
-    if (!s_phone_cfg_saved) cfg->auto_off_idx = (uint8_t)sim_auto_off_preset;
+    if (!s_phone_cfg_saved && sim_auto_off_preset >= 0) cfg->auto_off_idx = (uint8_t)sim_auto_off_preset;
+    if (!s_phone_cfg_saved && sim_auto_sync_preset >= 0) {
+        /* A recorder with an existing phone, as supplied by bt_xrec_has_mitm_bond below. */
+        cfg->auto_sync = (uint8_t)sim_auto_sync_preset;
+        cfg->phone_valid = 1u;
+        memset(cfg->phone_bda, 0x11, sizeof(cfg->phone_bda));
+    }
     return 0;
 }
 int bt_phone_cfg_save(const bt_phone_cfg_t *cfg)
@@ -1692,6 +1707,7 @@ int bt_xrec_start(exfat_vol_t *vol, int sd_mounted)
 {
     if (sim_hp_active || g_fw_sim.bt_sim_parked || sim_hp_parked) return -1;
     s_bt_sim_vol = sd_mounted ? vol : NULL;
+    g_fw_sim.bt_sim_sync_seq = 0u;
     if (!g_fw_sim.bt_sim_active) bt_sim_note(g_fw_sim.bt_sim_start_ms, &g_fw_sim.bt_sim_starts);
     g_fw_sim.bt_sim_active = 1u;
     g_fw_sim.bt_sim_stop_countdown = 0u;
@@ -1731,6 +1747,7 @@ void bt_xrec_stop(void)
     g_fw_sim.bt_sim_stop_countdown = 0u;
     g_fw_sim.bt_sim_xfer_active = 0u;
     g_fw_sim.bt_sim_spp_open = 0u;       /* the session is gone, and its link and sync report with it */
+    g_fw_sim.bt_sim_xfer_total = 0u;
     g_fw_sim.bt_sim_xrec_auth = 0u;
     g_fw_sim.bt_sim_sync_seen = 0u;
     g_fw_sim.bt_sim_sync_pending = 0u;
@@ -1769,6 +1786,8 @@ void bt_xrec_get_sync_info(bt_xrec_sync_info_t *out)
     memset(out, 0, sizeof(*out));
     out->sync_seen      = g_fw_sim.bt_sim_sync_seen;
     out->sync_pending   = g_fw_sim.bt_sim_sync_pending;
+    out->sync_seq       = g_fw_sim.bt_sim_sync_seq;
+    out->xfer_incomplete = g_fw_sim.bt_sim_xrec_auth && g_fw_sim.bt_sim_xfer_done < g_fw_sim.bt_sim_xfer_total;
     out->cwx_seq        = g_fw_sim.bt_sim_cwx_seq;
     out->fs_seq         = g_fw_sim.bt_sim_fs_seq;
     out->last_cwx_state = g_fw_sim.bt_sim_last_cwx_state;
@@ -1897,6 +1916,7 @@ void fw_sim_reset_soc(uint8_t *img, uint32_t sectors, int sd_present, uint32_t v
     s_aout_fallback_ok = 0;
     s_phone_cfg_saved = 0;
     sim_auto_off_preset = -1;
+    sim_auto_sync_preset = -1;
     bt_phone_cfg_defaults(&s_phone_cfg);
 #endif
 

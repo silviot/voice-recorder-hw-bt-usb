@@ -115,9 +115,10 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
   shorter than requested, e.g. it was replaced after `LS`) ends with one short frame and **no** N = 0 frame: treat a
   frame shorter than the burst's first frame as its end, and a silence after a short first frame as EOF (then ask
   again from the new offset; that burst gets the N = 0 frame).
-* Errors come as text instead of a frame: `+XREC:ERR,<NOENT|NOSD|NAME|ARGS|SDIO|BUSY|LATER,<ms>>`. `BUSY`: the
-  file being recorded (never sent; skip it). `LATER,<ms>`: a stereo recording runs (also sent in place of further
-  frames when one starts during a stream); ask again after `<ms>`. See 5.5.
+* A text error can replace a frame (`+XREC:ERR,<NOENT|NOSD|NAME|ARGS|SDIO|BUSY|LATER,<ms>>`). With `live=1`,
+  `BUSY` on the active recording means the client should wait for `STAT` to show `rec_bytes > 44`, then request
+  only the flushed bytes. This works for mono and stereo. Older firmware may keep the active file busy until
+  recording stops or return `LATER,<ms>` during stereo recording. Retry after `<ms>` in that case. See 5.5.
 * Do not send another command while a GETS streams (LS, PUT and GETS cancel it).
 * `total` may be any size: open_fw streams it with back-pressure (there is no credit window to respect). Use large
   windows (64 KiB when idle, 16 KiB while recording, docs/BT_SYNC_SPEED_AND_RECORDING.md A1): each GETS costs a
@@ -147,11 +148,19 @@ The earlier clean-room host (`src/bt_hci.c` + `src/bt_spp.c`) was deleted in pla
   recording number never inherits an old transcript.
 * `+XREC:RECSTART` -> `+XREC:OK,RECSTART,<name>`; `+XREC:RECSTOP` -> `+XREC:OK,RECSTOP` | `ERR,NOTREC`.
 * `+XREC:SYNC,<pending 0..65535>[,<eta_sec 0..65535>]` -> `+XREC:OK,SYNC,<pending>` | `ERR,ARGS`. Cooperative background
-  sync status (`sync=1` in `PONG`): sent by the phone at the end of a sync pass. `pending` counts recordings still
-  awaiting download, on-phone transcription/diarization, or `.cwx` upload. When `pending == 0` and the client closes
-  SPP, a background sync session on the recorder clears its `sync_pending` flag and shuts down Bluetooth within ~1.5 s
-  (and powers off automatically if the idle auto-off timer has elapsed); when `pending > 0`, the recorder stays
-  connectable in low-power page scan so the phone can reconnect as soon as transcription finishes and push the `.cwx`.
+  sync status (`sync=1` in `PONG`). The phone can report pending work before moving files and again at the end
+  of a pass. `pending` counts recordings awaiting download, on-phone transcription/diarization, or `.cwx` upload.
+  When `pending == 0` and the client closes SPP, the recorder clears its background `sync_pending` flag and shuts
+  down Bluetooth within ~1.5 s. It powers off automatically if the idle auto-off timer has elapsed. When
+  `pending > 0`, the recorder stays connectable in low-power page scan so the phone can reconnect as soon as
+  transcription finishes and push the `.cwx`.
+  With recorder Auto sync on, losing the link partway through a file triggers a page to the bonded phone after
+  about 3 s, both in the background and on the Phone screen. The recorder uses the same retry when a link held
+  across REC start or stop closes before the phone reports the new sync state. It tries again 15 s and 38 s
+  after that first page if needed. An authenticated reconnect or `SYNC,0` cancels the remaining attempts.
+  Opening Phone carries over a queued automatic sync. In the background after recording, a single pending report
+  followed by a disconnect can also trigger a retry before any bytes move. When the phone reports its queue both
+  before and after a completed transfer, the recorder waits quietly while the phone transcribes.
 * `REBOOT`, `DFU`, `OTA`, `LOG`, `RUN`, `DSP` / `GAIN` / `CH` / `VOR`: maintenance and development commands, not
   needed by a sync client (see `xrec_proto.c`). Bench images only (`make BT=1 BENCH=1`): `DBG` (measurement counters)
   and `DBG,PACE[,<bytes/s>[,<budget us>]]` (read / set the GETS rate cap of 5.5 and its counters:
@@ -180,8 +189,9 @@ client sees slower replies, and some commands wait for the end of the recording.
 * **Pairing needs the recorder idle.** `PAIR` answers `LATER` (no PIN attempt used) because the key is saved to the
   card; the pairing window closes after 60 s, so in practice a phone is bound only while the recorder does not
   record. Clients should say so ("stop the recording to pair") instead of reporting a generic failure.
-* **Stereo recordings (`live=1`):** `GETS` / `GET` continue best-effort at a ~36,000 B/s rate cap (`pace_ms = 456`) with a
-  2.5 ms pass budget while yielding to recorder audio blocks. (Legacy images without `live=1` returned `ERR,LATER,<ms>`.) `LS` and `STAT` still answer.
+* **Stereo recordings (`live=1`).** `GETS` / `GET` continue at up to 36,000 B/s (`pace_ms = 456`) with a
+  2.5 ms pass budget while yielding to recorder audio blocks. The stereo WAV grows at 64,000 B/s, so even
+  a healthy live sync has audio left to download after Stop. `LS` and `STAT` still answer.
 * Older clients: extra STAT fields are ignored by position-based parsers and `BUSY` skips the file. `LATER` is an
   unknown reason, and nothing on the card is lost or changed, but it is not always confined to one file: the Cassini
   app before its S4 change (cassini-android-recorder `c1104d47`, "Sync finished recordings while the recorder

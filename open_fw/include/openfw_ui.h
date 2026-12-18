@@ -410,6 +410,9 @@ typedef struct {
     char           bt_peer[24];
     uint8_t        bt_xfer_up;      /* 1: phone -> device; 0: device -> phone */
     char           bt_xfer_name[24];
+#if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
+    uint8_t        bt_phone_known;  /* previously authenticated phone, in the gap before bt_xfer_done */
+#endif
     uint32_t       bt_xfer_done;    /* bytes */
     uint32_t       bt_xfer_total;   /* bytes; 0 = unknown: no bar */
     uint8_t        bt_pct;          /* bt_xfer_done of bt_xfer_total, 0..100 */

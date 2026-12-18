@@ -1250,6 +1250,144 @@ def t4_14(w: Path) -> Tuple[bool, str]:
                      v["player_date"], v["footer"]) for k, v in snaps.items()])
 
 
+def t4_29(w: Path) -> Tuple[bool, str]:
+    """A phone that reported pending work loses the link partway through a download."""
+    img = w / "t4_29.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/record", "REC_0042.wav", ec.build_pcm_wav(1.0))
+    phone = (_press_seq("RIGHT", 3000) + _press_seq("RIGHT", 3200)
+             + _press_seq("ENTER", 3400) + _press_seq("ENTER", 3700))
+    # SYNC,1 stays latched across a disconnect. The transfer display expires before the link times out.
+    transfer = ["bt:queue:1@5000", "bt:xfer_dn:68@6000", "snap:rx@6800", "bt:xfer_stale@8100"]
+    drop = transfer + ["bt:drop@11000"]
+    results = {}
+    screens = {}
+    after_back = {}
+
+    def run(name, events):
+        sim = ec.run_fw_sim(img, events=events, end_ms=57000, bt=True)
+        rx = sim["snaps"][0]
+        screens[name] = (rx["scr"], rx["bt_pct"])
+        if len(sim["snaps"]) > 1:
+            after_back[name] = sim["snaps"][1]["scr"]
+        results[name] = [t for t in sim["bt_pokes"] if t >= 11000]
+        return results[name]
+
+    home = run("home", drop)
+    screen = run("phone", phone + drop)
+    # A reconnect stops the remaining pages. Another drop may retry once more, then the cap applies.
+    retry = run("retry", phone + drop + ["bt:queue:1@15500", "bt:xfer_dn:77@16000", "bt:drop@17000",
+                                         "bt:queue:1@21500", "bt:xfer_dn:81@22000", "bt:drop@23000"])
+    complete = transfer + ["bt:queue:0@10000", "bt:drop@11000"]
+    done = run("done", phone + complete)
+    # A pass with both an initial and a final report has already handed the file to the phone.
+    finished = transfer + ["bt:xfer_dn:100@8800", "bt:queue:1@10000", "bt:drop@11000"]
+    processing = run("processing", phone + finished)
+    home_processing = run("home_processing", finished)
+    # No final report after reconnecting, even before the first byte. The phone needs another wake.
+    early = run("home_early", finished + ["bt:queue:1@12500", "bt:drop@13500"])
+    manual = run("disabled", ["bt:auto_sync:0@1"] + phone + drop)
+    # BACK after the first page must preserve the two remaining deadlines. It must not
+    # start another round after a successful pass, even when the file has no sidecar yet.
+    back = _press_seq("BACK", 16000) + ["snap:home@17500"]
+    handed = run("handed", phone + drop + back)
+    processing_back = run("processing_back", phone + finished + back)
+    done_back = run("done_back", phone + complete + back)
+    ok = (
+        all(rx == (0 if name.startswith("home") else 9, 68) for name, rx in screens.items())
+        and after_back == {"handed": 0, "processing_back": 0, "done_back": 0}
+        and all(len(p) == 3 and 14000 <= p[0] <= 14600 and 29000 <= p[1] <= 29800 and 52000 <= p[2] <= 53000
+                for p in (home, screen, handed))
+        and len(retry) == 2 and 14000 <= retry[0] <= 14600 and 20000 <= retry[1] <= 20600
+        and len(early) == 3 and 16500 <= early[0] <= 17000
+        and not done and not processing and not home_processing and not manual
+        and not processing_back and not done_back
+    )
+    return ok, f"screen and progress={screens}, after BACK={after_back}, pages after link loss (ms)={results}"
+
+
+def t4_30(w: Path) -> Tuple[bool, str]:
+    """Keep the phone reachable when REC starts across a closing sync or a live transfer drops."""
+    img = w / "t4_30.img"
+    b = ec.ExfatImageBuilder(img, size_mb=16)
+    b.write_bytes("/cassini", "settings.bin", _settings_screen_never())
+    b.write_bytes("/record", "REC_0042.wav", ec.build_pcm_wav(1.0))
+    rec = ["rec:1@5500", "snap:rec@7500", "rec:0@75000", "snap:stop@78000"]
+    # The last SYNC,0 belongs to the preceding round. The phone leaves without learning about REC.
+    held = ec.run_fw_sim(img, events=["bt:queue:0@4200", "bt:drop@6100"] + rec, end_ms=80000, bt=True)
+    # The phone saw the live file, then timed out between windows. Its next connection cancels the later pages.
+    live = ec.run_fw_sim(img, events=rec + [
+        "bt:queue:1@8100", "bt:xfer_dn:68@8800", "bt:xfer_stale@10900", "bt:drop@14000",
+        "bt:auth@19500", "bt:queue:1@20100", "bt:drop@21000",
+    ], end_ms=80000, bt=True)
+    # A live download can span Stop. Its two queue reports still belong to the same pass.
+    spanning = ec.run_fw_sim(img, events=rec + [
+        "bt:queue:1@8100", "bt:xfer_dn:68@60000", "bt:xfer_dn:100@79500",
+        "bt:queue:1@80000", "bt:drop@81000",
+    ], end_ms=130000, bt=True)
+    pages = [[t for t in s["bt_pokes"] if 6000 < t < 75000] for s in (held, live)]
+    ok = (
+        len(pages[0]) == 3 and 9100 <= pages[0][0] <= 9400
+        and len(pages[1]) == 1 and 17000 <= pages[1][0] <= 17300
+        and not [t for t in spanning["bt_pokes"] if t >= 75000]
+        and len(spanning["bt_starts"]) == 1 and not spanning["bt_stops"]
+        and all(len(s["bt_starts"]) == 1 and not s["bt_stops"] and s["snaps"][0]["scr"] == 1
+                and s["snaps"][1]["scr"] == 2 and 75000 <= s["bt_pokes"][-1] <= 75400
+                for s in (held, live))
+    )
+    return ok, f"held={held['bt_pokes']} live={live['bt_pokes']} spanning={spanning['bt_pokes']}"
+
+
+def t4_31(w: Path) -> Tuple[bool, str]:
+    """Reopening Phone after a missed automatic sync wakes the phone for the queued file."""
+    img = w / "t4_31.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/cassini", "settings.bin", _settings_screen_never())
+    # A fresh Phone session without queued work just waits for the app. With a saved recording
+    # the initial 75 s window has elapsed, and the 2 min retry is still in the future.
+    phone = (_press_seq("RIGHT", 95000) + _press_seq("RIGHT", 95200) + _press_seq("ENTER", 95400)
+             + _press_seq("ENTER", 95700) + ["snap:phone@98500"])
+    quiet = ec.run_fw_sim(img, events=phone, end_ms=120000, bt=True)
+    b.write_bytes("/record", "REC_0042.wav", ec.build_pcm_wav(1.0))
+    queued = ec.run_fw_sim(img, events=phone + ["bt:auth@100000"], end_ms=120000, bt=True)
+    disabled = ec.run_fw_sim(img, events=["bt:auto_sync:0@1"] + phone, end_ms=120000, bt=True)
+    pages = [t for t in queued["bt_pokes"] if t >= 95000]
+    ok = (
+        all(s["snaps"][0]["scr"] == 9 and s["snaps"][0]["phone_on"] for s in (quiet, queued, disabled))
+        and len(queued["bt_starts"]) == 2 and len(queued["bt_stops"]) == 1
+        and len(pages) == 1 and 95700 <= pages[0] <= 97000
+        and not quiet["bt_pokes"] and not disabled["bt_pokes"]
+    )
+    return ok, f"queued={queued['bt_pokes']} quiet={quiet['bt_pokes']} disabled={disabled['bt_pokes']}"
+
+
+def t4_32(w: Path) -> Tuple[bool, str]:
+    """A paired recorder with Auto sync off explains the wait. Enabling it sends the queued file."""
+    img = w / "t4_32.img"
+    b = ec.ExfatImageBuilder(img, size_mb=16)
+    b.write_bytes("/cassini", "settings.bin", _settings_screen_never())
+    record = (["rec:1@3100", "snap:live@5200", "rec:0@8000", "snap:saved@8500"]
+              + _press_seq("BACK", 11600) + ["snap:home@13000"])
+    # From Home open Settings, scroll to Auto sync, then toggle it with +.
+    toggle = _press_seq("RIGHT", 14000) + _press_seq("ENTER", 14300)
+    for row in range(10):
+        toggle += _press_seq("RIGHT", 14700 + row * 200)
+    toggle += _press_seq("VOL_UP", 17000) + _press_seq("BACK", 17500) + ["snap:queued@18000"]
+    off = ec.run_fw_sim(img, events=["bt:auto_sync:0@1"] + record + toggle, end_ms=21500, bt=True)
+    on = ec.run_fw_sim(img, events=["bt:auto_sync:1@1"] + record, end_ms=21500, bt=True)
+    snaps = {s["tag"]: s for s in off["snaps"]}
+    ok = (
+        all(snaps[k]["phone_on"] == 0 for k in ("live", "saved", "home"))
+        and snaps["home"]["bt_unsynced_count"] == 1
+        and "1 unsynced · Auto sync Off" in snaps["home"]["home_d1"]
+        and snaps["queued"]["phone_on"] == 1
+        and len(off["bt_pokes"]) == 1 and 17000 <= off["bt_pokes"][0] < 18000
+        and len(on["bt_pokes"]) == 2 and 3100 <= on["bt_pokes"][0] < 3500
+        and 8000 <= on["bt_pokes"][1] < 8500
+    )
+    return ok, f"off then enabled={off['bt_pokes']} enabled from boot={on['bt_pokes']} home={snaps['home']['home_d1']}"
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1259,4 +1397,6 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
     ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27), ("T4-28", "PhoneLink", t4_28),
+    ("T4-29", "PhoneLink", t4_29), ("T4-30", "PhoneLink", t4_30), ("T4-31", "PhoneLink", t4_31),
+    ("T4-32", "PhoneLink", t4_32),
 ]

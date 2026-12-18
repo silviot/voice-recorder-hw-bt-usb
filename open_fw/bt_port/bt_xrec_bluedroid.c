@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "openfw.h"
+#include "openfw_power_policy.h"
 #include "esp_err.h"
 #include "esp_gap_bt_api.h"
 #include "esp_spp_api.h"
@@ -2555,6 +2556,13 @@ void bt_xrec_get_sync_info(bt_xrec_sync_info_t *out)
     }
     memset(out, 0, sizeof(*out));
     out->sync_seen = s.sync_seen;
+    /* A link timeout can outlast the two-second transfer display. Read the protocol state
+     * on the app task, including whether PUTEND already committed the last upload. */
+    if (s.b != NULL && s.b->xrec.auth) {
+        const xrec_ctx_t *x = &s.b->xrec;
+        int valid = x->xfer_valid && (!x->xfer_upload || x->put_stream_mode != XREC_PUT_NONE);
+        out->xfer_incomplete = openfw_bt_bg_xfer_incomplete(valid, x->xfer_upload, x->xfer_done, x->xfer_total);
+    }
     out->sync_pending = s.sync_pending;
     out->sync_eta_sec = s.sync_eta_sec;
     out->sync_seq = s.sync_seq;

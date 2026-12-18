@@ -300,6 +300,17 @@ Other files and folders at disk root `/` (including stock/OS folders such as `DB
 A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ignored: bonds are not migrated
 (docs/BLUETOOTH_BLUEDROID_PLAN.md D8), so phones and headsets pair again once.
 
+### Automatic phone sync
+
+The recorder and the Android app have separate Auto sync settings. To sync during a recording, pair the phone,
+enable **Auto sync** and **Sync while the recorder records** in the app, then open **Settings → Auto sync**
+on the recorder. Use **+** or **−** to select **On** and press **BACK** to save. Enabling this setting also
+requests a sync for recordings already waiting on the recorder.
+
+With the recorder setting off, use **Bluetooth → Phone (sync)** and **Sync now** in the app. A paired recorder
+shows **Auto sync Off** when waiting on the Phone screen. The Bluetooth tile on Home also shows it beside
+the unsynced count when both labels fit. Pairing again leaves the recorder setting unchanged.
+
 ### File Browser Rules
 - **Dedicated Home libraries (`Recordings`, `Books` & `Music`):** Disk root `/` is ignored. The **Recordings** Home tile opens **Files**, merging `/record/` and `/record-ns/` (`.wav`, `.mp3`, `.m4a`, `.m4b`, deduplicating matching `<stem>.wav` + `<stem>.mp3` companion pairs in favor of `.wav`, sorted newest-first; `.m4a`/`.m4b` tracks are never collapsed as companions of `.wav`/`.mp3`, and folder scans skip `.mp3` files with a `.wav` sibling before bounded top-N admission so `.mp3` sort order cannot evict unrelated tracks). The **Books** (`/audiobooks/`) and **Music** (`/music/`) Home tiles appear automatically whenever at least one listable WAV, MP3, M4A or M4B exists in that library; **Last** resumes whichever recording, audiobook chapter, or music track/shuffle was played most recently, seamlessly migrating saved resume offsets and timestamps when a lossless `<stem>.wav` recording is replaced by a compressed `<stem>.mp3`.
 - **Transitive empty- & system-folder filtering:** Any directory tree with zero listable audio files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.

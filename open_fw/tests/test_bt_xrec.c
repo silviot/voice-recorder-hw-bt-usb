@@ -2694,6 +2694,15 @@ static void t_coalesce(void)
     CHECK(check_gets_frames(1000u, 20000u) == 0, "MTU 660: frames intact (%d)", check_gets_frames(1000u, 20000u));
     CHECK(m_write_max == 660u && co_all_len(0u, m_wlen_n - 1u, 660u), "MTU 660: all writes 660 B but the last "
           "(max %u, %u writes)", (unsigned)m_write_max, (unsigned)m_wlen_n);
+    bt_xrec_sync_info_t si;
+    m_now += XREC_XFER_HOLD_MS + 1u;
+    bt_xrec_get_sync_info(&si);
+    CHECK(!status().xfer_active && si.xfer_incomplete, "partial download outlives the display timer");
+    wire_clear();
+    rx(H1, "+XREC:GETS,21000,19000,640,CO.wav\r\n");
+    co_drain_all(660u);
+    bt_xrec_get_sync_info(&si);
+    CHECK(check_gets_frames(21000u, 19000u) == 0 && !si.xfer_incomplete, "last window reaches EOF");
     stop_ok();
 
     /* (e) a producer that stops with room in the ring (paced while recording, per-poll budget; here the test hook
@@ -2862,10 +2871,13 @@ static void t_sync_poke_and_key_refresh(void)
         rx_raw(H1, cwx, 64u);
         bt_xrec_poll();
         CHECK(wire_has("+XREC:OK,PUT,0,64\r\n"), "0-word CWX1 chunk staged");
+        bt_xrec_get_sync_info(&si);
+        CHECK(si.xfer_incomplete, "staged upload waits for PUTEND");
         wire_clear();
         rx(H1, "+XREC:PUTEND\r\n");
         CHECK(wire_has("+XREC:OK,PUTEND,64\r\n"), "0-word CWX1 committed");
         bt_xrec_get_sync_info(&si);
+        CHECK(!si.xfer_incomplete, "committed upload needs no reconnect");
         CHECK(si.cwx_seq == 1u && si.last_cwx_state == 2u && strcmp(si.last_cwx_name, "CO.cwx") == 0,
               "0-word CWX1 -> state 2 (seq %u state %u name '%s')", (unsigned)si.cwx_seq, si.last_cwx_state,
               si.last_cwx_name);

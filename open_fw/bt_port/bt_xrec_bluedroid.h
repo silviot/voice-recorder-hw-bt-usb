@@ -135,6 +135,7 @@ void bt_xrec_get_debug(bt_xrec_debug_t *out);
 /* Live sync / sidecar-upload telemetry + outbound doorbell poke for background sync (src/main.c, app task only). */
 typedef struct {
     uint8_t  sync_seen;          /* 1 once the current session received +XREC:SYNC,<pending> */
+    uint8_t  xfer_incomplete;    /* authenticated partial download or staged upload, independent of display timeout */
     uint16_t sync_pending;       /* last reported pending items (downloads + transcriptions + uploads) */
     uint16_t sync_eta_sec;       /* optional ETA hint from +XREC:SYNC */
     uint32_t sync_seq;           /* increments on every +XREC:SYNC command */

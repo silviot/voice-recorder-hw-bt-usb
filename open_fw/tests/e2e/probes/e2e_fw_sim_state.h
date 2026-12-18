@@ -197,6 +197,7 @@ typedef struct {
     char      bt_sim_xfer_name[24];
     uint8_t   bt_sim_sync_seen;
     uint16_t  bt_sim_sync_pending;
+    uint32_t  bt_sim_sync_seq;
     uint32_t  bt_sim_cwx_seq;
     uint32_t  bt_sim_fs_seq;
     char      bt_sim_last_cwx_name[32];

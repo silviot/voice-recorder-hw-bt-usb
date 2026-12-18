@@ -662,6 +662,10 @@ static void sweep_home(uint8_t lang)
     show(UI_SCR_HOME, &m, "home_bt_idle");
     m.bt_unsynced_count = 99;
     show(UI_SCR_HOME, &m, "home_bt_unsynced");
+    m.bt_phone_known = 1;
+    m.bt_auto_sync = 0;
+    show(UI_SCR_HOME, &m, "home_bt_auto_off");
+    m.bt_auto_sync = 1;
     m.bt_bg_state = UI_BT_BG_XFER;
     m.bt_xfer_up = 1u;
     strcpy(m.bt_xfer_name, "REC_0043.cwx");
@@ -1243,6 +1247,9 @@ static void sweep_bt(uint8_t lang)
     show(UI_SCR_BT, &m, "bt_starting");
     m = fresh(lang);
     show(UI_SCR_BT, &m, "bt_wait");
+    m.bt_phone_known = 1;
+    m.bt_auto_sync = 0;
+    show(UI_SCR_BT, &m, "bt_auto_off");
     m.bt_window_s = 118;
     show(UI_SCR_BT, &m, "bt_window");
     m = fresh(lang);

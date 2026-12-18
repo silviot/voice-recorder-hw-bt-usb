@@ -333,6 +333,12 @@ static void check_bt_i18n(void)
         /* Settings "Auto sync" and "Auto off" rows with their widest values selected */
         {
             const char *on_s = ui_tr_lang(lang, UI_STR_ON), *off_s = ui_tr_lang(lang, UI_STR_OFF);
+            char hint[32];
+            int n = snprintf(hint, sizeof(hint), "%s %s", ui_tr_bt_lang(lang, UI_BT_STR_AUTO_SYNC), off_s);
+            if (n < 0 || (size_t)n >= sizeof(hint) || px(hint, &ui_font_sm) > 120) {
+                fprintf(stderr, "Auto sync hint lang %u: %d bytes, %d px\n", (unsigned)lang, n, (int)px(hint, &ui_font_sm));
+                bad++;
+            }
             const char * sync_vals[2] = { on_s, off_s };
             for (unsigned k = 0; k < 2u; k++) {
                 char v[40];
@@ -412,6 +418,23 @@ static void check_bt_ui(ui_model_t *m)
     assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), connected_line) != 0);
     assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), ui_tr(UI_STR_BT_WAITING)) == 0);
 
+    /* A known phone can be idle even with both Android sync switches enabled. */
+    b.bt_auto_sync = 0u;
+    b.bt_phone_known = 0u;
+    ui_render_screen(UI_SCR_BT, &b);
+    assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), ui_tr(UI_STR_BT_OPEN_APP)) == 0);
+    b.bt_phone_known = 1u;
+    ui_render_screen(UI_SCR_BT, &b);
+    assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "Auto sync Off") == 0);
+    b.bt_window_s = 26u;
+    ui_render_screen(UI_SCR_BT, &b);
+    assert(strstr(lv_label_get_text(objects.bt_l2_lbl), "26") != NULL);
+    b.bt_window_s = 0u;
+    b.bt_sync_pending = 1u;
+    ui_render_screen(UI_SCR_BT, &b);
+    assert(strcmp(lv_label_get_text(objects.bt_l1_lbl), ui_tr_bt(UI_BT_STR_TRANSCRIBING)) == 0);
+    b.bt_sync_pending = 0u;
+
     /* File transfer view (bt_status_t.xfer_*): sizes with their own units, a long name dotted on one line, an upload
      * (total unknown) without a bar, and back to the connected line with the eez layout. */
     b.bt_state = 2u;
@@ -465,6 +488,9 @@ static void check_bt_ui(ui_model_t *m)
     ui_render_screen(UI_SCR_BT, &b);
     assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "1.4 / 2.0 KB") == 0);
     b.bt_state = 1u;
+    ui_render_screen(UI_SCR_BT, &b);
+    assert(strcmp(lv_label_get_text(objects.bt_l2_lbl), "Auto sync Off") == 0);
+    b.bt_auto_sync = 1u;
     ui_render_screen(UI_SCR_BT, &b);
     printf("BT=1 after the transfer: [%s] [%s]\n", lv_label_get_text(objects.bt_l1_lbl),
            lv_label_get_text(objects.bt_l2_lbl));
@@ -1034,6 +1060,49 @@ static void check_m3_ui(const ui_model_t *base)
         }
     }
 
+    /* A Music CWX uses "Lyrics" as its speaker label. Show the track title there. */
+    {
+        ui_model_t pm = *base;
+        pm.play_lib = OPENFW_LIB_MUSIC;
+        pm.play_file = (ui_file_entry_t){ .filename = "02_Night_Train.m4a", .title_off = 3, .duration_sec = 205 };
+        pm.play_has_transcript = 1;
+        pm.play_item_idx = 2;
+        pm.play_item_total = 12;
+        strcpy(pm.tr_speaker_name, "Lyrics");
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(lv_obj_has_flag(objects.ptr_spk_dot, LV_OBJ_FLAG_HIDDEN));
+        assert(!strcmp(lv_label_get_text(objects.ptr_bar_sub), "Night Train · 2/12"));
+
+        pm.play_vol_hi = 1;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(lv_obj_has_flag(objects.ptr_bar_sub, LV_OBJ_FLAG_HIDDEN));
+        pm.play_vol_hi = 0;
+        pm.play_scrub_speed = 4;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strstr(lv_label_get_text(objects.ptr_bar_sub), "4×"));
+        pm.play_scrub_speed = 0;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(!lv_obj_has_flag(objects.ptr_bar_sub, LV_OBJ_FLAG_HIDDEN));
+        assert(!strcmp(lv_label_get_text(objects.ptr_bar_sub), "Night Train · 2/12"));
+
+        /* A new track can arrive before its first timed line. */
+        pm.tr_speaker_name[0] = '\0';
+        pm.play_is_shuffle = 1;
+        pm.play_file.shared_credit = 1;
+        strcpy(pm.play_file.filename, "03_Long Repeated Band Name - Étoile.mp3");
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(!strcmp(lv_label_get_text(objects.ptr_bar_sub), "Étoile · \xEE\x80\x85"));
+
+        pm.play_file.shared_credit = 0;
+        strcpy(pm.play_file.filename, "04_A_very_long_song_title_that_needs_more_space.wav");
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        lv_obj_update_layout(objects.ptr_bar);
+        const char *title = lv_label_get_text(objects.ptr_bar_sub);
+        assert(!strncmp(title, "A very long", 11) && strstr(title, "..."));
+        assert(lv_obj_get_x(objects.ptr_bar_sub) + lv_text_get_width(title, (uint32_t)strlen(title), &ui_font_sm, 0)
+               < lv_obj_get_x(objects.ptr_batt));
+    }
+
     /* R3-2..R3-16 M6 Phase 3 UI regressions */
     {
         /* R3-2: Windowed grouped list uses CPU0 file_sel_ord / file_sel_total */
@@ -1163,6 +1232,12 @@ static void check_m3_ui(const ui_model_t *base)
             ui_render_screen(UI_SCR_HOME, &sy);
             for (int f = 0; f < 14; f++) { s_now += 16u; ui_port_task_handler(); }
             assert(!lv_obj_has_flag(objects.home_sync_pip, LV_OBJ_FLAG_HIDDEN));
+            assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "3 unsynced \xC2\xB7 Zirmeto_1D") == 0);
+            sy.bt_phone_known = 1u;
+            ui_render_screen(UI_SCR_HOME, &sy);
+            assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "3 unsynced \xC2\xB7 Auto sync Off") == 0);
+            sy.bt_auto_sync = 1u;
+            ui_render_screen(UI_SCR_HOME, &sy);
             assert(strcmp(lv_label_get_text(objects.home_detail_4_1), "3 unsynced \xC2\xB7 Zirmeto_1D") == 0);
         }
 #endif

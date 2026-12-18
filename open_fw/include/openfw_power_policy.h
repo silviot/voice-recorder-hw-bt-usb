@@ -60,12 +60,12 @@ static inline int openfw_sync_idle_due(openfw_sync_idle_t *idle, uint32_t now_ms
 /* Peers that already sent +XREC:SYNC in this session (sync_seq > 0) or were cut off mid-transfer keep awaiting
  * reconnect even after bt_xrec_clear_sync_done() clears sync_seen at REC transitions; only silent legacy peers
  * with no incomplete transfer use the 20 s cutoff. */
-static inline int openfw_bt_bg_xfer_incomplete(uint8_t xfer_active,
+static inline int openfw_bt_bg_xfer_incomplete(uint8_t xfer_valid,
                                                uint8_t xfer_upload,
                                                uint32_t xfer_done,
                                                uint32_t xfer_total)
 {
-    if (!xfer_active) {
+    if (!xfer_valid) {
         return 0;
     }
     return (xfer_upload != 0u || (xfer_total > 0u && xfer_done < xfer_total)) ? 1 : 0;
