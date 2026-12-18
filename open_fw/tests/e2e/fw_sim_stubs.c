@@ -1614,6 +1614,18 @@ int aout_bt_missing(void) { return 0; }
 void aout_set_jack(int plugged) { (void)plugged; }
 int aout_jack_follow(uint8_t dac_vol, int force) { (void)dac_vol; (void)force; return 0; }
 int aout_jack_only(void) { return 0; }
+/* The simulated headset exposes connection state to the UI, but playback
+ * stays on AOUT_ROUTE_DAC. There is no second cursor or stream to restart. */
+int aout_wav_running(void) { return 0; }
+uint32_t aout_wav_lead_ms(void) { return 0u; }
+int aout_pause_needs_restart(void) { return 0; }
+int aout_keep_wired(uint32_t *next_frame) { (void)next_frame; return 0; }
+int aout_wav_refill(uint32_t submitted, uint32_t total, int16_t *slot_lr,
+                    aout_read_lr_t read_lr, void *ctx)
+{
+    (void)submitted; (void)total; (void)slot_lr; (void)read_lr; (void)ctx;
+    return 0;
+}
 int aout_spk_ok(void) { return 1; }   /* the route is always the DAC here (aout_route above) */
 int aout_start(uint32_t src_rate, uint8_t vol_0_31) { return audio_dac_start(src_rate, vol_0_31); }
 int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch) { (void)ch; return audio_dac_write_stereo(pcm, n); }

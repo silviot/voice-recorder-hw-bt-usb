@@ -591,10 +591,11 @@ ui-gallery: $(BUILD_DIR)/ui_gallery_bin
 	$(BUILD_DIR)/ui_gallery_bin $(UI_GALLERY_DIR) --langs $(UI_GALLERY_LANGS)
 	python3 tools/ui_gallery_sheets.py $(UI_GALLERY_DIR)
 
-# Real Home -> folder -> playback transitions on synthetic exFAT cards (no recorder/dumps).
+# T3-03 links and boots both BT variants of the app simulator. The remaining
+# cases follow Home -> folder -> playback on synthetic exFAT cards.
 .PHONY: test-browser
 test-browser: $(LVGL_DIR)/lvgl.h
-	python3 tests/e2e/run_e2e.py --case T4-03 T4-04 T4-14 --verbose
+	python3 tests/e2e/run_e2e.py --case T3-03 T4-03 T4-04 T4-14 --verbose
 
 # Track completion, failed start, and pause -> USB remount on real exFAT images.
 .PHONY: test-resume
