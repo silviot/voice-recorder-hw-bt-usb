@@ -262,7 +262,7 @@ static void persist_sanitize_cursor(openfw_lib_cursor_t *dst, const openfw_lib_c
     }
     persist_copy_str(dst->dir, (uint32_t)sizeof(dst->dir), dir);
     persist_copy_str(dst->filename, (uint32_t)sizeof(dst->filename), fname);
-    dst->resume_sec = (lib_idx == OPENFW_LIB_MUSIC) ? 0u : src->resume_sec;
+    dst->resume_sec = src->resume_sec;
     dst->item_idx   = src->item_idx;
     dst->item_total = src->item_total;
     dst->valid      = 1u;
@@ -434,7 +434,7 @@ int ui_persist_save_loc(exfat_vol_t *vol, const char *last_file,
             persist_copy_str(v2.lib[idx].dir, (uint32_t)sizeof(v2.lib[idx].dir), last_dir);
         }
         persist_copy_str(v2.lib[idx].filename, (uint32_t)sizeof(v2.lib[idx].filename), last_file);
-        v2.lib[idx].resume_sec = (idx == OPENFW_LIB_MUSIC) ? 0u : last_resume;
+        v2.lib[idx].resume_sec = last_resume;
         v2.lib[idx].valid      = 1u;
     } else {
         uint8_t idx = (v2.active_lib < OPENFW_LIB_COUNT) ? v2.active_lib : (uint8_t)OPENFW_LIB_FILES;

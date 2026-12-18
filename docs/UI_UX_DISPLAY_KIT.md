@@ -95,7 +95,7 @@ All interactions use physical buttons + 1 hardware slide switch (`1 kHz` IRQ SAR
 
 The six keys share one resistor ladder, so two keys can never be pressed together: every gesture is a tap or a hold of one key.
 
-| Key | Books and Recordings, *Skip: Jump* (default) | Music, or *Skip: Track* |
+| Key | All libraries, *Skip: Jump* (default) | All libraries, *Skip: Track* |
 | :--- | :--- | :--- |
 | **PREV / NEXT tap** (released within 350 ms) | At `1×`, playing or paused: jump **10 s** back / forward on release. The jump stops at `0:00` and at the end of the file (End screen; the next track in an autoplay folder). Paused stays paused. `−10s` / `+10s` shows for 1 s in the title-line pill of the standard player (`◀◀ 10s` / `▶▶ 10s` in the status bar of the transcript view). At End, NEXT opens the next file and PREV plays the last 10 s again | Previous / next track (PREV restarts the track when it is 3 s or more in) |
 | **PREV / NEXT hold** (350 ms) | Enters the **speed dial** in that direction (`2×` or `−1×`) and steps it again every 0.6 s while held | Scrubs while held; release returns to `1×` |

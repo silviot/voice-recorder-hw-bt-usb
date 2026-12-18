@@ -2105,7 +2105,7 @@ static void make_aac_music(void)
 static void aac_keys(void)
 {
     if (aac_dial == 2) {
-        /* Music uses track-first controls. A one-second hold goes
+        /* With Skip set to Track. A one-second hold goes
          * through 2x and 4x. Release must take us directly back to 1x. */
         switch (now_ms) {
         case 1000: case 3600: bt_push_dev_key(KEY_RIGHT, 1); break;

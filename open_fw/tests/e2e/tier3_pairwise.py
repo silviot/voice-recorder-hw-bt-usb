@@ -230,22 +230,31 @@ def t3_07(w: Path) -> Tuple[bool, str]:
 
 
 def t3_08(w: Path) -> Tuple[bool, str]:
-    """#11 + #5 + #15: Shuffle all -> exit -> last_loc.bin v2 shuffle=1, resume=0."""
+    """#11 + #5 + #15: Shuffle retains its playhead and speed-dial controls across a reboot."""
     img = w / "t3_08.img"
     out_img = w / "t3_08_out.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
-    wav = ec.build_pcm_wav(2.0)
+    wav = ec.build_pcm_wav(32.0)
     for i in range(1, 6):
         b.write_bytes("/music/Art/Alb", f"{i:02d}_T{i}.wav", wav)
     ec.PROBES.get_m2_struct_probe()
     ec.PROBES.get_player_m4_probe()
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2750) + _press_seq("BACK", 3000)
-    ec.run_fw_sim(img, events=evs, end_ms=3300, out_img=out_img)
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2750)
+    evs += _press_seq("RIGHT", 3200, 480) + ["snap:fwd@3800"] + _press_seq("ENTER", 3950)
+    evs += _press_seq("LEFT", 5300, 480) + ["snap:rev@5920"] + _press_seq("ENTER", 6000)
+    evs += _press_seq("BACK", 7400)
+    run = ec.run_fw_sim(img, events=evs, end_ms=7700, out_img=out_img)
     ec.run_json_cmd([str(ec.PROBES.get_exfat_probe()), "read", str(out_img), "/cassini/last_loc.bin", str(w / "loc.bin")], check=False)
     raw = (w / "loc.bin").read_bytes() if (w / "loc.bin").exists() else b""
     parsed = ec.parse_ofl2(raw) if len(raw) == 720 else {}
-    ok = bool(parsed and parsed["libs"][2]["shuffle"] == 1 and parsed["libs"][2]["resume_sec"] == 0)
-    return ok, f"parsed={parsed}"
+    music = parsed["libs"][2]
+    cold = ec.run_fw_sim(out_img, events=_press_seq("LEFT", 2300) + _press_seq("ENTER", 2500)
+                         + ["snap:resume@2800"], end_ms=3000)["snaps"][0]
+    fwd, rev = run["snaps"]
+    ok = (music["shuffle"] == 1 and music["resume_sec"] >= 2 and fwd["pscrub"] == 2
+          and rev["pscrub"] == -1 and cold["scr"] == 4 and cold["pos"] == music["resume_sec"]
+          and cold["player_date"] == fwd["player_date"])
+    return ok, f"music={music}, dial={fwd['pscrub']}/{rev['pscrub']}, cold={cold['scr']}/{cold['pos']}"
 
 
 def t3_09(w: Path) -> Tuple[bool, str]:

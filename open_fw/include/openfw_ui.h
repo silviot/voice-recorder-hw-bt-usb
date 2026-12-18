@@ -559,7 +559,7 @@ typedef struct {
 typedef struct {
     char     dir[160];       /* e.g. "/audiobooks/Stevenson/Jekyll Hyde" */
     char     filename[64];   /* e.g. "03 Dr Jekyll Was Quite at Ease.wav" */
-    uint32_t resume_sec;     /* Files & Books: saved sec; Music: always 0 */
+    uint32_t resume_sec;     /* saved position in seconds for each library */
     uint16_t item_idx;       /* 1-based chapter/track index */
     uint16_t item_total;     /* folder chapter/track count */
     uint8_t  valid;          /* 1 when populated */

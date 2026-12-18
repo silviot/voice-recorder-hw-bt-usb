@@ -123,7 +123,7 @@ The recording screen shows the spectrogram the firmware drew while recording the
 | **Record Slide Switch** | `PB6` (active-low) | **Slide UP:** start mono/stereo WAV capture (subject to battery and storage checks). **Slide DOWN:** stop, finalize WAV, and show Saved screen. |
 | **OK / Play** | `PD0` KADC ladder | Open/confirm, play/pause, drop a spectrogram marker while recording, or hold in Files to delete. |
 | **Back** | `PD0` KADC ladder | Navigate back, exit sync, or hold in USB mode to safely eject. |
-| **Prev / Next** | `PD0` KADC ladder | Navigate tiles/lists; during playback: a tap jumps 10 s back / forward, a hold (350 ms) enters the speed dial `−64× … −1×, 1× … 64×`, where each press steps the speed (OK returns to `1×`); in Music and with the *Skip: Track* setting a tap changes file and a hold scrubs instead. |
+| **Prev / Next** | `PD0` KADC ladder | Navigate tiles/lists; during playback: a tap jumps 10 s back / forward, a hold (350 ms) enters the speed dial `−64× … −1×, 1× … 64×`, where each press steps the speed (OK returns to `1×`); with the *Skip: Track* setting a tap changes file and a hold scrubs instead. |
 | **VOL+ / VOL−** | `PD0` KADC ladder | Adjust speaker/headphone volume in 10 steps (`0–100%`, shown for 1.5 s) or Settings values. |
 | **Power (ON/OFF)** | `PMU reg 0x31` | Short press: wake/blank display; hold `2 s`: clean power-off (or charging standby on USB). Hold `8 s`: hardware PMU rescue reset. |
 

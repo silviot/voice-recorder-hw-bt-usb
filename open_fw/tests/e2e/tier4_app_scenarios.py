@@ -325,6 +325,27 @@ def t4_04(w: Path) -> Tuple[bool, str]:
     trk_marks = {f["fn"]: f["mark"] for f in sim_trk["files"]}
     alb_marks = {f["fn"]: f["mark"] for f in sim_root["files"]}
 
+    # Last must rebuild the queue as well as restore the playhead. Let the
+    # first track drain naturally, leave the second, then boot from the card.
+    for folder in ("/music", "/music/Band/Album"):
+        card = w / ("loose.img" if folder == "/music" else "album.img")
+        saved = card.with_suffix(".saved.img")
+        library = ec.ExfatImageBuilder(card, size_mb=8)
+        library.write_bytes(folder, "01_First.wav", ec.build_pcm_wav(2.0))
+        library.write_bytes(folder, "02_Second.wav", ec.build_pcm_wav(20.0))
+        empty = ("", "", 0, 0, 0, 0, 0)
+        library.write_bytes("/cassini", "last_loc.bin", ec.build_ofl2(
+            2, [empty, empty, (folder, "01_First.wav", 0, 1, 2, 1, 0)]))
+        last = _press_seq("LEFT", 2300) + _press_seq("ENTER", 2500)
+        play = ec.run_fw_sim(card, events=last + ["snap:first@3000", "snap:second@7100"]
+                             + _press_seq("BACK", 7900), end_ms=8300, out_img=saved)
+        first, second = play["snaps"]
+        cold = ec.run_fw_sim(saved, events=last + ["snap:cold@2850"], end_ms=3100)["snaps"][0]
+        if not ("First" in first["player_date"] and "Second" in second["player_date"]
+                and cold["scr"] == 4 and cold["player_date"] == second["player_date"]
+                and 2 <= cold["pos"] <= 4):
+            return False, f"{folder} advance/resume {[(x['scr'], x['player_date'], x['pos']) for x in (first, second, cold)]}"
+
     ok = (
         sim["snaps"][0]["scr"] == 3
         and sim["snaps"][0]["sel"] == 0

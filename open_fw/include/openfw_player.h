@@ -29,7 +29,7 @@
  *                 at once (-64x .. -1x, 1x .. 64x, see ui_speed_step()) and repeats every
  *                 PLAYER_KEY_STEP_MS while held; the dial stays until OK, or until a press
  *                 steps it back to 1x (the next tap then jumps again).
- *                 In track-first mode (track_first != 0, Music or Skip: Track):
+ *                 In track-first mode (track_first != 0, Skip: Track):
  *                 release < PLAYER_TRACK_HOLD_MS skips tracks (TRACK_PREV/NEXT), while
  *                 holding >= PLAYER_TRACK_HOLD_MS enters the speed dial (repeating every
  *                 PLAYER_TRACK_REPEAT_MS) and release emits SEEK_STOP.
@@ -102,12 +102,9 @@ player_action_t player_keys_step(player_keys_t *s, key_id_t raw, uint32_t now_ms
 
 /*
  * Per-folder "autoplay next track" & resume behavior:
- *   - A folder containing .autoplay (matched case-insensitively) or living under
- *     /audiobooks advances at EOF through that folder's tracks in sorted order;
- *     /music advances sequentially across albums or via the Music Shuffle deck.
- *   - Files & Books persist per-track resume positions (".autoplay.state" +
- *     last_loc.bin); Music always resumes tracks from 0:00 (or saved Shuffle
- *     seed/cursor).
+ *   - Books, Music and folders with a .autoplay marker advance through
+ *     the current folder in order and persist per-file playheads.
+ *   - Shuffle also remembers its seed and position in the deck.
  */
 #define PLAYER_AUTOPLAY_MARKER ".autoplay"
 #define PLAYER_RC_RECORD       2

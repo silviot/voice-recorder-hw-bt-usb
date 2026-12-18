@@ -2632,7 +2632,7 @@ static void test_persist_loc_v2(void)
     assert(ui_persist_load_loc_v2(&vol, &out) == -1);
     assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
 
-    /* 2. Save 3-library OFL2 auto-creates /cassini & writes 720 B last_loc.bin; Music resume clamped to 0 */
+    /* 2. Save 3-library OFL2 auto-creates /cassini & writes 720 B last_loc.bin; preserve Music position */
     openfw_persist_loc_v2_t save;
     memset(&save, 0, sizeof(save));
     save.active_lib = OPENFW_LIB_BOOKS;
@@ -2654,7 +2654,7 @@ static void test_persist_loc_v2(void)
 
     snprintf(save.lib[OPENFW_LIB_MUSIC].dir, sizeof(save.lib[2].dir), "/music/Demo_Artist/Sample_Album");
     snprintf(save.lib[OPENFW_LIB_MUSIC].filename, sizeof(save.lib[2].filename), "04_Track_One.wav");
-    save.lib[OPENFW_LIB_MUSIC].resume_sec = 777u; /* must clamp to 0 */
+    save.lib[OPENFW_LIB_MUSIC].resume_sec = 777u;
     save.lib[OPENFW_LIB_MUSIC].item_idx   = 4u;
     save.lib[OPENFW_LIB_MUSIC].item_total = 9u;
     save.lib[OPENFW_LIB_MUSIC].valid      = 1u;
@@ -2674,7 +2674,7 @@ static void test_persist_loc_v2(void)
     assert(strcmp(out.lib[0].dir, "/record-ns") == 0);
     assert(out.lib[1].valid == 1u && out.lib[1].resume_sec == 928u && out.lib[1].item_idx == 3u && out.lib[1].item_total == 10u);
     assert(strlen(out.lib[1].dir) > 120u);
-    assert(out.lib[2].valid == 1u && out.lib[2].resume_sec == 0u && out.lib[2].shuffle == 1u);
+    assert(out.lib[2].valid == 1u && out.lib[2].resume_sec == 777u && out.lib[2].shuffle == 1u);
 
     /* 3. Write fault mid-save (and exfat_close_file dir-sector write) leaves
      * previous valid last_loc.bin and free cluster count both intact */
@@ -2731,7 +2731,7 @@ static void test_persist_loc_v2(void)
         uint32_t    want_resume;
     } v1_cases[] = {
         { "/audiobooks/Author/Book", "ch01.wav", 333u, 1u, OPENFW_LIB_BOOKS, 333u },
-        { "/music/Artist/Album",     "tr02.wav", 444u, 1u, OPENFW_LIB_MUSIC, 0u   },
+        { "/music/Artist/Album",     "tr02.wav", 444u, 1u, OPENFW_LIB_MUSIC, 444u },
         { "/record",                 "REC_1.wav", 55u, 1u, OPENFW_LIB_FILES, 55u  },
         { "/audiobooks_other",       "clip.wav",  77u, 1u, OPENFW_LIB_FILES, 77u  },
         { "/audiobooks/Author/Book", "",           0u, 0u, OPENFW_LIB_BOOKS, 0u   },
@@ -7046,7 +7046,7 @@ static void test_m6_phase3_regressions(void)
     }
 
     /* 3. F-12 & R4-11: persist.c rejects /cassini, "..", and separators in filename;
-     *    round-trips 24-bit shuffle_seed & shuffle_cursor preserving 236 B / 720 B & resume_sec == 0 */
+     *    round-trips 24-bit shuffle_seed & shuffle_cursor preserving 236 B / 720 B & resume_sec */
     {
         enum { SECS = 128u };
         static uint8_t disk[SECS * 512u];
@@ -7081,7 +7081,7 @@ static void test_m6_phase3_regressions(void)
         assert(ui_persist_load_loc_v2(&vol, &got) == 0);
         assert(got.lib[0].valid == 0u); /* /cassini rejected */
         assert(got.lib[1].valid == 0u); /* '/' inside filename rejected */
-        assert(got.lib[2].valid == 1u && got.lib[2].resume_sec == 0u && got.lib[2].shuffle == 1u);
+        assert(got.lib[2].valid == 1u && got.lib[2].resume_sec == 999u && got.lib[2].shuffle == 1u);
         assert(got.lib[2].reserved == 42u);
         assert(got.reserved0 == 0xABu && got.reserved1 == 0xCDEFu);
 
