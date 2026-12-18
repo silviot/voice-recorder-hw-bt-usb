@@ -14,7 +14,7 @@
  *   - Clean-room Full-Speed Mentor MUSB + SCSI BOT USB Mass Storage (+ 0xE0
  *     vendor SCSI / SRAM experiment runner API)
  *   - Classic BT SPP + +XREC v5 wireless sync service
- *   - 2-second Zirmeto boot animation & 2-second soft power-off
+ *   - Zirmeto boot animation & 2-second soft power-off
  *
  * SPDX-License-Identifier: MIT
  */
@@ -34,7 +34,7 @@
 #include "playback_checkpoint.h"
 #include "openfw_hsprobe.h"
 #include "openfw_mode_scratch.h"
-#include "zirmeto_splash.h"
+#include "ui/boot_fade.h"
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID && !(defined(OPENFW_HCI_PROBE) && OPENFW_HCI_PROBE)
 #include "../bt_port/bt_xrec_bluedroid.h" /* plan M2.3: pairing-window gate feedback (bt_xrec_get_debug) */
 #include "../bt_port/bt_hp.h"             /* headphones mode (docs/BT_A2DP_DESIGN.md §6, §9) */
@@ -190,7 +190,7 @@ static struct {
     uint8_t  pending;     /* pos not written yet */
     uint8_t  failed;
     uint8_t  summary_done;
-} g_apm_pend;
+} g_apm_pend OPENFW_SRAM_HI;
 
 int openfw_is_fg_rec_active(void)
 {
@@ -5292,16 +5292,11 @@ static void auto_poweroff_poll(ui_screen_id_t scr, int rec_active, int bench_act
 #endif
 }
 
-static void play_boot_animation(void)
+static int play_boot_animation(void)
 {
-    /*
-     * Crisp ~0.6 s Zirmeto boot animation on 160x80 landscape TFT (logo and
-     * backlight are already lit right after lcd_init() for instant power-on
-     * feedback). Skips immediately if REC slide switch is ON or any button is pressed.
-     */
-    const uint16_t bar_x    = 30u;
-    const uint16_t bar_y    = 62u;
-    const uint16_t bar_w    = 100u;
+    const uint16_t bar_x    = BOOT_BAR_X;
+    const uint16_t bar_y    = BOOT_BAR_Y;
+    const uint16_t bar_w    = BOOT_BAR_W;
     const uint16_t col_bg   = UI_COL_BG;
     const uint16_t col_trk  = UI_COL_OFF;
     const uint16_t col_progress = UI_COL_DIM;
@@ -5312,7 +5307,7 @@ static void play_boot_animation(void)
         wdt_feed();
         if (keys_read_rec_switch() || keys_state((uint32_t *)0) != KEY_NONE ||
             keys_event_pending()) {
-            break;
+            return 0;
         }
         uint16_t fill_w = (uint16_t)(((frame + 1u) * bar_w) / 15u);
         lcd_fill_rect(bar_x, (uint16_t)(bar_y + 1u), bar_w, 2u, col_trk);
@@ -5324,18 +5319,18 @@ static void play_boot_animation(void)
         uint16_t dot_x = (uint16_t)(bar_x + ((fill_w >= 4u) ? (fill_w - 4u) : 0u));
         lcd_fill_rect(dot_x, bar_y, 4u, 4u, col_tip);
 
-        uint32_t target_ms = t_start + (frame + 1u) * 35u;
+        uint32_t target_ms = t_start + (frame + 1u) * 18u;
         while ((int32_t)(millis() - target_ms) < 0) {
             wdt_feed();
             if (keys_read_rec_switch() || keys_state((uint32_t *)0) != KEY_NONE ||
                 keys_event_pending()) {
-                break;
+                return 0;
             }
             wfi_sleep_ms(4u);
         }
     }
 
-    backlight_wake(millis());
+    return 1;
 }
 
 static void adjust_setting(int idx, int delta, uint32_t now_ms)
@@ -7017,7 +7012,7 @@ int openfw_main(void)
         openfw_log_puts("LCD_FILL_US=");
         openfw_log_u32(fill_us);
         openfw_log_putc('\n');
-        lcd_blit_rgb565((uint16_t)((160u - ZIRMETO_SPLASH_WIDTH) / 2u), 12u,
+        lcd_blit_rgb565(BOOT_LOGO_X, BOOT_LOGO_Y,
                         ZIRMETO_SPLASH_WIDTH, ZIRMETO_SPLASH_HEIGHT,
                         ZIRMETO_SPLASH);
         backlight_apply(user_bl_pct());
@@ -7054,6 +7049,7 @@ int openfw_main(void)
     openfw_log_u32(scan_us);
     openfw_log_putc('\n');
 
+    int fade_home = 0;
     if (!boot_rec) {
         uart0_puts("Switching PD0 to SARADC key ladder & entering main loop...\n");
         keys_init();
@@ -7061,7 +7057,8 @@ int openfw_main(void)
         audio_pa_set(0);
         /* Skip the boot animation when the Record slider is already ON */
         if (!keys_read_rec_switch()) {
-            play_boot_animation();
+            fade_home = play_boot_animation();
+            backlight_wake(millis());
         }
         /* Discard any residual power-on button edges latched during boot */
         (void)key_onoff_poll();
@@ -7160,6 +7157,7 @@ int openfw_main(void)
                       ui_tr_lang(g_ui.cfg.lang, UI_STR_LOW_BATTERY));
         }
     }
+    if (fade_home && scr == UI_SCR_HOME) ui_port_boot_fade(boot_fade);
     ui_render_screen(scr, &g_ui);
     cpu1_ui_sync(500u);
     if (boot_rec) {

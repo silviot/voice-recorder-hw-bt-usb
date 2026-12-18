@@ -15,6 +15,15 @@ static uint16_t s_draw_buf[BOARD_DISP_HOR_RES * BOARD_DISP_BUF_LINES]
 static int           s_port_inited = 0;
 static lv_display_t *s_disp        = NULL;
 
+static void (*s_boot_fade)(const uint16_t *);
+
+void ui_port_boot_fade(void (*fade)(const uint16_t *))
+{
+    if (BOARD_DISP_BUF_LINES >= BOARD_DISP_VER_RES &&
+        BOARD_DISP_HOR_RES == 160 && BOARD_DISP_VER_RES == 80)
+        s_boot_fade = fade;
+}
+
 OPENFW_FASTFUNC static void blit_frame_area(int32_t left, int32_t top, int32_t width, int32_t height)
 {
     const uint16_t *pixels = &s_draw_buf[top * BOARD_DISP_HOR_RES + left];
@@ -131,7 +140,14 @@ OPENFW_FASTFUNC static void ui_flush_cb(lv_display_t *disp, const lv_area_t *are
     uint16_t w = (uint16_t)(area->x2 - area->x1 + 1);
     uint16_t h = (uint16_t)(area->y2 - area->y1 + 1);
 
-    if (BOARD_DISP_BUF_LINES < BOARD_DISP_VER_RES) {
+    if (s_boot_fade) {
+        /* Hold all dirty areas until LVGL has finished composing Home. */
+        if (lv_display_flush_is_last(disp)) {
+            s_boot_fade(s_draw_buf);
+            s_boot_fade = NULL;
+            blit_frame_area(0, 0, BOARD_DISP_HOR_RES, BOARD_DISP_VER_RES);
+        }
+    } else if (BOARD_DISP_BUF_LINES < BOARD_DISP_VER_RES) {
         lcd_blit_rgb565(x, y, w, h, (const uint16_t *)(const void *)px_map);
     } else {
         /* During a push only columns already handed to the panel are live;

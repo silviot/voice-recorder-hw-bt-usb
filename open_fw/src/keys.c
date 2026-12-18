@@ -350,12 +350,14 @@ int keys_take_resync(key_id_t *out_held)
  */
 int keys_last_activity(uint32_t *t_ms)
 {
+    /* CPU1 only needs the single sticky edge flag during the boot fade. */
+    if (!t_ms) return g_key_any_edge;
     uint32_t pm;
     OPENFW_IRQ_SAVE(pm);
     int      any = g_key_any_edge;
     uint32_t t   = g_key_last_edge_ms;
     OPENFW_IRQ_RESTORE(pm);
-    if (any && t_ms) {
+    if (any) {
         *t_ms = t;
     }
     return any;

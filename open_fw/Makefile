@@ -413,7 +413,7 @@ $(BUILD_DIR)/lvgl_host/%.o: $(LVGL_DIR)/%.c include/lv_conf.h include/board_conf
 $(BUILD_DIR)/liblvgl_host.a: $(LVGL_HOST_OBJS)
 	$(AR) rcs $@ $^
 
-$(BUILD_DIR)/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
+$(BUILD_DIR)/main.o: src/main.c src/ui/boot_fade.h $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/openfw_power_policy.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: src/%.c $(CONFIG_STAMP) include/sl6801_regs.h include/sl6801_rom.h include/openfw.h include/openfw_cpu1_ipc.h include/openfw_ui.h include/openfw_i18n.h include/openfw_i18n_bt.h include/openfw_browse_filter.h include/audio_dsp.h include/openfw_exp.h include/openfw_crypto.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_cwx.h include/openfw_player.h include/openfw_apmem.h include/openfw_fs.h include/openfw_usb_msc.h include/openfw_xrec.h include/openfw_xrec_z.h include/openfw_hsprobe.h include/openfw_mode_scratch.h include/board_config.h include/lv_conf.h | $(BUILD_DIR)
@@ -460,7 +460,7 @@ test-checkpoint: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_playback_checkpoint.c src/playback_checkpoint.c -o $(BUILD_DIR)/test_playback_checkpoint
 	$(BUILD_DIR)/test_playback_checkpoint
 
-test-host: test-checkpoint build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BUILD_DIR)
+test-host: test-checkpoint build-test-core $(SPLASH_HDR) $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblvgl_host.a | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_CPU1_IPC_HOST_ATOMIC=1 -pthread tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc
 	$(BUILD_DIR)/test_cpu1_ipc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_cpu1_ipc.c -o $(BUILD_DIR)/test_cpu1_ipc_volatile
@@ -514,12 +514,12 @@ test-host: test-checkpoint build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblv
 		src/xrec_proto.c src/xrec_z.c src/mp3.c src/crypto.c src/exfat.c \
 		-o $(BUILD_DIR)/test_nologs
 	$(BUILD_DIR)/test_nologs
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO tests/test_ui_render.c $(HOST_RENDER_SRCS) \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -I$(BUILD_DIR) tests/test_ui_render.c $(HOST_RENDER_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render
 	$(BUILD_DIR)/test_ui_render $(BUILD_DIR)/ui_all_screens.ppm
 	@# BT=1 phone-mode UI (prompt, peer line, toasts): the same renderer with OPENFW_BT_BLUEDROID
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 tests/test_ui_render.c $(HOST_RENDER_BT_SRCS) \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -I$(BUILD_DIR) tests/test_ui_render.c $(HOST_RENDER_BT_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render_bt
 	$(BUILD_DIR)/test_ui_render_bt $(BUILD_DIR)/ui_all_screens_bt.ppm
@@ -529,7 +529,7 @@ test-host: test-checkpoint build-test-core $(LVGL_DIR)/lvgl.h $(BUILD_DIR)/liblv
 	@mkdir -p $(UI_GALLERY_DIR)
 	$(BUILD_DIR)/ui_gallery_bin $(UI_GALLERY_DIR) --langs none --check
 	@# LOGS=0 UI gate: Settings without diagnostic Headset test row (UI_SET_COUNT=13) + 18-language text-fit audit
-	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -DOPENFW_LOGS=0 tests/test_ui_render.c $(HOST_RENDER_BT_SRCS) \
+	$(HOST_CC) $(HOST_CFLAGS) -DOPENFW_HOST_MMIO -DOPENFW_BT_BLUEDROID=1 -DOPENFW_LOGS=0 -I$(BUILD_DIR) tests/test_ui_render.c $(HOST_RENDER_BT_SRCS) \
 		$(BUILD_DIR)/liblvgl_host.a \
 		-lm -o $(BUILD_DIR)/test_ui_render_bt_nologs
 	$(BUILD_DIR)/test_ui_render_bt_nologs $(BUILD_DIR)/ui_all_screens_bt_nologs.ppm
@@ -703,7 +703,7 @@ $(WASM_BUILD_DIR)/lvgl/%.o: $(LVGL_DIR)/%.c include/lv_conf.h include/board_conf
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_LVGL_CFLAGS) -c $< -o $@
 
-$(WASM_BUILD_DIR)/src/main.o: src/main.c $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_browse_filter.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
+$(WASM_BUILD_DIR)/src/main.o: src/main.c src/ui/boot_fade.h $(SPLASH_HDR) $(CONFIG_STAMP) include/sl6801_regs.h include/openfw.h include/openfw_ui.h include/openfw_i18n.h include/openfw_browse_filter.h include/openfw_exp.h include/openfw_wav.h include/openfw_mp3.h include/openfw_m4a.h include/openfw_player.h include/openfw_apmem.h include/openfw_hsprobe.h include/board_config.h src/ui/ui_port.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
 

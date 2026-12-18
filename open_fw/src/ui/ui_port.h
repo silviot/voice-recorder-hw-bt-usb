@@ -16,6 +16,10 @@
 /* Initialize LVGL core and display driver (idempotent). */
 void ui_port_init(void);
 
+/* Run once on the render core, before the first full frame reaches the panel.
+ * The callback may display intermediate frames. The port sends the final one. */
+void ui_port_boot_fade(void (*fade)(const uint16_t *));
+
 /* Accessor for the primary display. */
 lv_display_t *ui_port_get_display(void);
 

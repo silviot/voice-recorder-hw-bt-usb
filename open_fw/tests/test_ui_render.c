@@ -27,6 +27,55 @@
 #endif
 
 #include "ui_lcd_mock.h"
+#include "boot_fade.h"
+
+/* Simulate a 16 ms panel transfer per frame and interrupt at a chosen frame. */
+static unsigned boot_frame, rec_at, key_at;
+static uint16_t boot_home[80][160];
+
+int keys_read_rec_switch(void) { return boot_frame == rec_at; }
+int keys_last_activity(uint32_t *ms)
+{
+    assert(!ms);
+    s_now += 16u;
+    return boot_frame++ == key_at;
+}
+
+static void check_boot_fade(const uint16_t *home)
+{
+    memcpy(boot_home, home, sizeof(boot_home));
+    const uint32_t start = s_now;
+    unsigned written = g_written_pixels;
+    rec_at = key_at = 100;
+    s_now = UINT32_MAX - 100u;
+    boot_fade(home);
+    assert(boot_frame == 15u);
+    assert(g_written_pixels - written == 15u * 160u * 80u);
+    assert(memcmp(boot_home, home, sizeof(boot_home)) == 0);
+
+    boot_frame = rec_at = 0;
+    written = g_written_pixels;
+    boot_fade(home);
+    assert(g_written_pixels == written);
+    rec_at = 100;
+    key_at = 1;
+    boot_fade(home);
+    assert(g_written_pixels - written == 160u * 80u);
+    s_now = start;
+
+    boot_fade_frame(home, 0u);
+    for (unsigned y = 0; y < ZIRMETO_SPLASH_HEIGHT; ++y)
+        assert(memcmp(&g_fb[BOOT_LOGO_Y + y][BOOT_LOGO_X], ZIRMETO_SPLASH + y * ZIRMETO_SPLASH_WIDTH,
+                      ZIRMETO_SPLASH_WIDTH * sizeof(uint16_t)) == 0);
+    assert(g_fb[63][30] == UI_COL_DIM && g_fb[62][129] == UI_COL_TEXT);
+    assert(g_fb[62][30] == UI_COL_BG && g_fb[64][130] == UI_COL_BG);
+    assert(boot_weight(0) == 0 && boot_weight(125) == 16 && boot_weight(250) == 32);
+    for (unsigned t = 1; t <= BOOT_FADE_MS; ++t)
+        assert(boot_weight(t) >= boot_weight(t - 1));
+    assert(boot_mix(0xf81f, 0x07e0, 16) == 0x7bef);
+    boot_fade_frame(home, 16u);
+    assert(g_fb[63][30] == boot_mix(UI_COL_DIM, boot_home[63][30], 16u));
+}
 
 static uint16_t pixel565(lv_color_t c)
 {
@@ -1480,7 +1529,9 @@ int main(int argc, char **argv)
     m.spec         = &spec;
 
     /* 0: Home (Files focused) */
+    ui_port_boot_fade(check_boot_fade);
     ui_render_screen(UI_SCR_HOME, &m);
+    assert(boot_frame == 2 && memcmp(g_fb, boot_home, sizeof(g_fb)) == 0);
     capture_shot(0);
 
     /* Drive the real UI timers at 60 Hz. Only the footer and underline
