@@ -1,12 +1,9 @@
 /*
  * Mutually-Exclusive CPU0 Mode Scratch Union
  *
- * Player (g_file_buf + g_dec_pcm + g_mono_tx = 16,384 B), USB MSC
- * (g_msc.sec_buf = 16,384 B), and Recorder (g_vor + g_proc_buf = 21,036 B)
- * never run concurrently on CPU0 task context. Sharing one 21,036 B .bss
- * pool on ARM firmware reclaims 32,764 B of main SRAM for R3-1 CPU1
- * zero-XIP placement while preserving standalone host-test static arrays
- * under OPENFW_HOST_MMIO / non-ARM builds.
+ * The player codecs, USB MSC and recorder never run concurrently on the
+ * CPU0 task. The MP3 workspace sets the size of the shared pool. The WAV
+ * reader for a wired listener uses the spare space in its own arm.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -34,6 +31,7 @@ typedef union {
         uint8_t file_buf[4096] __attribute__((aligned(4)));
         int16_t dec_pcm[4096]  __attribute__((aligned(4)));
         int16_t mono_tx[2048]  __attribute__((aligned(4)));
+        int16_t wired_pcm[4096] __attribute__((aligned(4)));
     } player;
     struct {
         uint8_t             in_buf[2048]                    __attribute__((aligned(4)));
@@ -56,6 +54,8 @@ typedef union {
 
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->player) % 4u) == 0u,
                "player scratch must be 4-byte multiple");
+_Static_assert(sizeof(((openfw_mode_scratch_t *)0)->player) <= sizeof(((openfw_mode_scratch_t *)0)->mp3),
+               "WAV scratch must not grow g_openfw_mode_scratch");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->mp3) % 4u) == 0u,
                "mp3 scratch must be 4-byte multiple");
 _Static_assert((sizeof(((openfw_mode_scratch_t *)0)->m4a) % 4u) == 0u,

@@ -166,6 +166,25 @@ int      aout_is_bt(void);                                            /* PA, hp-
   `BT=1` it calls `aout_stop()` (which also stops a jack DAC beside the headset) and then the session shutdown
   (§6.7).
 
+#### Independent wired WAV playback (2026-12-18)
+
+The tap timing above still selects the initial presentation time. At 1× with a
+plugged jack and a PCM or IMA-ADPCM WAV, `aout_wav_refill()` then fills DMA from
+an independent file position. Both Headphones and Both support this path.
+The tap is a cache. The Bluetooth reader keeps all its audio if the jack moves
+ahead, and a slow jack can recover older frames from the file without pinning
+the ring. Only the CPU0 player can invoke the read callback. An initial stall
+can delay the jack by up to one second while waiting for alignment.
+
+The earlier estimated listener position drives pause, resume, checkpoints
+and the displayed time. EOF waits for both listeners. On link loss, hand the
+primary reader the frame immediately after the queued DAC audio and let DMA
+continue. A flush or jack removal clears the independent state. After a deep
+stall clips pacing credit, the transmitter resumes at normal cadence when
+the DAC is independent. Coupled routes still need the bounded catch-up burst.
+See the [field measurements](measurements/2026-12-18-wired-a2dp.md) for the
+previous fixes, congestion thresholds, tests and remaining limitations.
+
 ### 3.2 A2DP sink semantics (`hp_sink.c` + `hp_tx.c`)
 
 | Call | DAC sink today | A2DP sink |
@@ -356,10 +375,14 @@ Recipe:
        the next tick goes on (an already STARTED stream gets no further STARTED), and refusals lasting `stall_ms`
        raise the stall event (§4.6; live log §19.6). Host tests assert `tx_lost_sbc == 0`.
   5. Remaining credit carries over (bounded by step 2).
-- **Result.** At the max bitpool packets are full, about every 27 ms at 48 kHz / bitpool 35 / fpp 10. A 1 s stall
-  produces at most `CREDIT_MAX` of catch-up (up to 4 ticks, 80 ms, since silicon 2026-11-25: late ticks lost air time at 2), never a burst
-  of 1.9× real time. Sustained capacity is `HP_MAX_PKT_PER_TICK × fpp × 128` samples per tick: at 20 ms and 2
-  packets that is 1.87× real time in the worst case (fpp 7, 48 kHz) and 2.67× in the common one (fpp 10).
+- **Result.** At 48 kHz with ten SBC frames per packet, a full packet
+  covers 26.67 ms. The ordinary credit cap covers four 20 ms ticks. When
+  the transport blocks, `HP_BP_CREDIT_MS` permits 320 ms of catch-up with
+  at most three packets per tick. If that clips with the queue full,
+  wait until the stack queue empties and at most one packet remains
+  downstream. With an independent jack, keep one packet of pacing
+  credit at that point and continue normally. Coupled routes need the
+  bounded burst to feed the tap. Both paths preserve the source frames.
 - **Per-tick encode cost.** §12.2 puts SBC at 15-19 % CPU for 375 frames/s, so **0.40-0.51 ms per frame** from SRAM.
   Worst case per tick is 2 packets × 11 frames = 22 frames ≈ **9-11 ms** on BTC, and 1.5-3× that (13-34 ms) if the
   encoder runs from XIP **[S]** (Exp 4.0 measures `cpu_sbc_pct` and the per-tick maximum). If BTC latency hurts AVRCP,
@@ -417,13 +440,16 @@ repeated pause/unpause or paused seeks walked the position backwards. rev 3 coun
 - `lat_term = min(lat_pcm(src), real_src_pcm of current-epoch records acked during the last lat_ms)`: 0 after a
   flush, at most `lat_pcm` while playing, and it decays to 0 during pause silence.
 - `queued_frames = ring_pcm + unheard_real_pcm + lat_term`. After `aout_flush()` it is 0, like the DAC's.
-- **Rewind snapshot.** On every stop (local or remote SUSPEND, stall, link loss, CLOSE) the BTC-side handler
+- **Rewind snapshot.** On a stop (idle or remote SUSPEND, stall, link loss, CLOSE) the BTC-side handler
   computes `rewind_pcm = queued_frames` **before** the stack's queue flush is counted as finished and before the
   rebase, and stores it; until the player's next `aout_flush()`, `queued_frames()` returns that frozen value. On a
   remote SUSPEND the stack has already freed `audio_tx_q` before the event (`btc_av.c`, the SUSPEND path of the
   STARTED state handler); those records were popped as "flushed, unheard", so they stay in the snapshot. The
   player's normal `player_pause_rewind()` (`played_frames − queued_frames`) then lands on the last heard sample
   regardless of `resume_sec`, seeks, scrub or file changes, with no special seek math.
+  A recovery pause already rewound and flushed before issuing SUSPEND.
+  It keeps the ring count live so that a second Pause before START counts
+  all newly queued audio as unheard.
 - **Link end inflates NOCP (rev 3, review missing-mode 5).** Before a Disconnection Complete the ROM's link-end path
   frees the link's queued TX buffers and reports them as one NOCP (`docs/BT_ROM_HCI_MAP.md`, "Link-end
   finalisation" row), so up to 4 never-aired packets look acked. On a link loss (and a stall, §4.6) the snapshot
@@ -451,9 +477,21 @@ This replaces rev 1's `txq_len × 128` formula, which undercounted about 10× (c
   in `queued_frames`, §4.4). There is no `len == -1` callback in this path. S8
   asserts post-flush audio reaches the peer within `(TXQ_PKT_CAP + 2) × fpp` SBC frames when the drop is off, and
   within `2 × fpp` when on **[H]**.
-- **Local suspend** (`media_ctrl SUSPEND`, idle timer): the stack sets `tx_flush` and frees the queue
-  (`btc_av.c:1707`; `XSRC:127-133`); on `BTA_AV_SUSPEND_EVT` it acks and clears `tx_flush` (`btc_av.c:1728-1748`;
-  `XSRC:65-76,135-151`). A failed suspend clears `tx_flush` again (`btc_av.c:1744`). bt_hp stops the tick first.
+- **Local suspend.** The app holds transmission before asking Bluedroid to
+  SUSPEND. The BTC tick still processes flushes, credits and completions.
+  Bluedroid sets `tx_flush` and frees the media queue. Confirmation stops
+  the tick and rebases outstanding packets. If Play arrives first,
+  `start_after_susp` remembers the demand even when the ring fills. Only
+  the next START may take the new words. Patch 0053 keeps AVDTP and BTA
+  in agreement when the headset reports BAD_STATE on SUSPEND.
+- **Recovery pause.** After a playback fault (§6.5), the player also sets
+  `HP_PAUSE_RESTART`. A confirmed suspend clears the bitrate hold and
+  requests SBC initialization from the negotiated configuration on START.
+  This preserves the RTP clock, counters, bond, ACL and AVRCP. A refused
+  media command releases the hold and cancels retries if Play is waiting.
+  A missing acknowledgement or audio state times out after five seconds.
+  A late state can still restart demand once. An unresponsive transport
+  follows the watchdog below.
 - **Remote SUSPEND** (in-ear detection, power save; critique #12): same stack path, then the BTC state goes back to
   OPENED with `BTC_AV_FLAG_REMOTE_SUSPEND` and `ESP_A2D_AUDIO_STATE_EVT` SUSPEND (`btc_av.c:1750-1770`). bt_hp
   stops the tick and posts `HP_EVT_REMOTE_SUSPEND`; the player auto-pauses with the usual rewind (heard position from
@@ -483,11 +521,13 @@ This replaces rev 1's `txq_len × 128` formula, which undercounted about 10× (c
 On silicon a remote detach was not reported for 20-40 s (`docs/BT_HW_RESULTS.md`: session 4 "Fault" row, session 5
 run 2 "Stale link after an idle drop" row, and the ~40 s open question at the end of session 6), and the supervision
 timeout is a fixed 20 s (`0C37` stays REJ). Meanwhile the ROM holds all 4 credits.
-- **Watchdog.** In STARTED, if `acked_sbc` has not advanced for `HP_STALL_MS` (default 800) while `down_sbc > 0`
-  (§4.4; rebased on every STARTED, so a past suspend cannot hold this true), bt_hp stops the tick (taking the §4.4
-  rewind snapshot, which counts every unacked real frame as unheard) and posts `HP_EVT_LINK_STALLED`: the player
-  auto-pauses and rewinds with its normal `played − queued_frames`. (rev 2 seeked to `acked_sbc × 128 − lat_pcm`,
-  which mixes a stream counter with a file offset; withdrawn, R-3.)
+- **Watchdog.** In STARTED, `HP_STALL_MS` defaults to 2,500 ms. A lack
+  of progress with outstanding packets, a full transmit queue or a
+  blocked writer with real PCM waiting triggers the watchdog. A pending
+  local SUSPEND holds credit at zero, so it cannot itself produce a
+  blocked writer. The tick stops, takes the §4.4 snapshot and reports
+  `BT_HP_PEV_STALLED`. An independent wired WAV continues from its DAC
+  queue. Other routes use their existing fallback or pause behavior.
 - **Disconnect path (rev 3, R-4).** The `0406` goes **through Bluedroid**, never straight to `bt_ctrl`
   (`bt_ctrl_send` has a single producer, hciT, and a direct command would desynchronise `hci_layer.c`'s command
   window). bt_hp calls `BTA_DmCloseACL(bda, FALSE, BT_TRANSPORT_BR_EDR)` (posts to BTU → `btm_remove_acl` →
@@ -710,10 +750,15 @@ checks no headset refuses a source with this CoD **[S]**.
 - **A headset that pages us.** Admitted by the allow-list; AVDTP collision handled by Bluedroid. We are then the
   piconet slave, and with role switch masked (§7) we stay slave; Exp 4g logs `linkinfo` for this case and checks
   the stream rate holds **[S]**.
-- **Pause and idle.** While paused the tick sends silence. After `HP_IDLE_SUSPEND_S` (20 s) bt_hp suspends; after
-  `HP_IDLE_DISCONNECT_S` (10 min) it disconnects. Play resumes through the demand start of §3.2 (the player itself
-  never calls `aout_start` on unpause); after an idle disconnect the first write finds no OPEN stream, so the sink
-  posts a reconnect and the player auto-pauses with `Reconnecting…` until OPEN.
+- **Pause and idle.** An ordinary short pause sends silence until Play
+  or the 20 s idle suspend. For a deliberate pause from either device,
+  `aout_pause_needs_restart()` checks the current stream before mute and
+  rewind. A DAC dry edge, padding between real writes, clipped pacing
+  credit or at least 125 ms of extra credit observed with a blocked
+  writer counts for 20 s. A jack lead over estimated headset latency
+  plus 100 ms also qualifies. These conditions trigger §4.5 recovery
+  immediately. A reduced bitpool alone does not. Flush or a new file
+  clears the recent fault history. Play uses demand start (§3.2).
 - **Remote suspend** auto-pauses (§4.5); the stream stays SUSPENDED until PLAY.
 - Player exit and per-file `aout_stop` never suspend; the session owns the stream.
 

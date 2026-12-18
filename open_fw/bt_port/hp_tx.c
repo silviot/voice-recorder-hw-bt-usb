@@ -6,6 +6,7 @@
 #define US_PER_S 1000000ull
 #define HP_RELIEF_SEC 8u
 #define HP_SPEECH_EXTRA_SEC 4u
+#define HP_SPEECH_FULL_SEC 4u
 #define HP_REC_FLUSHED 3u   /* left audio_tx_q by a flush: finished, not heard */
 
 static inline uint32_t umin32(uint32_t a, uint32_t b) { return a < b ? a : b; }
@@ -332,11 +333,20 @@ HP_COLD void hp_tx_stop(hp_tx_t *t, int reason)
     /* Rewind snapshot (§4.4): what the player has not heard, frozen until its next flush. */
     pos_t p = position(t, now, cur);
     uint32_t snap = hp_sink_queued(t->sink) + p.inflight + (t->lost_epoch == cur ? t->lost_src : 0u) + p.lat_term;
+    int restarting = reason == HP_STOP_SUSPEND && HP_LD(&t->sink->pause_pending) == HP_PAUSE_RESTART;
     if (reason == HP_STOP_LINK) {
         HP_ST(&t->relief_sbc, 0u);
         snap += p.link_end;   /* the ROM's link end reports never-aired packets as completed */
+    } else if (restarting) {
+        /* A confirmed player pause is a fresh stream on the same link.
+         * Reapply the negotiated configuration on START to clear the
+         * SBC filter history. Keep the RTP clock and diagnostic totals. */
+        HP_ST(&t->relief_sbc, 0u);
+        if (t->cfg_valid) t->cfg_pending = 1u;
     }
-    freeze(t, cur, snap, 1u);
+    /* A player recovery already rewound and flushed. While waiting for
+     * START, count new ring writes as unheard even on a second Pause. */
+    freeze(t, cur, snap, restarting ? 0u : 1u);
     t->started = 0u;
     t->bp_state = HP_BP_NONE;
     rebase(t, cur);
@@ -355,7 +365,7 @@ void hp_tx_set_delay_report(hp_tx_t *t, uint32_t d)
 
 /* Shorten only the SBC payload. Keep packet cadence, RTP timestamps and the
  * completion-to-frame mapping unchanged. At 48 kHz / 10 frames, joint stereo
- * speech goes from 610 to 490 B (410 B for severe mono congestion). */
+ * speech goes from 610 to 490 B. Mono can fall to 410, then 310 B. */
 uint8_t hp_tx_packet_bitpool(const hp_tx_t *t)
 {
     uint8_t bp = t->cfg.max_bp;
@@ -367,7 +377,7 @@ uint8_t hp_tx_packet_bitpool(const hp_tx_t *t)
     if (left) {
         uint8_t cap = speech ? 18u : 24u;
         if (speech && t->sink->c_ch == 1u && left * 128u > HP_RELIEF_SEC * t->conn_rate) {
-            cap = 14u;
+            cap = left * 128u > (HP_RELIEF_SEC + HP_SPEECH_EXTRA_SEC) * t->conn_rate ? 9u : 14u;
         }
         if (cap < bp) bp = cap;
     }
@@ -392,6 +402,9 @@ void hp_tx_tick(hp_tx_t *t)
         t->st.tick_late++;
     }
     t->credit += (uint64_t)el * t->conn_rate;
+    /* Play can refill the ring before the old SUSPEND completes. Process
+     * flushes, completions and the watchdog, but consume no new audio. */
+    if (HP_LD(&t->sink->pause_pending)) t->credit = 0u;
     uint64_t cmax = t->credit_max;
     int muted = HP_LD(&t->sink->mute);
     int real_waiting = !muted && hp_sink_queued(t->sink) > 0u;
@@ -453,6 +466,9 @@ void hp_tx_tick(hp_tx_t *t)
             if ((backlog >= 180u * t->conn_rate || room <= 1u) &&
                 t->sink->c_ch == 1u && t->sink->c_rate <= 16000u) {
                 seconds += HP_SPEECH_EXTRA_SEC;
+                /* Dec 18: even 410 B every 26.7 ms could not drain the
+                 * queue. Only a saturated speech path takes this step. */
+                if (!room || backlog >= 240u * t->conn_rate) seconds += HP_SPEECH_FULL_SEC;
             }
             uint16_t frames = (uint16_t)((seconds * t->conn_rate + 127u) / 128u);
             if (frames > HP_LD(&t->relief_sbc)) {
@@ -468,10 +484,17 @@ void hp_tx_tick(hp_tx_t *t)
      * Allow that last packet since BTA can park it until the next send. Pause,
      * seek and drop cancel recovery via real_waiting / bp_mode above. */
     int draining = bp_mode && t->bp_state == HP_BP_DRAINING && (qlen || hp_tx_down_sbc(t) > t->fpp);
+    const uint64_t need = (uint64_t)t->fpp * t->spf * US_PER_S;
     if (draining) {
         room = 0u;
+    } else if (bp_mode && t->bp_state == HP_BP_DRAINING && t->credit > need &&
+               HP_LD(&t->sink->independent_dac)) {
+        /* Credit already clipped. With independent playback the queued
+         * packets can refill the headset without a second 320 ms burst.
+         * Retire only elapsed time, never PCM. A coupled DAC still needs
+         * the usual catch-up to restart its tap promptly. */
+        t->credit = need;
     }
-    const uint64_t need = (uint64_t)t->fpp * t->spf * US_PER_S;
     const uint8_t out_ch = hp_sbc_channels(&t->cfg);
     uint32_t pkt_cap = t->tun.max_pkt_per_tick;
     if (bp_mode && t->credit > t->credit_max && HP_BP_PKT_PER_TICK > pkt_cap) {
@@ -501,7 +524,7 @@ void hp_tx_tick(hp_tx_t *t)
             }
             real_src += used;
             t->st.real_pcm += r;
-            t->st.pad_pcm += t->spf - r;
+            HP_ST(&t->st.pad_pcm, HP_LD(&t->st.pad_pcm) + t->spf - r);
             len += hp_sbc_encode(bp, data + len);
         }
         int rc = t->ops.send(t->ops.ctx, buf, len, (uint16_t)t->fpp, t->ts);
@@ -557,8 +580,10 @@ void hp_tx_tick(hp_tx_t *t)
 
     /* Credit-stall watchdog (§4.6): stop (rewind snapshot) and tell the session. Also armed when audio_tx_q is full
      * (qlen >= txq_cap) with no BTU dequeue, even if an earlier signalling NOCP moved acked_sbc up to deq_sbc. */
-    /* A partially drained queue can also wedge while new sends are held. */
-    int pending = hp_tx_down_sbc(t) != 0u || qlen >= t->tun.txq_cap || t->bp_state == HP_BP_DRAINING;
+    /* A partially drained queue or a stack stuck in tx_flush can also
+     * wedge. A pending local SUSPEND holds credit at zero, so it cannot
+     * count as blocked while we wait for the media command to finish. */
+    int pending = hp_tx_down_sbc(t) != 0u || qlen >= t->tun.txq_cap || blocked;
     if (!pending) {
         t->last_ack_us = now;
     }

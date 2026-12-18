@@ -1988,6 +1988,39 @@ static uint16_t test_entry_checksum(const uint8_t *ent, uint32_t total_ents)
     return sum;
 }
 
+static void test_exfat_interleaved_readers(void)
+{
+    /* Two listeners far apart on one fragmented file. After warm-up
+     * each read needs only its data sector and at most one FAT sector. */
+    enum { SECS = 4096u, HEAP = 33u, CLUSTERS = 1800u };
+    uint8_t *disk = calloc(SECS, 512u);
+    assert(disk);
+    stats_disk_t sd = { .buf = disk, .sectors = SECS };
+    blkdev_t dev = { stats_read_sectors, stats_write_sectors, SECS, &sd };
+    exfat_vol_t vol = { .dev = &dev, .fat_lba = 1u, .fat_sectors = HEAP - 1u,
+                        .heap_lba = HEAP, .cluster_count = SECS - HEAP,
+                        .sectors_per_cluster = 1u, .cluster_size = 512u };
+    exfat_entry_t file = { .first_cluster = 4u, .size = 512u * CLUSTERS, .valid_data_len = 512u * CLUSTERS };
+    for (unsigned i = 0; i < CLUSTERS; i++) {
+        unsigned cluster = 4u + i * 2u;
+        put_le32(disk + 512u + cluster * 4u, i + 1u == CLUSTERS ? UINT32_MAX : cluster + 2u);
+        put_le32(disk + 512u * (HEAP + cluster - 2u), i);
+    }
+    for (unsigned i = 0; i <= 32; i++) {
+        if (i == 1) sd.read_calls = 0;
+        for (unsigned j = 0; j < 2; j++) {
+            unsigned index = (j ? 1280u : 1600u) + i;
+            uint8_t sample[4];
+            uint32_t got;
+            assert(!exfat_read_file(&vol, &file, index * 512u, sample, sizeof(sample), &got));
+            assert(got == sizeof(sample) && get_le32(sample) == index);
+        }
+    }
+    printf("  interleaved file positions, 64 reads took %u sector requests\n", sd.read_calls);
+    assert(sd.read_calls <= 128u);
+    free(disk);
+}
+
 static void test_exfat_hardening_and_batching(void)
 {
     /* 1. MBR multi-partition scan: partition 0 is 0x07 non-exFAT, partition 1 is 0x07 exFAT */
@@ -8645,6 +8678,7 @@ int main(int argc, char **argv)
     test_exfat_write();
     test_exfat_eod_sector_boundary();
     test_exfat_remount_cache_invalidation();
+    test_exfat_interleaved_readers();
     test_exfat_checkpoint_fault_injection();
     test_exfat_replace_fault_injection();
     test_exfat_hardening_and_batching();

@@ -73,6 +73,22 @@ int          aout_jack_follow(uint8_t dac_vol, int force);
 /* Mode HEADPHONES, the current file plays on the DAC for the jack alone (no headset stream, no play press behind it):
  * it must stop when the jack goes (the player pauses), and the speaker amp never comes on for it. */
 int          aout_jack_only(void);
+/* 1x WAV, jack + headset. Call before each normal refill pass, even
+ * while the headset ring is full or draining. After initial alignment the
+ * DAC runs on its own clock. Use the ring when possible, otherwise read
+ * from the file at the jack's position. read_lr runs synchronously here
+ * only, on CPU0. Both it and the pump return zero on success. */
+typedef int (*aout_read_lr_t)(void *ctx, uint32_t frame, uint32_t frames, int16_t *lr);
+int          aout_wav_refill(uint32_t submitted, uint32_t total, int16_t *slot_lr,
+                             aout_read_lr_t read_lr, void *ctx);
+int          aout_wav_running(void);
+uint32_t     aout_wav_lead_ms(void); /* estimated wired lead over BT, whole DMA slots and reported/default latency */
+/* Sample before a user pause mutes and flushes the evidence. Healthy
+ * streams can stay open for instant resume. */
+int          aout_pause_needs_restart(void);
+/* A dropped link leaves the jack playing. Resume ordinary DAC writes
+ * exactly after the last DMA slot, without flushing it. */
+int          aout_keep_wired(uint32_t *next_frame);
 /* The speaker amp may come on for the current route: never on the headset alone; in mode HEADPHONES only on the
  * fallback a play press allowed, never for the jack's DAC (route BOTH, aout_jack_only) or with no route. Modes SPEAKER
  * and BOTH: every route but the headset alone, as before. */
@@ -101,6 +117,7 @@ typedef struct {
      * the tap holds behind the headset's reader) */
     uint32_t last_dry_poll_us, last_dry_trail, last_dry_target;
     uint32_t dac_dry, early_flips, last_behind, last_trail;
+    uint32_t wired_read_frames;  /* jack PCM supplied independently of the headset ring */
     uint8_t  last_early;
 } aout_stats_t;
 void aout_get_stats(aout_stats_t *out);

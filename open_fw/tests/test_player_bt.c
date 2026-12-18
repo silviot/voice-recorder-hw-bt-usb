@@ -56,6 +56,9 @@ static uint32_t pkt_credit;                    /* output frames owed to the cons
 static uint8_t pkt_real[MAX_PKTS];
 static unsigned pkts, src_consumed;
 static int16_t pull_buf[PKT_FRAMES * 2];
+static unsigned hold_from, hold_until;
+static unsigned book_delay, book_fail, book_reads;
+static uint32_t book_hash;
 
 uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t) { (void)t; return 0u; }
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t) { (void)t; return hp_sink_queued(&sink); }
@@ -69,13 +72,20 @@ static const aout_bt_link_t k_link = { link_ready, link_start };
 
 static void btc_run_ms(void)
 {
+    /* A link with no packet credits stops taking source frames. When it
+     * recovers, the listener plays on at the regular rate. */
+    if (now_ms >= hold_from && now_ms < hold_until) return;
     pkt_credit += CONN_RATE;                    /* 48 frames per ms, x1000 */
     while (pkt_credit >= PKT_FRAMES * 1000u) {
         pkt_credit -= PKT_FRAMES * 1000u;
         uint32_t real = 0;
         for (int f = 0; f < 8; f++) {
             uint32_t used = 0;
-            (void)hp_sink_pull(&sink, pull_buf, 128, 2, &used);
+            uint32_t got = hp_sink_pull(&sink, pull_buf, 128, 2, &used);
+            if (book_hash) {
+                for (uint32_t j = 0; j < 2u * got; j++)
+                    book_hash = (book_hash ^ (uint16_t)pull_buf[j]) * 16777619u;
+            }
             real += used;
         }
         src_consumed += real;
@@ -97,6 +107,7 @@ static unsigned mid_pads(void)
 /* ---- fake DAC (speaker route): 4 slots, mono expansion check ---- */
 static unsigned dac_slots[AUDIO_DAC_QUEUE_SLOTS], dac_head, dac_count, dac_submitted, dac_consumed;
 static unsigned dac_level, dac_starved_ms, dac_writes, max_skew, dac_next, dac_skipped, dac_small_mid;
+static unsigned book_event, book_stage, book_pause_frame;
 static int dac_running;
 /* audio_dac_start() again mid-file (the player restarts the output at the heard position when the headset comes or
  * goes): the next write may go back; dac_restart_at is where it started (UINT_MAX: no restart write yet) */
@@ -123,7 +134,14 @@ static uint32_t s_cur_rate = RATE;
 static unsigned s_cur_frames = FRAMES;
 static int      s_skip_sample_check = 0;
 
-static int16_t sample(unsigned frame, unsigned ch) { return (int16_t)((int)(frame % 30000) * (ch ? -1 : 1)); }
+enum { BOOK_BLOCKS = 192, BOOK_SPB = 505 };
+static int16_t book_pcm[BOOK_BLOCKS * BOOK_SPB * 2];
+static int book_ima;
+static int16_t sample(unsigned frame, unsigned ch)
+{
+    if (book_ima) return book_pcm[frame * channels + ch];
+    return (int16_t)((int)(frame % 30000) * (ch ? -1 : 1));
+}
 
 static void advance(unsigned ms)
 {
@@ -181,6 +199,7 @@ int audio_dac_start(uint32_t rate, uint8_t level)
     }
     return 0;
 }
+int audio_dac_can_write(void) { return dac_running && dac_count < AUDIO_DAC_QUEUE_SLOTS; }
 int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
 {
     if (!dac_running || dac_count == AUDIO_DAC_QUEUE_SLOTS) return 0;
@@ -189,10 +208,12 @@ int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
      * the first write may also go back (less than the sample period of 30000 frames) */
     unsigned at = dac_next;
     if (!s_skip_sample_check) {
-        if (dac_restart || dac_flushed) {   /* a pause rewinds to the heard position and flushes (same DAC) */
+        if (dac_restart && book_ima) {
+            at = RATE;   /* the book resumes at 1 s, IMA samples are not a unique ramp */
+        } else if (dac_restart || dac_flushed) {   /* a pause rewinds to the heard position and flushes (same DAC) */
             at = dac_next > 29999u ? dac_next - 29999u : 0u;
         }
-        while (pcm[0] != sample(at, 0)) {
+        while (!book_ima && pcm[0] != sample(at, 0)) {
             assert(at < s_cur_frames);
             at++;
         }
@@ -203,6 +224,7 @@ int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
             dac_skipped += at - dac_next;
         }
         dac_flushed = 0;
+        if (book_ima) assert(at + frames <= s_cur_frames);
         for (unsigned i = 0; i < frames; i++) {
             assert(pcm[2 * i] == sample(at + i, 0));
             assert(pcm[2 * i + 1] == sample(at + i, channels - 1));
@@ -233,7 +255,13 @@ uint32_t audio_dac_queued_frames(void)
     return q;
 }
 static int seen_dac_muted = 0;
-void audio_dac_set_mute(int m) { seen_dac_muted = m; }
+void audio_dac_set_mute(int m)
+{
+    if (m && dac_count && book_stage == 1 && book_event <= 1) {
+        book_pause_frame = dac_consumed < src_consumed ? dac_consumed : src_consumed;
+    }
+    seen_dac_muted = m;
+}
 void audio_dac_set_volume(uint8_t v, uint16_t d) { (void)d; dac_level = v; }
 void audio_dac_stop(void) { dac_running = 0; dac_count = 0; }
 void audio_pa_set(int on)
@@ -271,6 +299,12 @@ uint32_t bt_hp_take_player_events(void) { uint32_t e = pending_bt_pev; pending_b
 void bt_hp_player_begin(void) { }
 static uint8_t s_play_st = 0xFFu;    /* what the player told the headset (AVRCP playback status), 0xFF: never */
 void bt_hp_set_play_state(uint8_t st) { s_play_st = st; }
+static unsigned pause_restarts;
+void bt_hp_pause_stream(void)
+{
+    assert(aout_is_bt() && HP_LD(&sink.mute) && !hp_sink_queued(&sink));
+    pause_restarts++;
+}
 static uint8_t bt_vol31 = 18u;
 static int abs_vol;
 uint8_t bt_hp_vol31(void) { return bt_vol31; }
@@ -325,6 +359,19 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent, uint64_t o
 {
     (void)vol;
     assert(offset + len <= ent->size);
+    if (book_ima) book_reads++;
+    if (now_ms >= 1150u && now_ms < hold_until && aout_wav_running()) {
+        /* During the hold the primary cursor is stopped on a full ring. */
+        if (book_fail) {
+            book_fail = 0;
+            *got = 0;
+            return -1;
+        }
+        if (book_delay) {
+            advance(book_delay);
+            book_delay = 0;
+        }
+    }
     memcpy(dst, recording + offset, len);
     *got = len;
     advance(1);
@@ -1086,6 +1133,196 @@ static void jack_cleanup(void)
     screen_off = 0;
     aout_bt_attach(&fake_tx, &sink, &k_link, 0);
     aout_set_src_channels(2u);
+}
+
+static void book_le32(unsigned off, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) recording[off + i] = (uint8_t)(v >> (8u * i));
+}
+
+/* Match the 16 kHz book's mono block geometry and 94-byte header.
+ * The stereo fixture has no padding chunk. Both end inside a block. */
+static void make_book(unsigned ch)
+{
+    channels = ch;
+    unsigned ba = 256u * ch;
+    unsigned data = ch == 1u ? 94u : 60u;
+    s_cur_frames = BOOK_BLOCKS * BOOK_SPB - 131u;
+    file_size = data + BOOK_BLOCKS * ba;
+    memset(recording, 0, file_size);
+    memcpy(recording, "RIFF", 4);
+    book_le32(4, file_size - 8u);
+    memcpy(recording + 8, "WAVEfmt ", 8);
+    book_le32(16, 20u);
+    book_le32(20, WAV_FMT_IMA_ADPCM | (ch << 16));
+    book_le32(24, RATE);
+    book_le32(28, RATE * ba / BOOK_SPB);
+    book_le32(32, ba | (4u << 16));
+    book_le32(36, 2u | (BOOK_SPB << 16));
+    memcpy(recording + 40, "fact", 4);
+    book_le32(44, 4u);
+    book_le32(48, s_cur_frames);
+    if (data > 60u) {
+        memcpy(recording + 52, "JUNK", 4);
+        book_le32(56, data - 68u);  /* exclude the JUNK and data headers */
+    }
+    memcpy(recording + data - 8u, "data", 4);
+    book_le32(data - 4u, file_size - data);
+    for (unsigned b = 0; b < BOOK_BLOCKS; b++) {
+        unsigned off = data + ba * b;
+        for (unsigned c = 0; c < ch; c++)
+            book_le32(off + 4u * c, (b + c * 10000u) | (12u << 16));
+        for (unsigned i = ch * 4u; i < ba; i++) recording[off + i] = (uint8_t)((i + b) & 0xBBu);
+        assert(wav_decode_ima_adpcm_block(recording + off, ba, ch,
+                                          book_pcm + b * BOOK_SPB * ch, BOOK_SPB) == BOOK_SPB);
+    }
+}
+
+static int64_t book_now_us(void *ctx)
+{
+    (void)ctx;
+    return UINT32_MAX - 500000ll + now_ms * 1000ll; /* cross the low-word wrap during startup */
+}
+
+static void book_hook(const ui_model_t *m)
+{
+    if (!book_stage && now_ms >= 1550u) {
+        assert(aout_wav_running());
+        if (book_event) {
+            assert(dac_consumed > src_consumed + RATE && aout_wav_lead_ms() > 1000u);
+        }
+        book_stage++;
+        if (book_event <= 1) {
+            pending_bt_key = BT_HP_KEY_PAUSE;
+        } else {
+            bt_ready = 0;
+            if (book_event == 2) pending_bt_pev = BT_HP_PEV_LINK_LOST;
+            else if (book_event == 4) pending_bt_pev = BT_HP_PEV_STALLED;
+            else aout_bt_attach(NULL, NULL, NULL, 0);
+        }
+    } else if (book_event <= 1 && book_stage == 1 && m->play_state == 1u) {
+        assert(!aout_wav_running() && !dac_count && !hp_sink_queued(&sink));
+        assert(m->play_pos_ms == book_pause_frame * 1000u / RATE);
+        hold_until = 0;
+        pending_bt_key = BT_HP_KEY_RESUME;
+        book_stage++;
+    }
+}
+
+static void test_wired_book(void)
+{
+    static ui_model_t m;
+    fake_tx.ops.now_us = book_now_us;
+    for (int ima = 0; ima <= 1; ima++) {
+        for (unsigned ch = 1; ch <= 2; ch++) {
+            book_ima = ima;
+            if (ima) make_book(ch);
+            else make_file(ch);
+            uint32_t reference = 0;
+            for (int stall = 0; stall <= 2; stall++) {
+                memset(&m, 0, sizeof(m));
+                unsigned start = ima ? RATE : 0u;   /* non-block-aligned seek */
+                m.play_file.resume_sec = start / RATE;
+                m.cfg.hp_vol = 12;
+                jack_raw = 1;
+                hold_from = stall == 2 ? 0 : 450;
+                hold_until = stall ? 2175 : 0;
+                book_delay = stall == 1 ? 95u : 0u;
+                book_reads = 0;
+                book_hash = 2166136261u;
+                aout_stats_t before, after;
+                aout_get_stats(&before);
+                assert(run_file(&m, ch == 1 ? AOUT_MODE_HEADPHONES : AOUT_MODE_BOTH, 1, 0) == 2);
+                aout_get_stats(&after);
+                assert(ended && !saw_pause && !pa_on_calls && !aout_wav_running());
+                assert(dac_restart_at == start && dac_next == s_cur_frames && !dac_skipped);
+                assert(dac_consumed == s_cur_frames - start && !dac_starved_ms && !book_delay);
+                assert(src_consumed == dac_consumed && !mid_pads());
+                assert((after.wired_read_frames != before.wired_read_frames) == (stall != 0));
+                /* One read per group of eight mono or four stereo blocks,
+                 * plus the header and a possible partial final sector. */
+                if (ima && !stall) assert(book_reads <= BOOK_BLOCKS * ch / 8u + 2u);
+                if (!stall) reference = book_hash;
+                else assert(book_hash == reference && max_skew > RATE);
+                jack_cleanup();
+            }
+        }
+    }
+    book_hash = 0;
+    for (unsigned torn = 0; torn <= 1; torn++) {
+        book_ima = 1;
+        make_book(2);
+        memset(&m, 0, sizeof(m));
+        m.cfg.hp_vol = 12;
+        m.play_file.resume_sec = 1;
+        m.play_autoplay = m.play_has_next = 1;
+        jack_raw = 1;
+        hold_from = 450;
+        hold_until = 2175;
+        if (torn) {
+            /* Keep eleven bytes of the final stereo block. The eight-byte
+             * header alone is legal, the incomplete stereo group is not. */
+            file_size -= 512u - 11u;
+        } else {
+            book_fail = 1;
+        }
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 0);
+        assert(!book_fail && !ended && m.play_state != 2u && m.play_file.resume_sec > 0u);
+        assert(!aout_wav_running() && !pa_on_calls);
+        jack_cleanup();
+    }
+    /* A healthy pause stays fast. During trouble, pause rejoins at the
+     * BT listener and requests a fresh stream. Link loss, session detach
+     * and a watchdog stall keep DMA playing, even inside an IMA block. */
+    for (book_event = 0; book_event <= 4; book_event++) {
+        book_ima = book_event == 4;
+        s_cur_frames = FRAMES;
+        if (book_ima) make_book(1);
+        else make_file(1);
+        memset(&m, 0, sizeof(m));
+        m.play_file.resume_sec = (uint32_t)book_ima;
+        m.cfg.hp_vol = 12;
+        jack_raw = 1;
+        book_stage = pause_restarts = 0;
+        hold_from = 450;
+        hold_until = book_event ? 2175 : 0;
+        bt_tick_hook = book_hook;
+        assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+        assert(ended && dac_next == s_cur_frames && !dac_skipped && !pa_on_calls);
+        assert(pause_restarts == (book_event == 1));
+        if (book_event <= 1) {
+            assert(book_stage == 2 && saw_pause && src_consumed >= FRAMES);
+            if (book_event) assert(src_consumed == FRAMES && dac_consumed > FRAMES + RATE);
+            else assert(dac_consumed == FRAMES && src_consumed - FRAMES < PKT_FRAMES);
+        } else {
+            assert(book_stage == 1 && !saw_pause && dac_starts == 1 && !dac_starved_ms);
+            assert(dac_consumed == s_cur_frames - (book_ima ? RATE : 0u) && toast_disconnected);
+        }
+        jack_cleanup();
+    }
+    book_ima = 0;
+    s_cur_frames = FRAMES;
+    hold_until = 0;
+    /* A high-rate first packet can advance the BT reader farther than
+     * the old tap resync threshold. The jack still starts at frame zero. */
+    const uint32_t high[] = {96000u, 176400u, 192000u};
+    for (unsigned i = 0; i < sizeof(high) / sizeof(high[0]); i++) {
+        s_cur_rate = high[i];
+        for (unsigned ch = 1; ch <= 2; ch++) {
+            make_file(ch);
+            assert(!wav_build_header(recording, s_cur_rate, (uint16_t)ch, 16, file_size - 44u));
+            memset(&m, 0, sizeof(m));
+            m.cfg.hp_vol = 12;
+            jack_raw = 1;
+            assert(run_file(&m, AOUT_MODE_HEADPHONES, 1, 0) == 2);
+            assert(ended && !dac_restart_at && !dac_skipped && !dac_starved_ms);
+            assert(dac_consumed == FRAMES && src_consumed == FRAMES && !mid_pads());
+            jack_cleanup();
+        }
+    }
+    s_cur_rate = RATE;
+    fake_tx.ops.now_us = NULL;
+    puts("[OK] Wired WAV under 1725 ms BT stall: mono/stereo PCM + IMA exact on both, pause rejoins, link loss keeps DMA");
 }
 
 /* 5 (review 2026-12-03 (1) #1): the jack beside the headset never lowers or saves the headset's volume. hp_vol 12, the
@@ -2253,6 +2490,7 @@ int main(void)
          "headset's echo is not a change, a volume the user sets on the headset is still followed");
 
     test_headphones_jack();
+    test_wired_book();
     /* MP3 over Bluetooth A2DP headphones under 400 ms RTOS app-task stalls: mono ring, 0 starved packets */
     {
         static ui_model_t m;

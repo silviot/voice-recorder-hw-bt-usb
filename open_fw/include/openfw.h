@@ -345,6 +345,8 @@ int      audio_dac_start(uint32_t sample_rate, uint8_t ana_vol_0_31);
 void     audio_dac_set_volume(uint8_t ana_vol_0_31, uint16_t dig_vol_0_511);
 void     audio_dac_set_mute(int muted);
 #define AUDIO_DAC_QUEUE_SLOTS 4u
+#define AUDIO_DAC_SLOT_FRAMES 1024u
+int      audio_dac_can_write(void); /* producer only, the DMA IRQ can only release a slot */
 int      audio_dac_write_stereo(const int16_t *interleaved_lr, uint32_t num_frames);
 int      audio_dac_is_running(void);
 int      audio_dac_is_busy(void);

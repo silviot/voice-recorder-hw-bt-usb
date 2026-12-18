@@ -62,7 +62,7 @@ static void player_drop_resume_key(player_action_t *act, player_keys_t *keys)
     }
 }
 
-#define PLAYER_DAC_CHUNK_FRAMES 1024u
+#define PLAYER_DAC_CHUNK_FRAMES AUDIO_DAC_SLOT_FRAMES
 #define PLAYER_MP3_TX_FRAMES     576u
 #define PLAYER_M4A_TX_FRAMES     512u
 #define PLAYER_FMT_MP3        0x0055u
@@ -141,10 +141,11 @@ static void ph_write(int n)
 
 /*
  * Main playback buffers:
- *   WAV arm (16 KiB):
+ *   WAV arm (24 KiB):
  *     g_file_buf : 4096 B raw SD read buffer (used directly for 16-bit PCM)
  *     g_dec_pcm  : 8192 B (4096 samples) IMA-ADPCM decode buffer
  *     g_mono_tx  : 4096 B (1024 stereo frames) mono->stereo / WSOLA staging
+ *     g_wired_pcm: 8192 B (4096 samples) jack read-ahead on a stalled headset
  *   MP3 arm (~24.3 KiB in g_openfw_mode_scratch.mp3):
  *     g_mp3_in_buf  : 2048 B sliding MPEG bitstream buffer
  *     g_mp3_dec_pcm : 4608 B (1152 stereo frames) decoded PCM frame buffer
@@ -156,6 +157,7 @@ static void ph_write(int n)
 #define g_file_buf     (g_openfw_mode_scratch.player.file_buf)
 #define g_dec_pcm      (g_openfw_mode_scratch.player.dec_pcm)
 #define g_mono_tx      (g_openfw_mode_scratch.player.mono_tx)
+#define g_wired_pcm    (g_openfw_mode_scratch.player.wired_pcm)
 #define g_mp3_in_buf   (g_openfw_mode_scratch.mp3.in_buf)
 #define g_mp3_dec_pcm  (g_openfw_mode_scratch.mp3.dec_pcm)
 #define g_mp3_mono_tx  (g_openfw_mode_scratch.mp3.mono_tx)
@@ -174,6 +176,9 @@ _Static_assert(sizeof(g_m4a_ws.mid.io.u.mono_tx) == PLAYER_M4A_TX_FRAMES * 2u * 
 static uint8_t              g_file_buf[4096] __attribute__((aligned(4)));
 static int16_t              g_dec_pcm[4096]  __attribute__((aligned(4)));
 static int16_t              g_mono_tx[PLAYER_DAC_CHUNK_FRAMES * 2u] __attribute__((aligned(4)));
+#if PLAYER_BT
+static int16_t              g_wired_pcm[4096] __attribute__((aligned(4)));
+#endif
 static uint8_t              g_mp3_in_buf[2048] __attribute__((aligned(4)));
 static int16_t              g_mp3_dec_pcm[MP3_MAX_SAMPLES_PER_FRAME] __attribute__((aligned(4)));
 static int16_t              g_mp3_mono_tx[PLAYER_MP3_TX_FRAMES * 2u] __attribute__((aligned(4)));
@@ -2741,20 +2746,112 @@ static int scrub_done(const scrub_t *s, uint32_t total)
     return s->finished;
 }
 
-static uint32_t decode_blocks(const wav_stream_info_t *w, uint32_t bytes)
+/* Preserve a short final ADPCM block for the decoder to validate. */
+static uint32_t wav_chunk_size(const wav_stream_info_t *w, uint32_t rem)
+{
+    uint32_t chunk = sizeof(g_file_buf);
+    if (w->format_tag == WAV_FMT_IMA_ADPCM) {
+        uint32_t frames_cap = (uint32_t)(sizeof(g_dec_pcm) / sizeof(g_dec_pcm[0])) / w->channels;
+        uint32_t blocks = frames_cap / w->samples_per_block;
+        if (blocks * w->block_align < chunk) chunk = blocks * w->block_align;
+    }
+    if (chunk > rem) chunk = rem;
+    if (w->format_tag == WAV_FMT_PCM || chunk >= w->block_align) {
+        chunk -= chunk % w->block_align;
+    } else if (chunk < (uint32_t)w->channels * 4u) {
+        chunk = 0u;
+    }
+    return chunk;
+}
+
+static uint32_t decode_blocks(const wav_stream_info_t *w, const uint8_t *raw, uint32_t bytes, int16_t *out)
 {
     uint32_t decoded = 0;
     uint32_t capacity = (sizeof(g_dec_pcm) / sizeof(g_dec_pcm[0])) / w->channels;
     for (uint32_t off = 0; off < bytes; off += w->block_align) {
         uint32_t len = bytes - off;
         if (len > w->block_align) len = w->block_align;
-        int n = wav_decode_ima_adpcm_block(g_file_buf + off, (uint16_t)len, w->channels,
-                                           g_dec_pcm + decoded * w->channels, capacity - decoded);
+        int n = wav_decode_ima_adpcm_block(raw + off, (uint16_t)len, w->channels,
+                                           out + decoded * w->channels, capacity - decoded);
         if (n <= 0) break;
         decoded += (uint32_t)n;
     }
     return decoded;
 }
+
+static uint32_t wav_read_chunk(exfat_vol_t *vol, const exfat_entry_t *file, const wav_stream_info_t *w,
+                               uint32_t off, uint32_t bytes, int16_t *out)
+{
+    uint64_t pos = (uint64_t)w->data_offset + off;
+    uint32_t got;
+    if (w->format_tag == WAV_FMT_PCM) {
+        if (wav_read_aligned(vol, file, pos, (uint8_t *)out, bytes, &got) || got != bytes) return 0u;
+        return bytes / w->block_align;
+    }
+
+    /* A 94-byte header puts every full sector two bytes off DMA word
+     * alignment. IMA chunks usually occupy only half the raw buffer.
+     * Read enclosing sectors in one batch when they fit. The reader
+     * clamps at file size and only the requested bytes reach the decoder. */
+    uint32_t prefix = (uint32_t)pos & 511u;
+    uint32_t span = (prefix + bytes + 511u) & ~511u;
+    if (span > sizeof(g_file_buf) || bytes < 512u) {
+        prefix = 0u;
+        span = bytes;
+    }
+    if (wav_read_aligned(vol, file, pos - prefix, g_file_buf, span, &got) || got < prefix + bytes) return 0u;
+    return decode_blocks(w, g_file_buf + prefix, bytes, out);
+}
+
+#if PLAYER_BT
+typedef struct {
+    exfat_vol_t *vol;
+    const exfat_entry_t *file;
+    const wav_stream_info_t *w;
+    const int16_t *primary;
+    uint32_t primary_start, primary_count;
+    uint32_t start, count;
+} wired_wav_t;
+
+/* The primary reader may have an entire unsent chunk while BT is blocked.
+ * PCM lives in g_file_buf, so read directly into the secondary cache. IMA
+ * lives in g_dec_pcm, so its raw input buffer is free between decodes.
+ * Both readers use the same validated file bounds and aligned sector cache. */
+static int wired_wav_read(void *ctx, uint32_t frame, uint32_t frames, int16_t *lr)
+{
+    wired_wav_t *r = ctx;
+    const wav_stream_info_t *w = r->w;
+    int ima = w->format_tag == WAV_FMT_IMA_ADPCM;
+    _Static_assert(sizeof(g_wired_pcm) == sizeof(g_dec_pcm), "WAV reader capacity");
+    while (frames) {
+        /* A full ring often leaves the next few blocks already decoded in
+         * the player's current buffer. Use those before going back to SD. */
+        int primary = frame >= r->primary_start && frame - r->primary_start < r->primary_count;
+        if (!primary && (frame < r->start || frame - r->start >= r->count)) {
+            uint32_t spb = ima ? w->samples_per_block : 1u;
+            uint32_t block = frame / spb;
+            uint32_t off = block * w->block_align;
+            if (off >= w->data_bytes) return -1;
+            uint32_t len = wav_chunk_size(w, w->data_bytes - off);
+            if (!len) return -1;
+            r->start = block * spb;
+            r->count = wav_read_chunk(r->vol, r->file, w, off, len, g_wired_pcm);
+            if (frame - r->start >= r->count) return -1;
+        }
+        uint32_t pos = frame - (primary ? r->primary_start : r->start);
+        uint32_t n = (primary ? r->primary_count : r->count) - pos;
+        if (n > frames) n = frames;
+        const int16_t *pcm = (primary ? r->primary : g_wired_pcm) + pos * w->channels;
+        for (uint32_t i = 0; i < n; i++, pcm += w->channels) {
+            *lr++ = pcm[0];
+            *lr++ = pcm[w->channels - 1u];
+        }
+        frames -= n;
+        frame += n;
+    }
+    return 0;
+}
+#endif
 
 static int scrub_load(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
                       const wav_stream_info_t *w, uint32_t frame)
@@ -2849,7 +2946,8 @@ static int scrub_load(scrub_t *s, exfat_vol_t *vol, const exfat_entry_t *file,
         s->read_error = 1;
         return 0;
     }
-    s->cache_frames = w->format_tag == WAV_FMT_PCM ? len / w->block_align : decode_blocks(w, len);
+    s->cache_frames = w->format_tag == WAV_FMT_PCM ? len / w->block_align
+                                                  : decode_blocks(w, g_file_buf, len, g_dec_pcm);
     if (s->cache_frames == 0u || (frame - s->cache_start) >= s->cache_frames) {
         s->read_error = 1;
         return 0;
@@ -3065,6 +3163,21 @@ static int player_reroute(const wav_stream_info_t *winfo, scrub_t *scrub, int pa
                           uint32_t *data_off, uint32_t *played_frames, uint32_t *skip_frames,
                           uint32_t *buf_pos, uint32_t *buf_frames)
 {
+    uint32_t next;
+    if (!paused && !eof_reached && !scrub->speed && aout_keep_wired(&next)) {
+        /* Link lost. The DAC continues consuming its own queue during the
+         * handoff. The primary cursor may be seconds behind that queue. */
+        *buf_pos = *buf_frames = 0u;
+        if (next == winfo->total_samples) {
+            *data_off = winfo->data_bytes;
+            *played_frames = next;
+        } else {
+            player_seek_to_frame(winfo, next, data_off, played_frames);
+        }
+        *skip_frames = next - *played_frames;
+        aout_set_volume(vol, 0x1FFu);
+        return 0;
+    }
     audio_pa_set(0);
     if (scrub->speed) {
         if (scrub_stop(scrub, winfo, data_off, played_frames, skip_frames, buf_pos, buf_frames) < 0) {
@@ -3378,7 +3491,8 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     }
 
 #if (defined(__arm__) && !defined(OPENFW_HOST_MMIO)) || defined(OPENFW_HOST_MODE_SCRATCH)
-    openfw_mode_scratch_zero(&g_openfw_mode_scratch.player, (uint32_t)sizeof(g_openfw_mode_scratch.player));
+    /* The wired cache starts empty and every entry is filled before use. */
+    __builtin_memset(&g_openfw_mode_scratch.player, 0, __builtin_offsetof(openfw_mode_scratch_t, player.wired_pcm));
 #endif
 
     player_keys_t keys;
@@ -3698,13 +3812,13 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             m->play_pos_sec         = 0u;
         }
     }
+    int16_t *wav_pcm = winfo.format_tag == WAV_FMT_PCM ? (int16_t *)(void *)g_file_buf : g_dec_pcm;
     const int16_t *pcm_buf = (winfo.format_tag == PLAYER_FMT_MP3)
                            ? g_mp3_dec_pcm
-                           : ((winfo.format_tag == PLAYER_FMT_M4A)
-                              ? g_m4a_ws.dec_pcm
-                              : ((winfo.format_tag == WAV_FMT_PCM)
-                                 ? (const int16_t *)(const void *)g_file_buf
-                                 : g_dec_pcm));
+                           : ((winfo.format_tag == PLAYER_FMT_M4A) ? g_m4a_ws.dec_pcm : wav_pcm);
+#if PLAYER_BT
+    wired_wav_t wired = { .vol = vol, .file = &wav_ent, .w = &winfo, .primary = pcm_buf };
+#endif
     int16_t *tx_buf        = (winfo.format_tag == PLAYER_FMT_MP3)
                            ? g_mp3_mono_tx
                            : ((winfo.format_tag == PLAYER_FMT_M4A) ? g_m4a_ws.mid.io.u.mono_tx : g_mono_tx);
@@ -4358,12 +4472,18 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             } else {
                 paused ^= 1;
                 if (paused) {
+#if PLAYER_BT
+                    int restart_stream = aout_pause_needs_restart();
+#endif
                     aout_set_mute(1);
                     PA_SET(0);
                     if (player_pause_rewind(&winfo, &data_off, &played_frames,
                                             &buf_pos, &buf_frames, &skip_frames) < 0) {
                         goto playback_done;
                     }
+#if PLAYER_BT
+                    if (restart_stream) bt_hp_pause_stream();
+#endif
                 }
             }
             aout_set_mute(paused);
@@ -4521,6 +4641,15 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                      * already queued (paused or at the end nothing is queued). */
                     uint32_t queued = (paused || eof_reached) ? 0u : aout_queued_frames();
                     uint32_t pos = eof_reached ? played_frames : played_frames + skip_frames;
+#if PLAYER_BT
+                    /* The dial has a single grain timeline. Join the earlier
+                     * listener before submitting the first grain. */
+                    if (aout_wav_running()) {
+                        pos = player_heard_frames(played_frames, skip_frames);
+                        queued = 0u;
+                        aout_flush();
+                    } else
+#endif
                     if (!queued) {
                         aout_flush();
                         pos = eof_reached ? played_frames : player_heard_frames(played_frames, skip_frames);
@@ -4641,6 +4770,15 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 }
             }
         } else if (!paused && !eof_reached) {
+#if PLAYER_BT
+            if (wav_ok && aout_route() == AOUT_ROUTE_BOTH) {
+                wired.primary_start = played_frames - buf_pos;
+                wired.primary_count = buf_frames;
+                if (aout_wav_refill(played_frames, winfo.total_samples, g_mono_tx, wired_wav_read, &wired) != 0) {
+                    goto playback_done;
+                }
+            }
+#endif
             for (unsigned iter = 0; iter < AUDIO_DAC_QUEUE_SLOTS; iter++) {
                 if (buf_pos >= buf_frames) {
                     uint32_t decoded_frames = 0u;
@@ -4738,22 +4876,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                             ui_dirty    = 1;
                             break;
                         }
-                        uint32_t rem = winfo.data_bytes - data_off;
-                        uint32_t chunk;
-                        if (winfo.format_tag == WAV_FMT_IMA_ADPCM) {
-                            uint32_t frames_cap = (uint32_t)(sizeof(g_dec_pcm) / sizeof(g_dec_pcm[0])) / winfo.channels;
-                            uint32_t blocks = frames_cap / winfo.samples_per_block;
-                            chunk = blocks * (uint32_t)winfo.block_align;
-                            if (chunk > sizeof(g_file_buf)) chunk = (uint32_t)sizeof(g_file_buf);
-                        } else {
-                            chunk = (uint32_t)sizeof(g_file_buf);
-                        }
-                        if (chunk > rem) chunk = rem;
-                        if (winfo.format_tag == WAV_FMT_PCM || chunk >= winfo.block_align) {
-                            chunk -= chunk % winfo.block_align;
-                        } else if (chunk < (uint32_t)winfo.channels * 4u) {
-                            chunk = 0u;
-                        }
+                        uint32_t chunk = wav_chunk_size(&winfo, winfo.data_bytes - data_off);
                         if (!chunk) {
                             data_off = winfo.data_bytes;
                             if (!aout_is_busy()) {
@@ -4766,24 +4889,14 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                             break;
                         }
 
-                        uint32_t got = 0u;
-                        if (wav_read_aligned(vol, &wav_ent, (uint64_t)winfo.data_offset + data_off,
-                                             g_file_buf, chunk, &got) != 0 || got < chunk) {
+                        decoded_frames = wav_read_chunk(vol, &wav_ent, &winfo, data_off, chunk, wav_pcm);
+                        if (!decoded_frames) {
                             /* Preserve the heard position on media errors. Only a
                              * drained track should trigger autoplay and clear it. */
                             goto playback_done;
                         }
                         data_off += chunk;
                         any_audio_decoded = 1;
-
-                        if (winfo.format_tag == WAV_FMT_IMA_ADPCM) {
-                            decoded_frames = decode_blocks(&winfo, chunk);
-                            if (!decoded_frames) {
-                                goto playback_done;
-                            }
-                        } else {
-                            decoded_frames = chunk / (uint32_t)winfo.block_align;
-                        }
 
                         if (decoded_frames > winfo.total_samples - played_frames) {
                             decoded_frames = winfo.total_samples - played_frames;

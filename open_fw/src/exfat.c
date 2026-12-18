@@ -1111,16 +1111,19 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *file,
         cls    += (uint32_t)skip_clusters;
         cur_idx = (uint32_t)skip_clusters;
     } else {
+        /* One file can have two sequential readers (headset and jack).
+         * Advance the closest usable cursor. A backward read that precedes
+         * every cached position gets a separate slot on the usual miss
+         * path, so it does not rewind the reader farther along the chain. */
         uint64_t start_idx = 0u;
         for (int ci = 0; ci < 4; ci++) {
-            if (mvol->rd_cache[ci].first_cluster == file->first_cluster &&
-                mvol->rd_cache[ci].cluster >= 2u) {
+            const exfat_rd_cache_t *p = &mvol->rd_cache[ci];
+            if (p->first_cluster == file->first_cluster && p->cluster >= 2u &&
+                p->cluster_idx <= skip_clusters && p->cluster_idx >= start_idx) {
                 cache_slot = ci;
-                if ((uint64_t)mvol->rd_cache[ci].cluster_idx <= skip_clusters) {
-                    cls       = mvol->rd_cache[ci].cluster;
-                    start_idx = (uint64_t)mvol->rd_cache[ci].cluster_idx;
-                }
-                break;
+                cls = p->cluster;
+                start_idx = p->cluster_idx;
+                if (start_idx == skip_clusters) break;
             }
         }
         for (uint64_t i = start_idx; i < skip_clusters; i++) {

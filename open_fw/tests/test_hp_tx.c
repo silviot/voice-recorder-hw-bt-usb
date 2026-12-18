@@ -657,6 +657,90 @@ static void test_speech_congestion_resume(void)
     CHECK(!T.clip_pkts && F.max_lag_us < 300000 && !F.ts_gaps, "shallow queue exhausted reserve");
 }
 
+/* A rapid user pause / play after trouble. New PCM arrives before the
+ * old stream suspends. It belongs entirely to the next START. */
+static void test_pause_restart(void)
+{
+    setup(16000, 1, 48000, 10, 35, NULL, 0, 6);
+    F.link_Bps = 13000;
+    run_ms(3000, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 9, "expected saturated stream");
+    g_feed = 0;
+    hp_sink_set_mute(&S, 1);
+    hp_tx_request_flush(&T);
+    HP_ST(&S.pause_pending, HP_PAUSE_RESTART);
+    run_ms(g_tick_ms, 1);
+    uint32_t sent = T.sent_sbc;
+    g_feed = 1;
+    hp_sink_set_mute(&S, 0);
+    feed();
+    uint32_t q = hp_sink_queued(&S);
+    run_ms(500, 1);
+    CHECK(q && T.sent_sbc == sent && !T.credit && hp_sink_queued(&S) == q,
+          "old stream consumed resumed audio");
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    HP_ST(&S.pause_pending, HP_PAUSE_NONE);
+    CHECK(T.cfg_pending && hp_tx_packet_bitpool(&T) == 24, "no encoder restart");
+    g_tick_ms = hp_tx_start(&T);
+    CHECK(g_tick_ms && !T.cfg_pending && T.bp_state == HP_BP_NONE && !T.busy_ticks,
+          "restart carried pacing state");
+    run_ms(3000, 1);
+    CHECK(T.sent_sbc > sent && hp_tx_packet_bitpool(&T) == 9, "no readaptation on slow link");
+    CHECK(!g_events && !T.st.pad_pcm && !T.st.tx_lost_sbc && !T.clip_pkts && !F.ts_gaps,
+          "restart lost audio");
+    int16_t *pcm;
+    size_t n = peer_decode(&pcm);
+    CHECK(n == F.peer_frames * 128u, "decoder lost frames after restart");
+    free(pcm);
+
+    /* A second pause before the new START must still count every new
+     * frame as unheard, including writes made while the tick is stopped. */
+    hp_sink_set_mute(&S, 1);
+    hp_tx_request_flush(&T);
+    HP_ST(&S.pause_pending, HP_PAUSE_RESTART);
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    HP_ST(&S.pause_pending, HP_PAUSE_NONE);
+    hp_sink_set_mute(&S, 0);
+    feed();
+    q = hp_sink_queued(&S);
+    CHECK(q && hp_tx_app_queued_frames(&T) == q, "pre-START audio counted as heard");
+}
+
+/* A byte-limited link, then a link that actually stops completing ACL
+ * packets. Smaller SBC frames help only the former. */
+static void test_speech_saturation(void)
+{
+    for (int adaptive = 0; adaptive <= 1; adaptive++) {
+        hp_tx_tun_t fixed = { .speech_bp = 14, .flush_drops_txq = 0xFF };
+        setup(16000, 1, 48000, 10, 35, adaptive ? NULL : &fixed, 0, 6);
+        F.link_Bps = 60000;
+        run_ms(1000, 1);
+        F.link_Bps = 13000; /* old floor 16,013 B/s, new floor 12,263 B/s */
+        run_ms(3000, 1);
+        CHECK(hp_tx_packet_bitpool(&T) == (adaptive ? 9 : 14), "unexpected saturated speech bitpool");
+        run_ms(13000, 1);
+        printf("  13 kB/s speech %s: peak arrival lag %lld ms, clipped %u\n",
+               adaptive ? "adaptive" : "fixed 14", (long long)(F.max_lag_us / 1000), T.clip_pkts);
+        if (!adaptive) {
+            CHECK(T.clip_pkts && F.max_lag_us > 1000000, "fixed 14 control did not saturate");
+            continue;
+        }
+        CHECK(!T.clip_pkts && F.max_lag_us < 320000, "saturated speech failed to drain");
+        F.link_Bps = 60000;
+        run_ms(17000, 1);
+        CHECK(hp_tx_packet_bitpool(&T) == 24, "speech quality never recovered");
+        CHECK(!F.ts_gaps && !F.nf_bad && !F.mtu_over && !T.st.pad_pcm && !g_events, "speech pacing changed");
+        int16_t *pcm;
+        size_t n = peer_decode(&pcm);
+        CHECK(n == F.peer_frames * 128u, "decoder lost frames at minimum speech bitpool");
+        if (n >= 4u * 48000u) {
+            double amp, snr = tone_snr(pcm + 3u * 48000u * 2u, 48000, 2, 1000.0, 48000, &amp);
+            CHECK(snr >= 30.0, "saturated speech tone SNR %.1f", snr);
+        }
+        free(pcm);
+    }
+}
+
 static void test_queued_and_units(void)
 {
     /* 16 kHz source on a 48 kHz link: queued_frames is in SOURCE frames and within one packet of the truth */
@@ -695,6 +779,18 @@ static void test_stall_watchdog(void)
     setup(48000, 2, 48000, 10, 35, NULL, 100000, 4);
     run_ms(5000, 1);
     CHECK(g_events == 0, "slow healthy link: no stall");
+
+    /* A lost SUSPENDED callback can leave the stack refusing PCM even
+     * after the media timeout. An empty transport then owes no NOCPs. */
+    setup(16000, 1, 48000, 10, 35, NULL, 0, 6);
+    F.flushing = 1;
+    HP_ST(&S.pause_pending, HP_PAUSE_RESTART);
+    run_ms(5000, 1);
+    CHECK(!g_events && !T.sent_sbc, "stall during the suspend handshake");
+    HP_ST(&S.pause_pending, HP_PAUSE_NONE);
+    run_ms(HP_STALL_MS + 120u, 1);
+    CHECK(g_events == 1 && T.stalled && !T.sent_sbc && hp_tx_app_queued_frames(&T) == g_written,
+          "wedged transport with a full PCM ring did not recover");
 }
 
 static void test_cie(void)
@@ -776,37 +872,38 @@ static void test_rf_backpressure_and_watchdog(void)
     CHECK(T.st.pad_pcm == 0, "multi-fade starved ring (%u)", T.st.pad_pcm);
     CHECK(fabs(err) < 0.01, "multi-fade lost %.2f %% of stream", err * 100.0);
 
-    /* Field bt.log 2026-12-10 t=1048..1056 (Jabra + wired choppy fast-forward): deep 900 ms multi-fades where the
-     * headset's ~300-350 ms internal jitter buffer empties (< HP_STALL_MS = 2500 ms). When RF opens for 200 ms, catch-up
-     * excess above real-time must stay bounded by HP_BP_CREDIT_MS (~320 ms, <= 160 SBC frames) instead of blasting a
-     * 1000 ms burst that overflows the headset buffer and chops speech, while dropping 0 PCM frames from hp_sink. */
-    setup(16000, 1, 48000, 10, 35, &tun, 1500, 6);
-    run_ms(500, 1);
-    uint32_t max_excess_200ms = 0;
-    for (int k = 0; k < 6; k++) {
-        F.nocp_stop = 1;
-        run_ms(900, 1);
-        F.nocp_stop = 0;
-        uint32_t sb0 = T.sent_sbc;
-        run_ms(200, 1);
-        uint32_t sent_200 = T.sent_sbc - sb0;
-        uint32_t nom_200 = (uint32_t)expected_frames(0.20, 48000);   /* 75 SBC frames */
-        uint32_t ex = sent_200 > nom_200 ? sent_200 - nom_200 : 0u;
-        if (ex > max_excess_200ms) max_excess_200ms = ex;
+    /* A 900 ms fade clips credit and leaves ten old packets queued
+     * (267 ms). An independent jack can let the headset resume at 1x.
+     * Other routes retain their bounded 320 ms catch-up. */
+    for (int independent = 0; independent <= 1; independent++) {
+        setup(16000, 1, 48000, 10, 35, &tun, 1500, 6);
+        HP_ST(&S.independent_dac, (uint8_t)independent);
+        run_ms(500, 1);
+        uint32_t max_excess_200ms = 0;
+        for (int k = 0; k < 6; k++) {
+            F.nocp_stop = 1;
+            run_ms(900, 1);
+            F.nocp_stop = 0;
+            uint32_t sb0 = T.sent_sbc;
+            run_ms(200, 1);
+            uint32_t sent_200 = T.sent_sbc - sb0;
+            uint32_t nom_200 = (uint32_t)expected_frames(0.20, 48000);   /* 75 SBC frames */
+            uint32_t ex = sent_200 > nom_200 ? sent_200 - nom_200 : 0u;
+            if (ex > max_excess_200ms) max_excess_200ms = ex;
+            run_ms(200, 1);
+        }
+        printf("  deep multi-fade (6 x 900 ms, independent=%d): max 200 ms catch-up excess %u SBC frames (%.0f ms), clip %u, pads %u\n",
+               independent, max_excess_200ms, max_excess_200ms * 128.0 * 1000.0 / 48000.0, HP_LD(&T.clip_pkts), T.st.pad_pcm);
+        CHECK(g_events == 0 && T.st.stalls == 0, "premature 0406 stall on 900 ms fade (%d)", g_events);
+        CHECK(HP_LD(&T.clip_pkts) > 0u, "clip_pkts must record credit clipped past HP_BP_CREDIT_MS");
+        CHECK(max_excess_200ms <= (independent ? T.fpp : 135u), "catch-up burst %u SBC frames", max_excess_200ms);
+        CHECK(T.st.pad_pcm == 0, "deep multi-fade injected silence pads (%u)", T.st.pad_pcm);
+        g_feed = 0;
+        run_ms(3000, 1);
+        CHECK(T.st.real_pcm == g_written * 3u, "deep multi-fade dropped PCM frames (%u vs %u)", T.st.real_pcm, g_written * 3u);
+        g_feed = 1;
         run_ms(200, 1);
     }
-    printf("  deep multi-fade (6 x 900 ms): max 200 ms catch-up excess %u SBC frames (%.0f ms), clip %u, pads %u\n",
-           max_excess_200ms, max_excess_200ms * 128.0 * 1000.0 / 48000.0, HP_LD(&T.clip_pkts), T.st.pad_pcm);
-    CHECK(g_events == 0 && T.st.stalls == 0, "premature 0406 stall on 900 ms fade (%d)", g_events);
-    CHECK(HP_LD(&T.clip_pkts) > 0u, "clip_pkts must record credit clipped past HP_BP_CREDIT_MS");
-    /* 320 ms = 120 SBC frames (+ up to 1 packet rounding = 130 SBC frames = 347 ms); old 1000 ms blasted 300+ frames */
-    CHECK(max_excess_200ms <= 135u, "catch-up burst overflowed headset jitter buffer (%u SBC frames)", max_excess_200ms);
-    CHECK(T.st.pad_pcm == 0, "deep multi-fade injected silence pads (%u)", T.st.pad_pcm);
-    g_feed = 0;
-    run_ms(3000, 1);
-    CHECK(T.st.real_pcm == g_written * 3u, "deep multi-fade dropped PCM frames (%u vs %u)", T.st.real_pcm, g_written * 3u);
-    g_feed = 1;
-    run_ms(200, 1);
 
     /* Seek / flush while holding elevated back-pressure credit must clamp credit back to credit_max. */
     F.nocp_stop = 1;
@@ -876,6 +973,8 @@ int main(void)
     test_bitpool_switch_and_snr();
     test_adaptive_sbc();
     test_speech_congestion_resume();
+    test_pause_restart();
+    test_speech_saturation();
     test_queued_and_units();
     test_position();
     test_stall_watchdog();

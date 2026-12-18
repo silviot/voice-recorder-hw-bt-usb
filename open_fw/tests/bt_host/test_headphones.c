@@ -243,6 +243,26 @@ static int fn_suspend_then_demand(uint32_t a)
     l->request_start();
     return 0;
 }
+/* The player mutes and flushes before a recovery pause. Test a Play in
+ * the very same app pass too, before any acknowledgement can arrive. */
+static int fn_recover_pause(uint32_t action)
+{
+    hp_sink_t *sk = (hp_sink_t *)s_att_sink;
+    const link_t *l = (const link_t *)s_att_link;
+    if (!sk || !l) return -1;
+    if (action != 2u) {
+        hp_sink_set_mute(sk, 1);
+        hp_tx_request_flush(hp_tx_bd());
+        bt_hp_pause_stream();
+        if (!HP_LD(&sk->pause_pending)) return -1;
+    }
+    if (action) {
+        hp_sink_set_mute(sk, 0);
+        l->request_start();
+        s_feed = 2;
+    }
+    return 0;
+}
 static int fn_forget(uint32_t a) { (void)a; return bt_hp_forget(); }
 /* the remembered headset's key removed without Forget (what a Forget that left the name behind did) */
 static int fn_remove_last_bond(uint32_t a)
@@ -334,6 +354,7 @@ static struct {
     uint8_t  tl;
     uint32_t avdt_rejects;
     uint8_t  reject_start;         /* START commands to reject (BAD_STATE) before accepting again (S5c) */
+    uint8_t  already_suspended;    /* SUSPEND collision, the peer is already paused */
     uint32_t n_start;
     uint32_t start_ms[4];          /* when the first STARTs arrived */
     /* media */
@@ -770,6 +791,13 @@ static void avdt_in(const uint8_t *p, uint16_t n)
         break;
     case 0x09:                                               /* SUSPEND */
         H.streaming = 0u;
+        if (H.already_suspended) {
+            H.already_suspended = 0u;
+            r[0] = n >= 3u ? p[2] : (uint8_t)(SEID_SNK << 2);
+            r[1] = 0x31u;                                    /* BAD_STATE */
+            avdt_send(tl, 3u, sig, r, 2u);
+            return;
+        }
         break;
     case 0x0D:                                               /* DELAY_REPORT (as SNK we never get one) */
         break;
@@ -1250,18 +1278,17 @@ static bool late_a2d(esp_a2d_cb_event_t ev, const esp_a2d_cb_param_t *p)
     return bth_btc_run(late_cb, NULL, 2000u) == 0;
 }
 
-/* S5f: an event filter in front of the session's A2DP callback (BTC_TASK). Armed, it drops the next SUSPEND
- * acknowledgement (lost on the way to the app) and holds the next SUSPENDED audio state, which the test delivers
- * later through late_a2d(). */
+/* S5f: the filter holds SUSPENDED for late_a2d(). Mode 1 also drops the
+ * acknowledgement. In mode 2 only the state is late. */
 static esp_a2d_cb_t s_flt_app;
-static volatile int s_flt_armed, s_flt_ack_dropped, s_flt_held;
+static volatile int s_flt_armed, s_flt_ack_seen, s_flt_held;
 static esp_a2d_cb_param_t s_flt_state;
 static void flt_cb(esp_a2d_cb_event_t ev, esp_a2d_cb_param_t *p)
 {
     if (s_flt_armed && ev == ESP_A2D_MEDIA_CTRL_ACK_EVT && p->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_SUSPEND &&
-        !s_flt_ack_dropped) {
-        s_flt_ack_dropped = 1;
-        return;
+        !s_flt_ack_seen) {
+        s_flt_ack_seen = 1;
+        if (s_flt_armed == 1) return;
     }
     if (s_flt_armed && ev == ESP_A2D_AUDIO_STATE_EVT && p->audio_stat.state != ESP_A2D_AUDIO_STATE_STARTED &&
         !s_flt_held) {
@@ -1551,6 +1578,34 @@ int bth_headphones_scenario(const char *img_path)
         SCHECK(d.remote_suspends == 1u && d.starts >= 2u, "remote suspends %u starts %u", d.remote_suspends,
                d.starts);
     }
+    bth_log("[S5] player recovery pause, immediate Play, peer already suspended\n");
+    for (unsigned trial = 0; trial < 3u; trial++) {
+        bt_hp_debug_t a, b;
+        s_feed = 0;
+        s_pev = 0u;
+        bt_hp_get_debug(&a);
+        H.already_suspended = trial == 2u;
+        SCHECK(bthx_call_fn(fn_recover_pause, trial != 0u, 2000u) == 0, "S5: recovery pause %u", trial);
+        if (!trial) {
+            SCHECK(WAIT(UI().link == BT_HP_LINK_OPEN, 3000), "S5: player pause did not suspend");
+            (void)WAIT(0, 100);
+            uint32_t quiet = H.pkts;
+            (void)WAIT(0, 180);
+            SCHECK(H.pkts == quiet && !H.streaming, "S5: sent media while paused");
+            SCHECK(bthx_call_fn(fn_recover_pause, 2u, 2000u) == 0, "S5: player resume");
+        }
+        bool back = WAIT((bt_hp_get_debug(&b), b.suspends == a.suspends + 1u && b.starts == a.starts + 1u) &&
+                         UI().link == BT_HP_LINK_STARTED, 4000);
+        hp_sink_t *sk = (hp_sink_t *)s_att_sink;
+        SCHECK(back && sk && !HP_LD(&sk->pause_pending) && !H.already_suspended,
+               "S5: player pause %u stuck, link %u", trial, UI().link);
+        uint32_t resumed = H.pkts;
+        SCHECK(WAIT(H.pkts > resumed + 15u, 2000), "S5: silence on resume %u", trial);
+        bt_hp_get_debug(&b);
+        SCHECK(b.disconnects == a.disconnects && b.remote_suspends == a.remote_suspends &&
+               b.starts == a.starts + 1u && b.suspends == a.suspends + 1u && !s_pev,
+               "S5: recovery pause %u disrupted link (events 0x%x)", trial, s_pev);
+    }
     /* S5b: our own SUSPEND (REC switch; the idle suspend takes the same path) */
     {
         bt_hp_debug_t a, b;
@@ -1654,26 +1709,30 @@ int bth_headphones_scenario(const char *img_path)
     /* S5f: as S5e, but the SUSPEND's acknowledgement is lost and its SUSPENDED state comes after the session's 5 s
      * wait for it. The player still waits: that state is our SUSPEND, not the headset's (no REMOTE_SUSPEND, which
      * pauses the player), and the demand STARTs the stream once. Before the fix the late state was taken as the
-     * headset's own SUSPEND: the player paused, no START. */
-    {
+     * headset's own SUSPEND: the player paused, no START. Repeat for a
+     * recovery pause where the ack arrives but SUSPENDED is late. */
+    for (unsigned recovery = 0u; recovery <= 1u; recovery++) {
         bt_hp_debug_t a, b;
         s_feed = 2;
         SCHECK(wait_link(BT_HP_LINK_STARTED, 5000), "S5f: not STARTED (link %u)", UI().link);
         (void)WAIT(0, 300);
         s_flt_app = (esp_a2d_cb_t)bth_a2dp_app_cb();
-        s_flt_ack_dropped = s_flt_held = 0;
-        s_flt_armed = 1;
+        s_flt_ack_seen = s_flt_held = 0;
+        s_flt_armed = recovery ? 2 : 1;
         (void)bth_a2dp_app_cb_swap((void *)flt_cb);
         bt_hp_get_debug(&a);
         s_pev = 0u;
         uint32_t ns0 = H.n_start;
-        SCHECK(bthx_call_fn(fn_suspend_then_demand, 0u, 2000u) == 0, "S5f: SUSPEND, then demand in the same pass");
-        SCHECK(WAIT(s_flt_ack_dropped && s_flt_held, 3000), "S5f: SUSPEND ack / state not seen (ack %d state %d)",
-               s_flt_ack_dropped, s_flt_held);
+        SCHECK(bthx_call_fn(recovery ? fn_recover_pause : fn_suspend_then_demand, recovery, 2000u) == 0,
+               "S5f: SUSPEND, then demand in the same pass");
+        SCHECK(WAIT(s_flt_ack_seen && s_flt_held, 3000), "S5f: SUSPEND ack / state not seen (ack %d state %d)",
+               s_flt_ack_seen, s_flt_held);
         s_flt_armed = 0;
         (void)bth_a2dp_app_cb_swap((void *)s_flt_app);
         (void)WAIT_CLOCK(0, 5600u);                          /* past the session's 5 s wait for the ack */
         SCHECK(UI().link == BT_HP_LINK_STARTED, "S5f: link %u after the ack timeout (want STARTED)", UI().link);
+        hp_sink_t *sk = (hp_sink_t *)s_att_sink;
+        SCHECK(sk && !HP_LD(&sk->pause_pending), "S5f: timed-out SUSPEND still holds new audio");
         SCHECK(s_flt_held && late_a2d(ESP_A2D_AUDIO_STATE_EVT, &s_flt_state), "S5f: late SUSPENDED not delivered");
         bool back = WAIT(UI().link == BT_HP_LINK_STARTED && H.n_start == ns0 + 1u, 4000);
         (void)WAIT(0, 500);

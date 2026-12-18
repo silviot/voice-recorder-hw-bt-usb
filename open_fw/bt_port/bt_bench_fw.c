@@ -40,7 +40,12 @@ static bt_bench_cap_t s_cap BENCH_HI;
 static bt_bench_run_t s_run BENCH_HI;
 static bt_bench_cfg_t s_cfg BENCH_HI;
 static char s_line[512] BENCH_HI;        /* "BENCH meas" carries ~360 B of fields */
-static uint32_t s_cap_ui[(sizeof(bt_hp_ui_t) + 3u) / 4u] BENCH_HI;   /* bt_hp_get_ui() scratch (off the stack) */
+/* Both are app-task scratch. bt_bench_end closes the run (s_in = 0)
+ * before building the trailer, after the last headset UI snapshot. */
+static union {
+    bt_hp_ui_t ui;
+    char tail[1408];  /* LOGCAP + final + 2 recordings (<= ~470 B each) */
+} s_scratch BENCH_HI;
 static uint32_t s_ll;
 static uint8_t s_armed;          /* request taken this boot, run not ended yet */
 static uint8_t s_in;             /* between bt_bench_begin() and bt_bench_end() */
@@ -1101,7 +1106,7 @@ void bt_bench_hp_begin(void)
 
 static void hp_found_log(void)
 {
-    bt_hp_ui_t *u = (bt_hp_ui_t *)s_cap_ui;
+    bt_hp_ui_t *u = &s_scratch.ui;
     bt_hp_get_ui(u);
     lbegin("hp scan");
     lku("found", u->n_found);
@@ -1201,7 +1206,7 @@ static void hp_cpu_stats(const hp_tx_t *t)
 static void hp_stats(uint32_t el_ms)
 {
     hp_tx_t *t = hp_tx_bd();
-    bt_hp_ui_t *u = (bt_hp_ui_t *)s_cap_ui;
+    bt_hp_ui_t *u = &s_scratch.ui;
     bt_hp_get_ui(u);
     lbegin("hp");
     lku("t", el_ms / 1000u);
@@ -1286,7 +1291,7 @@ int bt_bench_hp_tick(uint32_t now, char *path, uint32_t cap)
     }
     uint32_t el = now - s_run.t0;
     int act = 0;
-    bt_hp_ui_t *u = (bt_hp_ui_t *)s_cap_ui;
+    bt_hp_ui_t *u = &s_scratch.ui;
     bt_hp_get_ui(u);
     if (u->msg_seq != s_hp.last_msg_seq) {
         s_hp.last_msg_seq = u->msg_seq;
@@ -1648,13 +1653,12 @@ int bt_bench_tick(uint32_t now_ms)
 }
 
 #define BENCH_TAIL_RECS 2u                   /* finished recordings in the BTBENCH.LOG trailer */
-static char s_tail[1408] BENCH_HI;           /* LOGCAP + final + 2 recordings (<= ~470 B each) */
 
-/* Append the line builder's content (one whole line) to s_tail at tl; a line that does not fit is dropped. */
+/* Append a whole line to the trailer. Drop a line that does not fit. */
 static uint32_t tail_add(uint32_t tl)
 {
-    if (tl + s_ll <= sizeof(s_tail)) {
-        memcpy(&s_tail[tl], s_line, s_ll);
+    if (tl + s_ll <= sizeof(s_scratch.tail)) {
+        memcpy(&s_scratch.tail[tl], s_line, s_ll);
         tl += s_ll;
     }
     return tl;
@@ -1747,7 +1751,7 @@ int bt_bench_end(exfat_vol_t *vol, int sd_mounted)
         lc('\n');
         tl = tail_add(tl);
     }
-    int r = bt_bench_log_save(vol, sd_mounted, s_cap.buf, s_cap.len, s_tail, tl, &s_writer);
+    int r = bt_bench_log_save(vol, sd_mounted, s_cap.buf, s_cap.len, s_scratch.tail, tl, &s_writer);
     lbegin("LOGFILE");
     lks("file", BT_BENCH_LOG_FILE);
     lks("st", r == 0 ? "OK" : "FAIL");

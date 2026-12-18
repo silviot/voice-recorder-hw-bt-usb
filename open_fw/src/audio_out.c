@@ -9,6 +9,9 @@
  * with the default 150 ms latency estimate a 32 KiB ring covers it for every source up to 48 kHz stereo (8192 frames,
  * 85 ms per half at 48 kHz: there the DAC runs early by the rest; best effort, docs/BT_A2DP_DESIGN.md live log).
  *
+ * For a seekable WAV and a plugged jack this alignment sets the start time only. aout_wav_refill then keeps the
+ * DAC clocked by DMA, using the tap as a cache. A full Bluetooth queue cannot stop the jack or advance the headset.
+ *
  * Mode HEADPHONES with a wired jack (user request 2026-12-02): the same BOTH route, entered at aout_start() when the
  * jack is plugged, or in place while the headset already streams (aout_jack_follow: the DAC starts and the tap opens
  * at the newest ring frame; the headset's reader, the ring contents and the stream state are not touched, so the
@@ -49,6 +52,7 @@
 /* BOTH: cap transient stack in-flight packet bursts (RF retransmissions + catch-up) in pump_dac alignment so L2CAP/ACL
  * queue jitter neither flips early mode nor starves the DAC while the headset's own jitter buffer absorbs the fade */
 #define AOUT_INFLIGHT_CAP_MS  90u
+#define AOUT_RECENT_GAP_US    20000000ull
 
 #ifndef AOUT_HOST_TEST
 static int16_t s_tap_buf[AOUT_TAP_FRAMES * 2u] OPENFW_SRAM_HI;
@@ -82,10 +86,23 @@ static struct {
     uint32_t              arm_us;        /* pump_dac: low 32 bits of now_us when DAC first queued audio */
     uint32_t              lost_tap;      /* BOTH -> DAC by a detach: tap frames the DAC never got (still unheard on
                                           * the speaker): counted as queued until the next start / flush / stop */
+    uint32_t              wav_end;       /* absolute source frame after last write to BT, 0 outside independent playback */
+    uint32_t              wav_next;      /* absolute source frame for the next DAC slot */
+    uint64_t              wav_deadline;  /* latest start when the headset is already stalled */
+    uint64_t              gap_until;     /* a near-term user pause can repair this stream */
+    uint32_t              last_pad;
+    uint16_t              last_clip;
+    uint8_t               bt_primed;     /* ignore padding before the first write and after a flush */
     int16_t              *tap_buf;
     aout_stats_t          st;
 } g_ao = { .next_ch = 2u };
 static uint8_t s_dac_was_dry = 1u;   /* pump_dac saw the DAC empty last pass (dac_dry counts the edges) */
+
+static void reset_wired(void)
+{
+    g_ao.wav_end = 0u;
+    g_ao.wav_deadline = 0u;
+}
 
 void aout_set_mode(aout_mode_t mode)
 {
@@ -206,6 +223,9 @@ int aout_start(uint32_t src_rate, uint8_t vol)
 {
     aout_route_t r = AOUT_ROUTE_DAC;
     g_ao.lost_tap = 0u;
+    g_ao.gap_until = 0u;
+    g_ao.bt_primed = 0u;
+    reset_wired();
     g_ao.muted = 0u;
     g_ao.after_armed = 0u;
     g_ao.early_on = 0u;
@@ -288,6 +308,7 @@ int aout_jack_follow(uint8_t dac_vol, int force)
         /* what the tap still held for the jack is dropped with it (nobody listens there any more); the headset's
          * reader, its ring frames and the stream are untouched */
         hp_sink_tap_enable(g_ao.sink, 0);
+        reset_wired();
         audio_dac_stop();
         g_ao.route = AOUT_ROUTE_BT;
         g_ao.st.jack_drops++;
@@ -305,9 +326,31 @@ static uint32_t hp_trail_max(const hp_sink_t *s)
     return most < s->cap / 2u ? most : s->cap / 2u;
 }
 
+static void note_gap(void)
+{
+    const hp_tx_ops_t *ops = &g_ao.tx->ops;
+    if (ops->now_us) g_ao.gap_until = (uint64_t)ops->now_us(ops->ctx) + AOUT_RECENT_GAP_US;
+}
+
+static void observe_dac(uint32_t now_us, uint32_t queued, uint32_t trail, uint32_t target)
+{
+    g_ao.st.last_behind = target;
+    g_ao.st.last_trail = trail;
+    if (!queued && !g_ao.muted && !s_dac_was_dry) {
+        note_gap();
+        g_ao.st.dac_dry++;
+        g_ao.st.last_dry_poll_us = now_us - g_ao.last_pump_us;
+        g_ao.st.last_dry_trail = trail;
+        g_ao.st.last_dry_target = target;
+    }
+    g_ao.last_pump_us = now_us;
+    s_dac_was_dry = queued == 0u;
+}
+
 /* BOTH: feed the DAC from the tap while it is ahead of its target delay (see the file comment). */
 static void pump_dac(void)
 {
+    if (g_ao.wav_end) return;   /* the player services the jack, including while the BT ring is full */
     hp_sink_t *s = g_ao.sink;
     g_ao.st.dac_pump_calls++;
     for (;;) {
@@ -399,16 +442,8 @@ static void pump_dac(void)
         }
         uint32_t trail = lag > q_ring ? lag - q_ring : 0u;
         uint32_t v_trail = lag > v_q_ring ? lag - v_q_ring : 0u;
-        g_ao.st.last_behind = behind;
-        g_ao.st.last_trail  = trail;
-        if (q_dac == 0u && !g_ao.muted && !s_dac_was_dry) {
-            g_ao.st.dac_dry++;
-            g_ao.st.last_dry_poll_us = now_us - g_ao.last_pump_us;
-            g_ao.st.last_dry_trail = v_trail;
-            g_ao.st.last_dry_target = behind;
-        }
-        g_ao.last_pump_us = now_us;
-        s_dac_was_dry = q_dac == 0u;
+        observe_dac(now_us, q_dac, v_trail, behind);
+        g_ao.st.last_trail = trail;
         /* At speech rates a 512-frame slot lasts >= 21 ms. Keep a third slot
          * ready for short player stalls. Moving already delayed PCM from the
          * tap to DMA preserves v_trail + q_dac and the headset ring share. */
@@ -416,7 +451,7 @@ static void pump_dac(void)
         uint32_t want;
         if (lag > hold) {
             uint32_t n = lag - hold;
-            if (!early && q_dac == 0u && trail > behind + AOUT_RESYNC_FRAMES) {
+            if (!early && !g_ao.wav_deadline && q_dac == 0u && trail > behind + AOUT_RESYNC_FRAMES) {
                 /* The DAC ran dry (the app task was out longer than its 4 slots last: silicon 300-480 ms) while the
                  * headset kept reading. Played now, the backlog would leave the speaker late for good and keep the
                  * ring occupied behind the tap, so the headset starves after a few such gaps: drop it (the speaker
@@ -428,6 +463,10 @@ static void pump_dac(void)
                 return;
             }
             if (!early && q_dac == 0u) {
+                /* A jack joining in the middle of a packet can see only a
+                 * few frames past the tap. Wait for one full chunk before
+                 * starting its clock, unless this is the tail of the file. */
+                if (g_ao.wav_deadline && v_q_ring && v_trail < AOUT_TAP_FRAMES) return;
                 if (bp_src > 0u && (lag < q_ring || n < AOUT_TAP_FRAMES)) {
                     /* While draining, a few completions can shrink the delay estimate
                      * without advancing the headset reader. If the tap is already
@@ -475,7 +514,7 @@ static void pump_dac(void)
             /* DAC queue full (R2: both early and lockstep modes): if the tap has drifted behind the headset's reader
              * by more than the headset can spare (slow DAC clock, repeated app stalls), drop the excess so the
              * headset never starves. */
-            if (trail > most + AOUT_TAP_FRAMES) {
+            if (!g_ao.wav_deadline && trail > most + AOUT_TAP_FRAMES) {
                 hp_sink_tap_advance(s, trail - most);
                 g_ao.st.dac_resync_frames += trail - most;
             }
@@ -484,6 +523,127 @@ static void pump_dac(void)
         hp_sink_tap_advance(s, (uint32_t)took);
         g_ao.st.dac_pump_frames += (uint32_t)took;
     }
+}
+
+int aout_wav_running(void)
+{
+    return g_ao.wav_end != 0u || g_ao.wav_deadline != 0u;
+}
+
+static uint32_t wired_heard(void)
+{
+    uint32_t queued = audio_dac_queued_frames();
+    return g_ao.wav_next > queued ? g_ao.wav_next - queued : 0u;
+}
+
+uint32_t aout_wav_lead_ms(void)
+{
+    if (!g_ao.wav_end || g_ao.route != AOUT_ROUTE_BOTH) return 0u;
+    uint32_t queued = hp_tx_app_queued_frames(g_ao.tx);
+    uint32_t bt = g_ao.wav_end > queued ? g_ao.wav_end - queued : 0u;
+    uint32_t wired = wired_heard();
+    return wired > bt ? (uint32_t)((uint64_t)(wired - bt) * 1000u / hp_sink_src_rate(g_ao.sink)) : 0u;
+}
+
+static int stalled_writer(void)
+{
+    /* At least 125 ms of credit held back beyond the first packet. */
+    return hp_tx_app_bp_frames(g_ao.tx) >= hp_sink_src_rate(g_ao.sink) / 8u;
+}
+
+int aout_pause_needs_restart(void)
+{
+    if (!aout_is_bt() || !g_ao.bt_primed) return 0;
+    hp_tx_t *t = g_ao.tx;
+    if (g_ao.gap_until && (uint64_t)t->ops.now_us(t->ops.ctx) < g_ao.gap_until) return 1;
+    /* A blocked writer may not have observed the latest clip yet. Also
+     * catch a stall in progress, before the 320 ms credit limit is hit. */
+    if (HP_LD(&t->clip_pkts) != g_ao.last_clip || stalled_writer()) return 1;
+    /* Allow the ordinary early start on shallow rings. Estimated headset
+     * latency alone is no reason to restart a healthy stream. */
+    return aout_wav_lead_ms() > hp_tx_lat_ms(t) + 100u;
+}
+
+/* The tap contains a suffix of [0, wav_end). Release duplicates when the
+ * headset writer passes audio already on the jack. In the other direction
+ * a slow DAC or a long app stall must never pin the headset's ring. Older
+ * frames evicted here are still available from the file at wav_next. */
+static void wav_release_tap(void)
+{
+    hp_sink_t *s = g_ao.sink;
+    uint32_t avail = hp_sink_tap_avail(s);
+    uint32_t keep = g_ao.wav_end > g_ao.wav_next ? g_ao.wav_end - g_ao.wav_next : 0u;
+    if (keep) {
+        uint32_t limit = hp_sink_queued(s) + hp_trail_max(s);
+        if (keep > limit) keep = limit;
+    }
+    if (avail > keep) hp_sink_tap_advance(s, avail - keep);
+}
+
+int aout_wav_refill(uint32_t submitted, uint32_t total, int16_t *slot_lr,
+                    aout_read_lr_t read_lr, void *ctx)
+{
+    if (g_ao.route != AOUT_ROUTE_BOTH || !g_ao.jack || g_ao.muted) return 0;
+    hp_sink_t *s = g_ao.sink;
+    uint32_t queued = audio_dac_queued_frames();
+    uint64_t now = g_ao.tx->ops.now_us ? (uint64_t)g_ao.tx->ops.now_us(g_ao.tx->ops.ctx) : 0u;
+    if (!g_ao.wav_end) {
+        /* Let the normal tap choose the first presentation time, including
+         * on resume or a mid-track plug. If the headset stops consuming
+         * before that first slot, wait at most a second for alignment. */
+        /* Arm before the first write. Neither tap resync rule may drop
+         * the opening frames while the DAC starts (one 96 kHz packet
+         * alone can advance the BT reader by over 2048 source frames). */
+        if (!g_ao.wav_deadline) g_ao.wav_deadline = now + 1000000u;
+        uint32_t avail = hp_sink_tap_avail(s);
+        if (!submitted || avail > submitted) return 0;
+        if (!queued && now < g_ao.wav_deadline) return 0;
+        g_ao.wav_end = submitted;
+        g_ao.wav_next = submitted - avail;
+        HP_ST(&s->independent_dac, 1u);
+    }
+    if (g_ao.wav_next >= total) return 0;  /* the headset may still have minutes to play */
+    observe_dac((uint32_t)now, queued, hp_sink_tap_avail(s), 0u);
+    g_ao.st.dac_pump_calls++;
+    /* A slow card may release a DMA slot during a read. Bound the work
+     * per player pass so pause, seek and power-off still get serviced. */
+    for (unsigned i = 0; i < AUDIO_DAC_QUEUE_SLOTS && g_ao.wav_next < total && audio_dac_can_write(); i++) {
+        uint32_t n = total - g_ao.wav_next;
+        if (n > AUDIO_DAC_SLOT_FRAMES) n = AUDIO_DAC_SLOT_FRAMES;
+        uint32_t avail = hp_sink_tap_avail(s);
+        int cached = avail >= n && g_ao.wav_end - avail == g_ao.wav_next;
+        const int16_t *pcm = NULL;
+        if (cached) {
+            pcm = hp_sink_tap_stereo(s, n);
+            if (!pcm) hp_sink_tap_peek(s, slot_lr, n);
+        } else if (read_lr(ctx, g_ao.wav_next, n, slot_lr) != 0) {
+            return -1;
+        }
+        int took = audio_dac_write_stereo(pcm ? pcm : slot_lr, n);
+        if (took <= 0) break;
+        if (!cached) g_ao.st.wired_read_frames += (uint32_t)took;
+        g_ao.wav_next += (uint32_t)took;
+        g_ao.st.dac_pump_frames += (uint32_t)took;
+        s_dac_was_dry = 0u;
+        wav_release_tap();
+    }
+    return 0;
+}
+
+int aout_keep_wired(uint32_t *next_frame)
+{
+    if (!g_ao.wav_end || !g_ao.jack) return 0;
+    if (g_ao.route == AOUT_ROUTE_BOTH) {
+        hp_tx_request_drop(g_ao.tx);
+        hp_sink_tap_enable(g_ao.sink, 0);
+        g_ao.route = AOUT_ROUTE_DAC;
+        g_ao.dac_spk = g_ao.mode != AOUT_MODE_HEADPHONES;
+    }
+    /* A full session detach may already have removed the sink. */
+    *next_frame = g_ao.wav_next;
+    reset_wired();
+    g_ao.lost_tap = 0u;
+    return 1;
 }
 
 int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch)
@@ -501,19 +661,30 @@ int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch)
             g_ao.st.ch_expand++;
             return audio_dac_write_stereo(lr, k);
         }
-    case AOUT_ROUTE_BT: {
-        uint32_t k = hp_sink_write(g_ao.sink, pcm, n, ch);
-        if (k) {
-            g_ao.link->request_start();   /* demand start (rev 3 R-5): unpause / scrub after a suspend */
-        }
-        return (int)k;
-    }
+    case AOUT_ROUTE_BT:
     case AOUT_ROUTE_BOTH: {
         uint32_t k = hp_sink_write(g_ao.sink, pcm, n, ch);
         if (k) {
+            /* Count starvation only between real writes. Silence on pause,
+             * before START or after EOF is expected. Statistics are never
+             * cleared here and this works with logging disabled too. */
+            uint32_t pad = HP_LD(&g_ao.tx->st.pad_pcm);
+            uint16_t clip = HP_LD(&g_ao.tx->clip_pkts);
+            if (g_ao.bt_primed && (pad != g_ao.last_pad || clip != g_ao.last_clip)) note_gap();
+            g_ao.last_pad = pad;
+            g_ao.last_clip = clip;
+            g_ao.bt_primed = 1u;
             g_ao.link->request_start();
+            if (g_ao.wav_end) {
+                g_ao.wav_end += k;
+                wav_release_tap();
+            }
+        } else if (g_ao.bt_primed && !g_ao.muted && stalled_writer()) {
+            /* A fade may end before the user presses Pause, even when
+             * the controller caught up without clipping any credit. */
+            note_gap();
         }
-        pump_dac();
+        if (g_ao.route == AOUT_ROUTE_BOTH) pump_dac();
         return (int)k;
     }
     default:
@@ -530,7 +701,8 @@ int aout_is_busy(void)
         return hp_tx_app_is_busy(g_ao.tx);
     case AOUT_ROUTE_BOTH:
         pump_dac();
-        return hp_tx_app_is_busy(g_ao.tx) || audio_dac_is_busy() || hp_sink_tap_avail(g_ao.sink) > 0u;
+        return hp_tx_app_is_busy(g_ao.tx) || audio_dac_is_busy() ||
+               (g_ao.wav_end ? g_ao.wav_next < g_ao.wav_end : hp_sink_tap_avail(g_ao.sink) > 0u);
     default:
         return 0;
     }
@@ -539,6 +711,9 @@ int aout_is_busy(void)
 void aout_flush(void)
 {
     g_ao.lost_tap = 0u;
+    g_ao.gap_until = 0u;
+    g_ao.bt_primed = 0u;
+    reset_wired();
     g_ao.after_armed = 0u;
     s_dac_was_dry = 1u;
     if (g_ao.route == AOUT_ROUTE_DAC || g_ao.route == AOUT_ROUTE_BOTH) {
@@ -562,7 +737,16 @@ uint32_t aout_queued_frames(void)
          * later of both outputs (equal while aligned); the DAC side counts its frames still held in the tap. */
         pump_dac();
         uint32_t q_bt = hp_tx_app_queued_frames(g_ao.tx);
-        uint32_t q_dac = hp_sink_tap_avail(g_ao.sink) + audio_dac_queued_frames();
+        uint32_t q_dac;
+        if (g_ao.wav_end) {
+            /* Both queues must be relative to the same file position.
+             * Resume at the earlier listener, even if the jack has read
+             * far beyond the last frame submitted to Bluetooth. */
+            uint32_t heard = wired_heard();
+            q_dac = g_ao.wav_end > heard ? g_ao.wav_end - heard : 0u;
+        } else {
+            q_dac = hp_sink_tap_avail(g_ao.sink) + audio_dac_queued_frames();
+        }
         return q_bt > q_dac ? q_bt : q_dac;
     }
     default:
@@ -624,6 +808,7 @@ void aout_set_volume(uint8_t vol, uint16_t dig)
 void aout_stop(void)
 {
     g_ao.lost_tap = 0u;
+    reset_wired();
     g_ao.after_armed = 0u;
     g_ao.early_on = 0u;
     s_dac_was_dry = 1u;

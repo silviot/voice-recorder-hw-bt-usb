@@ -95,7 +95,7 @@ typedef struct {
     hp_tx_ops_t ops;
     hp_sink_t  *sink;
     hp_tx_tun_t tun;          /* effective values */
-    uint16_t clip_pkts;       /* real-audio packet equivalents clipped at HP_BP_CREDIT_MS (0 B padding slot) */
+    uint16_t clip_pkts;       /* excess pacing credit, rounded up per tick in packets (no PCM discarded) */
     /* configuration (BTC) */
     hp_sbc_cfg_t cfg, cfg_next;
     uint8_t  cfg_valid, cfg_pending;

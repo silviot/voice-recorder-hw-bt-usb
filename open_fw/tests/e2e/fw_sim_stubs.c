@@ -1812,6 +1812,7 @@ void bt_hp_get_ui(bt_hp_ui_t *out)
 void bt_hp_get_debug(bt_hp_debug_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 int  bt_hp_stream_ready(void) { return sim_hp_active && sim_hp_connected; }
 void bt_hp_suspend(void) { }
+void bt_hp_pause_stream(void) { }
 uint16_t bt_hp_acl_handle(void) { return 0xFFFFu; }
 int  bt_hp_streaming(void) { return 0; }
 /* main.c bt_hp_health (HH log line): a quiet transmit path */

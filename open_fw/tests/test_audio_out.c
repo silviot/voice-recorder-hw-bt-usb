@@ -40,6 +40,7 @@ int audio_dac_start(uint32_t r, uint8_t v)
     if (g_dac_start_hook) g_dac_start_hook();
     return 0;
 }
+int audio_dac_can_write(void) { return D.running && D.n < AUDIO_DAC_QUEUE_SLOTS; }
 int audio_dac_write_stereo(const int16_t *p, uint32_t n)
 {
     if (!D.running || D.n == 4 || !n) return 0;
@@ -434,6 +435,16 @@ static int64_t g_next_tick;
 static uint32_t g_dac_dry_ms;   /* ms the running DAC had nothing queued (the jack / speaker heard a gap) */
 static uint32_t g_min_ring = ~0u;   /* the headset's ring share right after the player's writes, lowest seen */
 static uint8_t g_jch = 2;
+static int g_wav;
+static int16_t wav_slot[2u * AUDIO_DAC_SLOT_FRAMES];
+static int read_wav_ramp(void *ctx, uint32_t frame, uint32_t n, int16_t *lr)
+{
+    (void)ctx;
+    CHECK(audio_dac_can_write() && n <= AUDIO_DAC_SLOT_FRAMES, "speculative WAV read");
+    for (uint32_t i = 0; i < n; i++) lr[2u * i] = lr[2u * i + 1u] = (int16_t)((frame + i) & 0x7FFFu);
+    return 0;
+}
+
 static void run_ms(int ms, int app)   /* the clock, the stack and the BTC tick; app: the player writes every ms */
 {
     for (int i = 0; i < ms; i++) {
@@ -443,6 +454,7 @@ static void run_ms(int ms, int app)   /* the clock, the stack and the BTC tick; 
         stack_run();
         if (g_now >= g_next_tick) { hp_tx_tick(&T); g_next_tick += g_tick_ms * 1000; }
         if (app) {
+            if (g_wav) CHECK(!aout_wav_refill(g_src_idx, UINT32_MAX, wav_slot, read_wav_ramp, NULL), "WAV refill");
             write_some(g_jch);
             if (hp_sink_queued(&S) < g_min_ring) g_min_ring = hp_sink_queued(&S);
         }
@@ -909,6 +921,15 @@ static void test_lockstep_drift_and_dry(void)
     run_ms(500, 1);
     aout_get_stats(&s0);
     CHECK(s0.dac_dry == s1.dac_dry, "jack replug falsely incremented dac_dry (%u)", s0.dac_dry - s1.dac_dry);
+    run_ms(1000, 1);   /* let the new tap catch up to the old queued audio */
+    CHECK(D.n && !aout_pause_needs_restart(), "healthy jack replug appears faulty");
+    pad0 = T.st.pad_pcm;
+    run_ms(165, 0);   /* longer than all four 512-frame slots, shorter than this mono ring */
+    run_ms(120, 1);
+    aout_get_stats(&s1);
+    CHECK(s1.dac_dry > s0.dac_dry && T.st.pad_pcm == pad0 && !T.clip_pkts && aout_pause_needs_restart(),
+          "isolated wired underrun dry %u pad %u clip %u recovery %d", s1.dac_dry - s0.dac_dry,
+          T.st.pad_pcm - pad0, T.clip_pkts, aout_pause_needs_restart());
     aout_stop();
     hp_tx_stop(&T, HP_STOP_SUSPEND);
 
@@ -989,6 +1010,62 @@ static void test_lockstep_drift_and_dry(void)
     g_jch = 2;
 }
 
+static void test_pause_recovery(void)
+{
+    setup_bt_ring(16384u);
+    aout_bt_attach(&T, &S, &k_link, 0);
+    aout_set_mode(AOUT_MODE_HEADPHONES);
+    aout_set_jack(0);
+    aout_set_src_channels(1);
+    g_jch = 1;
+    g_ready = 1;
+    g_src_idx = 0;
+    g_down_cap = 6;
+    g_delay_us = 15000;
+    g_now = (g_now | 0xffffffffll) - 3000000;
+    CHECK(aout_start(16000, 20) == 0 && aout_route() == AOUT_ROUTE_BT, "pause test start");
+    write_some(1);
+    g_tick_ms = hp_tx_start(&T);
+    g_next_tick = g_now;
+    run_ms(1000, 1);
+    CHECK(!aout_pause_needs_restart(), "healthy stream would restart");
+    g_nocp_hold = 1;
+    run_ms(250, 1);
+    g_nocp_hold = 0;
+    run_ms(500, 1);
+    CHECK(hp_tx_packet_bitpool(&T) < 24 && !aout_pause_needs_restart(),
+          "bitrate reduction alone caused a restart");
+    g_nocp_hold = 1;
+    run_ms(465, 1);
+    CHECK(!T.clip_pkts && aout_pause_needs_restart(), "stall before credit clipping missed");
+    g_nocp_hold = 0;
+    run_ms(1000, 1);
+    CHECK(!T.clip_pkts && !hp_tx_app_bp_frames(&T) && aout_pause_needs_restart(),
+          "forgot sustained stall as soon as the link recovered");
+    g_nocp_hold = 1;
+    run_ms(1065, 1);
+    g_nocp_hold = 0;
+    run_ms(1000, 1);
+    CHECK(T.clip_pkts && aout_pause_needs_restart(), "recent clipping missed");
+    run_ms(20500, 1);
+    CHECK(!aout_pause_needs_restart(), "old glitch still forcing a restart");
+    run_ms(700, 0);
+    run_ms(100, 1);
+    CHECK(T.st.pad_pcm && aout_pause_needs_restart(), "PCM starvation missed");
+    aout_set_mute(1);
+    aout_flush();
+    run_ms(500, 0);
+    aout_set_mute(0);
+    run_ms(500, 1);
+    CHECK(!aout_pause_needs_restart(), "intentional silence forced a restart");
+    aout_stop();
+    hp_tx_stop(&T, HP_STOP_SUSPEND);
+    g_jch = 2;
+    aout_set_src_channels(2);
+    g_delay_us = DELAY_US;
+    g_down_cap = 0;
+}
+
 /* Field bt.log 2026-12-07 t=2167..2369: 16 kHz mono audiobook in HEADPHONES + jack (route BOTH) over 16 KiB ring.
  * Repeated 250 ms RF retransmission bursts spike p.inflight to ~8-9 packets (~3600 source frames) before NOCPs burst
  * back. pump_dac must NOT flip early 0 -> 1 -> 0 (fl=132 in field log) or starve the DAC (dry=16 in field log). */
@@ -1037,7 +1114,7 @@ static void test_rf_jitter_case(int64_t delay_us, int hold_ms, int down_cap)
     g_down_cap = 0;
 }
 
-static void test_rf_deep_multifade_no_fastforward(void)
+static void test_rf_deep_multifade_no_fastforward(int wav)
 {
     /* Field bt.log 2026-12-10 t=1048..1056 (16 kHz mono audiobook in route BOTH = Jabra + wired, 16 KiB ring):
      * ~9 s episode of deep RF fades + intermittent 1-packet trickle completions (pk=268, cl=61, nocp=319 ms).
@@ -1053,8 +1130,10 @@ static void test_rf_deep_multifade_no_fastforward(void)
     aout_set_jack(1);
     aout_set_src_channels(1);
     g_jch = 1;
+    g_wav = wav;
     g_ready = 1;
     memset(&D, 0, sizeof(D));
+    D.whole_slots = wav;  /* DMA counts the active slot until completion */
     g_src_idx = 0;
     g_dac_seq_check = 1;
     g_dac_seq_primed = 0;
@@ -1080,10 +1159,38 @@ static void test_rf_deep_multifade_no_fastforward(void)
     CHECK(!T.clip_pkts && T.st.pad_pcm == pad0 && !g_dac_seq_gaps, "restricted link interrupted speech");
     CHECK(hp_tx_packet_bitpool(&T) == 24u, "normal speech quality not restored");
 
+    if (wav) {
+        /* Dec 18: a 96 ms player gap with healthy packet completions, then
+         * a sustained bandwidth limit. Both used to empty the wired DAC. */
+        for (int i = 0; i < 8; i++) {
+            run_ms(115, 0);
+            run_ms(142, 1);
+        }
+        aout_get_stats(&s1);
+        CHECK(s1.wired_read_frames == s0.wired_read_frames, "healthy ring needed a second file read");
+        g_link_Bps = 13000u;
+        g_last_done = 0;
+        run_ms(16000, 1);
+        g_link_Bps = 0;
+        run_ms(1000, 1);
+        CHECK(!T.clip_pkts && !g_dac_dry_ms && T.st.pad_pcm == pad0, "limited link interrupted speech");
+
+        /* Push the DAC behind the shared ring and back through it again.
+         * The slower listener determines the position even when it is wired. */
+        g_dac_slow_ppm = 40000;
+        run_ms(20000, 1);
+        CHECK(g_src_idx - aout_queued_frames() == D.written - audio_dac_queued_frames(),
+              "slower jack lost its listening position");
+        g_dac_slow_ppm = -40000;
+        run_ms(20000, 1);
+        g_dac_slow_ppm = 0;
+    }
+
     for (int k = 0; k < 4; k++) {
         g_nocp_hold = 1;
         uint32_t dry_ms = g_dac_dry_ms;
-        run_ms(k & 1 ? 900 : 660, 1);   /* Dec 14: 660 ms peak completion gap */
+        int hold_ms = wav && k == 0 ? 1725 : (k & 1 ? 900 : 660);
+        run_ms(hold_ms, 1);
         uint32_t sent = T.sent_sbc;
         /* First a clean recovery, then isolated completions spaced 180 ms apart. */
         int trickles = k == 0 ? 0 : k == 1 ? 3 : 7;
@@ -1103,7 +1210,7 @@ static void test_rf_deep_multifade_no_fastforward(void)
         CHECK(T.sent_sbc > sent && D.n, "both outputs must resume when the link clears");
         printf("  %d trickles, wired pause %u ms\n", trickles, g_dac_dry_ms - dry_ms);
         if (!trickles) {
-            CHECK(g_dac_dry_ms - dry_ms <= 500u, "clean recovery took too long");
+            CHECK(g_dac_dry_ms - dry_ms <= 200u, "clean recovery took too long");
         }
     }
     aout_get_stats(&s1);
@@ -1113,7 +1220,18 @@ static void test_rf_deep_multifade_no_fastforward(void)
     printf("  deep RF multi-fade + trickle (route BOTH, 16 kHz mono): clip %u, dac_dry %u, resync %u, seq_gaps %u, pads %u\n",
            HP_LD(&T.clip_pkts), d_dry, d_rs, g_dac_seq_gaps, T.st.pad_pcm - pad0);
     CHECK(HP_LD(&T.clip_pkts) > 0u, "deep RF episode must exercise credit clipping");
-    CHECK(d_dry == 4u, "expected one pause per outage, got %u", d_dry);
+    if (wav) {
+        CHECK(!d_dry && !g_dac_dry_ms, "WAV jack starved %u times (%u ms)", d_dry, g_dac_dry_ms);
+        CHECK(s1.wired_read_frames - s0.wired_read_frames > 16000u, "did not use independent WAV position");
+        CHECK(D.played > g_src_idx + 16000u, "jack held back by stalled BT");
+        CHECK(aout_queued_frames() == hp_tx_app_queued_frames(&T), "rewind past the earlier listener");
+        CHECK(HP_LD(&S.independent_dac), "BT still catching up to the jack");
+        aout_flush();
+        CHECK(!aout_wav_running() && !HP_LD(&S.independent_dac) && !aout_queued_frames() && !D.n,
+              "flush retained the wired lead");
+    } else {
+        CHECK(d_dry == 4u, "expected one pause per outage, got %u", d_dry);
+    }
     CHECK(d_fl == 0u, "deep RF flipped early (%u)", d_fl);
     CHECK(d_rs == 0u, "deep RF skipped %u frames on wired DAC (choppy fast-forward)", d_rs);
     CHECK(g_dac_seq_gaps == 0u, "wired DAC PCM sample discontinuity (%u gaps)", g_dac_seq_gaps);
@@ -1121,6 +1239,7 @@ static void test_rf_deep_multifade_no_fastforward(void)
     aout_stop();
     hp_tx_stop(&T, HP_STOP_SUSPEND);
     g_dac_seq_check = 0;
+    g_wav = 0;
     aout_set_jack(0);
     aout_set_src_channels(2);
     g_jch = 2;
@@ -1135,7 +1254,8 @@ static void test_rf_jitter_no_flip_or_dry(void)
     /* Field bt.log 2026-12-08 t=1003..1013: bounded downstream (1 a2d_list + 5 L2CAP = 6) + 4-pkt audio_tx_q fills to
      * room == 0 during 480 ms NOCP stalls (bp_src > eff_after; old pump_dac hit bh=0 tr=171 and dry=39). */
     test_rf_jitter_case(15000, 480, 6);
-    test_rf_deep_multifade_no_fastforward();
+    test_rf_deep_multifade_no_fastforward(0);
+    test_rf_deep_multifade_no_fastforward(1);
 }
 
 int main(void)
@@ -1155,6 +1275,7 @@ int main(void)
     test_jack_refill_gate();
     test_lockstep_drift_and_dry();
     test_rf_jitter_no_flip_or_dry();
+    test_pause_recovery();
     aout_set_mode(AOUT_MODE_SPEAKER);
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

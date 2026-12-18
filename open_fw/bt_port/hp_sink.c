@@ -260,6 +260,7 @@ static void publish_flush(hp_sink_t *s)
     uint32_t w = HP_LD(&s->wr);
     HP_ST(&s->flush_wr, w);
     s->tap_rd = w;
+    HP_ST(&s->independent_dac, 0u);
     HP_STR(&s->flush_gen, HP_LD(&s->flush_gen) + 1u);   /* flush_wr / fmt_* visible with the new generation */
     HP_FENCE();                                          /* ... and before any post-flush slot write (seqlock) */
 }
@@ -348,6 +349,7 @@ void hp_sink_tap_enable(hp_sink_t *s, int on)
 {
     s->tap_rd = HP_LD(&s->wr);
     s->tap_on = on ? 1u : 0u;
+    HP_ST(&s->independent_dac, 0u);
 }
 
 uint32_t hp_sink_tap_avail(const hp_sink_t *s)
@@ -369,6 +371,14 @@ uint32_t hp_sink_tap_peek(const hp_sink_t *s, int16_t *out_lr, uint32_t max)
         out_lr[2u * i + 1u] = (s->p_ch == 2u) ? slot_ld(&src[1]) : l;
     }
     return k;
+}
+
+const int16_t *hp_sink_tap_stereo(const hp_sink_t *s, uint32_t frames)
+{
+    if (s->p_ch != 2u || !frames || frames > hp_sink_tap_avail(s)) return NULL;
+    uint32_t at = (s->tap_rd & (s->cap - 1u)) * 2u;
+    uint32_t left = s->samples - at;
+    return frames <= left / 2u ? s->buf + at : NULL;
 }
 
 void hp_sink_tap_advance(hp_sink_t *s, uint32_t n)

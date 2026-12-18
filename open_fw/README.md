@@ -113,6 +113,10 @@ With `LOGS=1`, the player samples `HH` every ten seconds during playback. Quiet 
 are omitted between five-minute heartbeats. Match `t` (uptime seconds) with the nearest
 BT LOG header. A headset resume starts a fresh measurement interval.
 
+- `pad` counts packets with no source audio. `pad_pcm` counts missing output frames,
+  including short gaps within partially filled packets. At 48 kHz, divide `pad_pcm`
+  by 48 for milliseconds of padding. Check steady playback because starting, pausing
+  and changing tracks can also produce silence.
 - `nocp` is the stream pacer's longest observed completion gap in milliseconds for the
   session. The same value on successive lines can refer to a single earlier stall.
 - `acl` is the longest time in milliseconds from handing a packet to the ROM controller
@@ -128,8 +132,48 @@ BT LOG header. A headset resume starts a fresh measurement interval.
   scheduling. Controller timing alone cannot identify interference. `dry` counts wired
   underruns and `rs` counts source frames skipped to resynchronize the wired output.
   On an underrun, `poll_us` gives the time between the last two pump observations
-  at the most recent empty edge. It does not measure silence duration. `trail`
-  shows available virtual trail and target delay in source frames at that edge.
+  at the most recent empty edge. It does not measure silence duration. `cl` counts
+  excess pacing credit rounded up to packets on each tick. A high count can occur
+  without any PCM loss.
+- During independent WAV playback, `wread` counts source frames supplied to the
+  jack outside the Bluetooth ring in this interval, including decoded audio reused
+  from the player. `lead_ms` estimates how far the jack leads the headset at the
+  time of sampling. It uses whole DMA slots and a reported or assumed headset
+  delay. A pause can clear the lead before the log line. At a dry edge, `trail`
+  gives available tap frames and a zero target for independent playback, or
+  virtual trail and target delay for a coupled DAC.
+
+### Sharing a WAV with wired and Bluetooth listeners
+
+At normal speed, a plugged jack and headset start together as closely as the
+available buffering allows. For PCM and IMA-ADPCM WAV, the jack can read ahead
+from the file while Bluetooth is blocked. If the headset runs out of buffered
+sound, it can pause and then continue behind the jack. The player keeps each
+listener's place. Pause and resume join them at the earlier estimated position,
+so the listener ahead may hear some words again. Automatic track changes wait
+for both outputs to finish. A lost connection leaves the jack playing.
+
+This applies in Headphones and Both. The speaker, speed dial, MP3 and AAC
+retain their shared timing. See the [field measurements and regression tests](../docs/measurements/2026-12-18-wired-a2dp.md).
+
+### Pause and resume with a headset
+
+Use the same Pause and Play buttons on the recorder or headset. During
+healthy playback a short pause keeps the stream open. After 20 seconds
+of idle time, the existing power-saving suspend still applies.
+
+If playback has been struggling, Pause asks the headset to suspend the
+audio stream immediately. Play starts it with fresh buffering, pacing
+and SBC encoder state. This can take longer. The recorder keeps the
+Bluetooth connection, pairing and remote controls. A quick Play can
+queue audio while the headset is still answering Pause.
+
+The player watches for a wired underrun, missing encoder input during
+playback, clipped pacing credit or a blocked writer at least 125 ms
+behind. It remembers those signs for 20 seconds. A jack lead exceeding
+the estimated headset latency by over 100 ms also triggers recovery.
+Lower bitrate alone leaves a healthy pause fast. A headset that has
+lost reception can still go silent again after a restart.
 
 ### Headset congestion control
 
@@ -139,19 +183,23 @@ least 120 ms of uncompleted audio trigger a smaller payload. The cap is 18 for
 sources up to 16 kHz and 24 for higher rates, within the negotiated bitpool
 range. For mono speech up to 16 kHz, the cap falls to 14 if congestion
 persists and either the backlog reaches 180 ms or the transmit queue has at
-most one free slot. After four seconds of audio it returns to 18.
-The regular cap lasts for eight seconds of audio after that. Continued congestion
-renews the applicable cap. Packet cadence, RTP clock and frames per packet stay fixed.
+most one free slot. At 240 ms or a full queue the cap falls to 9, trading
+fidelity for a smaller payload. Recovery from that tier spends four seconds
+of audio at 9, four at 14 and eight at 18 before returning to normal.
+Continued congestion renews the applicable cap. Packet cadence, RTP clock
+and frames per packet stay fixed.
 
-Pausing clears catch-up credit and preserves the bitrate reduction through
-suspension. Queued silence can reveal congestion while paused, but only real
-unmuted audio counts toward recovery. An unmuted seek, output drop, link loss
-or codec reconfiguration clears the reduction. Explicit bench bitpools disable
-adaptation.
+An ordinary pause clears catch-up credit and can keep the bitrate reduction
+through idle suspension. Queued silence can reveal congestion during that
+pause, but only real unmuted audio counts toward recovery. A confirmed
+recovery pause clears the reduction so Play can try normal quality again.
+An unmuted seek, output drop, link loss or codec reconfiguration also clears
+it. Explicit bench bitpools disable adaptation.
 
 If the queue fills and the 320 ms catch-up budget runs out, the transmitter lets
 the stack queue drain until at most one packet remains downstream before pulling
-more PCM. A prolonged radio outage can still cause an audible pause on both outputs.
+more PCM. With the jack running independently, the headset then resumes at
+normal cadence. Other routes keep their bounded catch-up burst.
 
 `make -C open_fw test-bt-hp` exercises both recovery paths. The byte-limited test
 measures the largest delay in packet delivery relative to the RTP clock. That is

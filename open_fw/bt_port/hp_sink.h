@@ -34,6 +34,10 @@
 #define HP_SINK_CHUNK   64u   /* consumer copy granule (source frames) */
 #define HP_RS_HIST      32u   /* resampler history per channel (>= 24 taps + lookahead) */
 
+/* Any local SUSPEND can race Play. Only a recovery pause also resets
+ * the encoder and bitrate when the headset confirms it. */
+enum { HP_PAUSE_NONE, HP_PAUSE_WAIT, HP_PAUSE_RESTART };
+
 typedef enum { HP_RS_COPY = 0, HP_RS_X3, HP_RS_GEN } hp_rs_mode_t;
 
 typedef struct {
@@ -65,10 +69,12 @@ typedef struct {
     uint8_t  fmt_ch;
     uint8_t  mute;
     uint16_t gain_q15;   /* 0..32768 */
-    /* producer-only */
+    /* producer-only except for the two atomic flags */
     uint32_t p_rate;
     uint8_t  p_ch;
     uint8_t  tap_on;
+    uint8_t  independent_dac; /* HP_ST/HP_LD: the tap no longer needs BT catch-up to feed DMA */
+    uint8_t  pause_pending;   /* HP_ST/HP_LD: HP_PAUSE_* holds resumed PCM until SUSPEND completes */
     uint32_t tap_rd;
     uint32_t ch_mismatch;
     /* consumer-only */
@@ -106,6 +112,8 @@ void     hp_sink_tap_enable(hp_sink_t *s, int on);
 uint32_t hp_sink_tap_avail(const hp_sink_t *s);
 /* Copy up to max frames from the tap position as interleaved stereo without consuming them. */
 uint32_t hp_sink_tap_peek(const hp_sink_t *s, int16_t *out_lr, uint32_t max);
+/* Producer-only. Borrow an entire contiguous stereo block until the next tap advance or flush. */
+const int16_t *hp_sink_tap_stereo(const hp_sink_t *s, uint32_t frames);
 void     hp_sink_tap_advance(hp_sink_t *s, uint32_t n);
 
 /* ---- consumer (BTC tick) ---- */

@@ -872,7 +872,7 @@ int bt_lowbatt_poll(uint32_t now)
 #include "../bt_port/bt_ctrl.h"
 static struct {
     uint32_t at, hb_at, full_us;
-    uint32_t pkts, pads, late, cs, lost, dry, rs, fl, nocp;
+    uint32_t pkts, pads, pad_pcm, late, cs, lost, dry, rs, fl, nocp, wired;
     uint16_t clip;
     uint8_t reduced;
 } g_hh;
@@ -894,13 +894,17 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     aout_get_stats(&a);
     if (t->st.pkts < g_hh.pkts || t->st.pad_pkts < g_hh.pads || t->st.tick_late < g_hh.late ||
         t->st.can_send_no < g_hh.cs || t->st.tx_lost_sbc < g_hh.lost || t->st.nocp_gap_max_ms < g_hh.nocp) {
-        g_hh.pkts = g_hh.pads = g_hh.late = g_hh.cs = g_hh.lost = g_hh.nocp = 0u;
+        g_hh.pkts = g_hh.pads = g_hh.pad_pcm = g_hh.late = g_hh.cs = g_hh.lost = g_hh.nocp = 0u;
         g_hh.clip = 0u;   /* a new session reset hp_tx's counters */
     }
     uint32_t d_pk = t->st.pkts - g_hh.pkts, d_pad = t->st.pad_pkts - g_hh.pads, d_late = t->st.tick_late - g_hh.late;
+    /* A packet can contain both audio and silence. Count those missing PCM
+     * frames even when no packet was entirely empty. */
+    uint32_t pad_pcm = HP_LD(&t->st.pad_pcm), d_pad_pcm = pad_pcm - g_hh.pad_pcm;
     uint32_t d_cs = t->st.can_send_no - g_hh.cs, d_lost = t->st.tx_lost_sbc - g_hh.lost;
     uint32_t d_clip = (uint16_t)(HP_LD(&t->clip_pkts) - g_hh.clip);
     uint32_t d_dry = a.dac_dry - g_hh.dry, d_rs = a.dac_resync_frames - g_hh.rs, d_fl = a.early_flips - g_hh.fl;
+    uint32_t d_wired = a.wired_read_frames - g_hh.wired;
     int nocp_up = t->st.nocp_gap_max_ms > g_hh.nocp && t->st.nocp_gap_max_ms >= 250u;
     if (ev == 3) {
         g_hh.at = now ? now : 1u;     /* the first tick after the resume waits its 10 s */
@@ -914,12 +918,13 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     g_hh.full_us = full_us;
     if (ev == 0) {
         g_hh.at = now ? now : 1u;
-        int trouble = (d_pad | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u ||
+        int trouble = (d_pad | d_pad_pcm | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u ||
                       nocp_up || acl_ms >= 250u || g_hh.reduced;
         int beat = bt_hp_streaming() && (g_hh.hb_at == 0u || (uint32_t)(now - g_hh.hb_at) >= 300000u);
         if (!trouble && !beat) {
             g_hh.pkts = t->st.pkts;   /* quiet stretch: the next line counts from here */
             g_hh.nocp = t->st.nocp_gap_max_ms;
+            g_hh.wired = a.wired_read_frames;
             return;
         }
     }
@@ -934,6 +939,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_u32((uint32_t)aout_route());
     openfw_log_puts(" pk=");    openfw_log_u32(d_pk);
     openfw_log_puts(" pad=");   openfw_log_u32(d_pad);
+    openfw_log_puts(" pad_pcm="); openfw_log_u32(d_pad_pcm);
     openfw_log_puts(" late=");  openfw_log_u32(d_late);
     openfw_log_puts(" cs=");    openfw_log_u32(d_cs);
     openfw_log_puts(" lost=");  openfw_log_u32(d_lost);
@@ -961,19 +967,26 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" q=");     openfw_log_u32(t->sink ? hp_sink_queued(t->sink) : 0u);
     openfw_log_putc('/');       openfw_log_u32(t->sink ? hp_tx_app_queued_frames(t) : 0u);
     openfw_log_puts(" e=");     openfw_log_u32(a.last_early);
-    openfw_log_puts(" bh=");    openfw_log_u32(a.last_behind);
-    openfw_log_puts(" tr=");    openfw_log_u32(a.last_trail);
+    if (aout_wav_running() || d_wired) {
+        openfw_log_puts(" wread="); openfw_log_u32(d_wired);
+        openfw_log_puts(" lead_ms="); openfw_log_u32(aout_wav_lead_ms());
+    } else {
+        openfw_log_puts(" bh="); openfw_log_u32(a.last_behind);
+        openfw_log_puts(" tr="); openfw_log_u32(a.last_trail);
+    }
     openfw_log_putc('\n');
 baselines:
     g_hh.reduced = 0u;
     g_hh.pkts = t->st.pkts;
     g_hh.pads = t->st.pad_pkts;
+    g_hh.pad_pcm = pad_pcm;
     g_hh.late = t->st.tick_late;
     g_hh.cs   = t->st.can_send_no;
     g_hh.lost = t->st.tx_lost_sbc;
     g_hh.clip = HP_LD(&t->clip_pkts);
     g_hh.nocp = t->st.nocp_gap_max_ms;
     g_hh.dry  = a.dac_dry;
+    g_hh.wired = a.wired_read_frames;
     g_hh.rs   = a.dac_resync_frames;
     g_hh.fl   = a.early_flips;
 }

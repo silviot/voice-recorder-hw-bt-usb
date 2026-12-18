@@ -14,7 +14,7 @@
 #include "openfw_exp.h"
 
 #define DAC_DMA_CH           0u
-#define DAC_SLOT_FRAMES      1024u
+#define DAC_SLOT_FRAMES      AUDIO_DAC_SLOT_FRAMES
 #define DAC_SLOT_SAMPLES     (DAC_SLOT_FRAMES * 2u)
 #define DAC_WAIT_MAX_ITERS   1000000u
 
@@ -299,6 +299,11 @@ int audio_dac_start(uint32_t sample_rate, uint8_t ana_vol_0_31)
 
     g_dac_running = 1u;
     return 0;
+}
+
+int audio_dac_can_write(void)
+{
+    return g_dac_running && !g_slot_bytes[g_write_slot];
 }
 
 int audio_dac_write_stereo(const int16_t *interleaved_lr, uint32_t num_frames)

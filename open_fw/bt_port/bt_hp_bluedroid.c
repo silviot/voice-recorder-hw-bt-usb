@@ -737,7 +737,7 @@ static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *p)
             }
         } else {
             e.b = unasked_susp ? 1u : 0u;
-            e.c = local_susp ? 1u : 0u;                    /* our SUSPEND (REC switch, idle), not the headset's */
+            e.c = local_susp ? 1u : 0u;                    /* our SUSPEND (player pause, REC switch, idle) */
             hp_tx_bd_stopped(HP_STOP_SUSPEND);
         }
         break;
@@ -1086,6 +1086,7 @@ static void mc_issue(uint8_t cmd)
         g->start_pending = 1u;
     } else {
         g->suspend_pending = 1u;
+        if (!HP_LD(&g->sink.pause_pending)) HP_ST(&g->sink.pause_pending, HP_PAUSE_WAIT);
     }
     bt_xrec_plat_unlock();
     esp_err_t r = esp_a2d_media_ctrl_by_handle(g->conn_hdl, c);
@@ -1097,6 +1098,7 @@ static void mc_issue(uint8_t cmd)
         g->start_pending = 0u;
         g->suspend_pending = 0u;
         bt_xrec_plat_unlock();
+        HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
         if (cmd == MC_START) {
             start_failure("send", false);    /* counts as an attempt: the retry waits, no START (and log line) per poll */
         }
@@ -1135,6 +1137,12 @@ static void link_request_start(void)
         return;
     }
     uint32_t now = bt_xrec_plat_now_ms();
+    g->susp_retry_due = 0u;   /* even a same-tick resume cancels a refused suspend's retry */
+    if (g->link == BT_HP_LINK_OPEN) {
+        /* There is no old stream left to stop. If Play overtook Pause
+         * during the initial START, allow that fresh START to complete. */
+        HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
+    }
     if (g->start_failed) {
         if (!time_reached(now, g->start_failed_at + BT_HP_START_COOLDOWN_MS)) {
             g->start_demand = 1u;     /* ready_poll starts again after the cooldown if the player still wants it */
@@ -1149,7 +1157,7 @@ static void link_request_start(void)
         g->mc_want = MC_START;        /* (start_retries 1: ready_poll sends the one retry at start_retry_at) */
         mc_pump();
     } else if (g->link == BT_HP_LINK_STARTED && (g->susp_inflight || g->mc_want == MC_SUSPEND)) {
-        /* our SUSPEND is under way (idle, REC switch) and the stream still counts as STARTED: nothing to START yet.
+        /* our SUSPEND is under way (player pause, idle, REC switch) and the stream still counts as STARTED: nothing to START yet.
          * Remembered, because the demand is not repeated: once the stream is suspended the ring fills, aout_write()
          * takes no frames and asks no more (the player then "played" into a suspended stream until pause + play) */
         g->start_after_susp = 1u;
@@ -1352,6 +1360,7 @@ static void on_link_down(const char *why, uint32_t pev)
     uint8_t was = g->link;
     g->link = BT_HP_LINK_NONE;
     g->mc_out = g->mc_want = MC_NONE;
+    HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
     g->start_failed = 0u;
     g->start_retries = 0u;
     g->start_fail_cycles = 0u;
@@ -1518,6 +1527,10 @@ static void on_a2d_audio(const ev_t *e)
             g->start_after_susp = 0u;
             g->late_susp = 0u;
             g->last_real_t = bt_xrec_plat_now_ms();
+            if (HP_LD(&g->sink.pause_pending)) {
+                /* The user paused during START and has not resumed. */
+                g->mc_want = MC_SUSPEND;
+            }
             hp_tx_t *t = hp_tx_bd();
             lbegin("stream");
             lku("rate", t->conn_rate);
@@ -1547,6 +1560,8 @@ static void on_a2d_audio(const ev_t *e)
             player_event(BT_HP_PEV_REMOTE_SUSPEND);
         }
         bool again = g->start_after_susp != 0u;
+        /* BTC has stopped its clock and discarded the old stream. */
+        HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
         g->susp_inflight = 0u;
         g->start_after_susp = 0u;
         g->late_susp = 0u;
@@ -1582,7 +1597,8 @@ static void on_a2d_ack(const ev_t *e)
         /* refused: the stream stays STARTED and sends silence (e.g. a whole recording after the REC switch). Send it
          * again a few times (ready_poll); otherwise only the next idle suspend would. */
         g->susp_refused_at = bt_xrec_plat_now_ms();
-        g->susp_retry_due = g->susp_retries < BT_HP_SUSPEND_RETRIES ? 1u : 0u;
+        HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
+        g->susp_retry_due = !g->start_after_susp && g->susp_retries < BT_HP_SUSPEND_RETRIES ? 1u : 0u;
         g->susp_inflight = 0u;        /* the stream stays STARTED: a waiting player's audio flows again */
         g->start_after_susp = 0u;
         g->late_susp = 0u;
@@ -1601,6 +1617,12 @@ static void on_a2d_ack(const ev_t *e)
 static void start_failure(const char *why, bool final)
 {
     g->d.start_fail++;
+    if (HP_LD(&g->sink.pause_pending)) {
+        /* A failed START needs no retry for a player that just paused. */
+        HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
+        g->start_retries = 0u;
+        return;
+    }
     uint32_t now = bt_xrec_plat_now_ms();
     if (g->start_retries == 0u && !final) {
         g->start_retries = 1u;
@@ -2115,7 +2137,7 @@ static void on_event(const ev_t *e)
         g->d.stalls++;
         set_msg(BT_HP_MSG_STALLED);
         player_event(BT_HP_PEV_STALLED);
-        log1("credit stall: no NOCP for the stall time with packets downstream; closing the ACL (0406)");
+        log1("credit stall: no media progress, closing the ACL (0406)");
         {
             bt_xrec_plat_lock();
             uint16_t h = g->acl_valid ? g->acl_handle : 0xFFFFu;
@@ -2736,10 +2758,12 @@ static void ready_poll(uint32_t now)
             g->mc_want = MC_SUSPEND;
         }
     }
-    /* a media command that was never acknowledged */
-    if (g->mc_out != MC_NONE && time_reached(now, g->mc_t + 5000u)) {
-        log1("media command not acknowledged in 5 s");
-        uint8_t out = g->mc_out;
+    /* A lost SUSPENDED state after the ack must not leave resumed PCM
+     * held forever. Use the same bounded wait as a missing ack. */
+    if ((g->mc_out != MC_NONE || (g->susp_inflight && HP_LD(&g->sink.pause_pending))) &&
+        time_reached(now, g->mc_t + 5000u)) {
+        log1("media command did not complete in 5 s");
+        uint8_t out = g->mc_out == MC_NONE ? MC_SUSPEND : g->mc_out;
         g->mc_out = MC_NONE;
         /* Our SUSPEND with a player waiting for audio (start_after_susp): its acknowledgement was lost (Bluedroid
          * fails an unanswered SUSPEND itself after 4 s and closes the stream), so its SUSPEND state may still come.
@@ -2754,6 +2778,7 @@ static void ready_poll(uint32_t now)
         if (out == MC_START) {
             start_failure("no ack", false);
         } else {
+            HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
             g->susp_inflight = 0u;    /* the stream counts as STARTED again: the waiting player's audio flows */
             g->late_susp = late ? 1u : 0u;
             g->late_susp_t = now;
@@ -3152,6 +3177,28 @@ void bt_hp_get_debug(bt_hp_debug_t *out)
 int bt_hp_stream_ready(void)
 {
     return link_stream_ready();
+}
+
+void bt_hp_pause_stream(void)
+{
+    if (!link_stream_ready()) return;
+    /* The player has muted and flushed both outputs at the heard position.
+     * Stop transmitting now, including silence, instead of keeping a
+     * congested stream alive for the 20 s idle timeout. Unlike REC this
+     * does not cancel reconnection or change the selected headset. */
+    g->start_demand = 0u;
+    g->start_after_susp = 0u;
+    if (g->mc_want == MC_START) g->mc_want = MC_NONE;
+    HP_ST(&g->sink.pause_pending, HP_PAUSE_RESTART);
+    if (g->link == BT_HP_LINK_OPEN) {
+        if (g->mc_out != MC_START) g->start_retries = 0u;
+        return;
+    }
+    if (!g->susp_inflight) {
+        log1("player pause: suspending the stream");
+        g->mc_want = MC_SUSPEND;
+        mc_pump();
+    }
 }
 
 void bt_hp_suspend(void)
