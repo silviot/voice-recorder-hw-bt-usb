@@ -71,10 +71,10 @@ static lv_style_t *st_row_main_default(void) {
     if (!inited) {
         inited = 1;
         lv_style_init(&style);
-        lv_style_set_bg_color(&style, lv_color_hex(0x352F2Au));
+        lv_style_set_bg_color(&style, lv_color_hex(0xEEE8DDu));
         lv_style_set_bg_opa(&style, 0);
         lv_style_set_border_width(&style, 0);
-        lv_style_set_radius(&style, 8);
+        lv_style_set_radius(&style, 5);
         lv_style_set_pad_top(&style, 0);
         lv_style_set_pad_bottom(&style, 0);
         lv_style_set_pad_left(&style, 6);

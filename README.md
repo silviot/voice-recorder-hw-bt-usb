@@ -94,6 +94,7 @@ python3 tools/dev_cycle.py provision-sd --mount /media/$USER/YOUR_CARD
 | **`/record-ns/`** | Imported or pre-transcribed recordings (`.wav` / `.mp3` + `.cwx`) shown in **Recordings** without syncing back to your phone. |
 | **`/audiobooks/`** | `<Author>/<Book>/` chapters (`.m4b`, `.m4a`, `.mp3`, `.wav`). The **Books** Home tile appears automatically once audio is added and remembers your exact spot per book. |
 | **`/music/`** | `<Artist>/<Album>/` tracks (`.mp3`, `.m4a`, `.wav`). The **Music** Home tile appears automatically once audio is added, with continuous album play and zero-repeat shuffle. |
+| **`/art/`** | Optional [album covers](open_fw/README.md#optional-album-covers). Mirror the folders under `/music/` and put an 80 × 80 RGB565 `cover.rgb` in each album folder. Covers appear while browsing. Playback keeps the full width for titles and lyrics. |
 | **`/cassini/`** | Reserved for `open_fw` settings, resume cursors, and crash diagnostics — **do not place audio files here**. |
 
 To archive recordings onto your computer, enter USB disk mode and run `python3 tools/usb_sync.py --dest ~/Recordings/HW_76` (copies `/record/` and matching `.cwx` transcripts with SHA-256 verification, leaving originals on the card by default). To load audiobooks, music, or meetings with safe filenames and optional word-timed captions, use [`tools/media_to_device.py`](tools/README.md#importing-media-for-playback). Always unmount/eject the volume on the host before unplugging USB.

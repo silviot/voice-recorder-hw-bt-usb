@@ -311,7 +311,7 @@ int main(int argc, char **argv)
             int th = (int)(ta.y2 - ta.y1 + 1);
             uint16_t bg = lv_color_to_rgb565(lv_obj_get_style_bg_color(tiles[i], LV_PART_MAIN));
             uint16_t ic_c = lv_color_to_rgb565(lv_obj_get_style_text_color(ics[i], LV_PART_MAIN));
-            int focus_bar_px = count_fb_color_in_rect(tx, 43, tx + tw - 1, 44, UI_COL_TEXT);
+            int focus_bar_px = count_fb_color_in_rect(tx + 5, 41, tx + tw - 6, 42, UI_COL_FOCUS);
             if (i > 0) putchar(',');
             printf("{\"hid\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"bg\":%u,\"ic_col\":%u,\"focus_bar\":%d,\"ic\":",
                    hid, tx, ty, tw, th, (unsigned)bg, (unsigned)ic_c, focus_bar_px);
@@ -366,6 +366,7 @@ int main(int argc, char **argv)
         ui_model_t m;
         init_base_model(&m);
         m.cfg.lang = (uint8_t)lang;
+        m.files_lib = OPENFW_LIB_BOOKS;
         m.hp_plugged = 1;
         m.charging = 1;
         ui_file_entry_t arr[3];

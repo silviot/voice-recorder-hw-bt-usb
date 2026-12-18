@@ -175,7 +175,7 @@ HOST_PLAYER_SRCS := src/player.c src/ui/ui_i18n.c $(CODEC_SRCS) src/cwx.c
 
 # CORE_SRCS: every image (and, minus startup.c, the WASM build, which is pinned to the no-BT configuration). The
 # Bluetooth phone/headphones modes are bt_port/ (bt/firmware.mk, BT=1); xrec_proto.c is their XREC protocol.
-BROWSE_SRCS := src/browse_nav.c src/browse_list.c src/browse_library.c src/browse_folder.c src/browse_lookup.c src/browse_recordings.c
+BROWSE_SRCS := src/browse_nav.c src/browse_list.c src/browse_library.c src/browse_cover.c src/browse_folder.c src/browse_lookup.c src/browse_recordings.c
 CORE_SRCS := src/startup.c src/wdt_timer.c src/rtc.c src/uart.c src/pmu.c \
              src/keys.c src/lcd_st7735s.c src/cpu1_ui.c src/ui_spectrogram.c \
              $(UI_SRCS) \
@@ -594,7 +594,7 @@ ui-gallery: $(BUILD_DIR)/ui_gallery_bin
 # Real Home -> folder -> playback transitions on synthetic exFAT cards (no recorder/dumps).
 .PHONY: test-browser
 test-browser: $(LVGL_DIR)/lvgl.h
-	python3 tests/e2e/run_e2e.py --case T4-03 T4-04 --verbose
+	python3 tests/e2e/run_e2e.py --case T4-03 T4-04 T4-14 --verbose
 
 # Track completion, failed start, and pause -> USB remount on real exFAT images.
 .PHONY: test-resume

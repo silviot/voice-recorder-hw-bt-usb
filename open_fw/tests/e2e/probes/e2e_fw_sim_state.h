@@ -70,6 +70,7 @@ typedef struct {
     int      file_sel;
     int      file_scroll;
     char     files_title[24];
+    uint32_t cover_crc32; /* visible RGB565 pixels, zero outside a loaded cover */
     uint32_t play_pos_sec;
     uint8_t  play_state;
     int8_t   play_scrub_speed;

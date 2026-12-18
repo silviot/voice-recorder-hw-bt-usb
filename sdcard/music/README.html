@@ -20,16 +20,22 @@ code{padding:.1em .3em}pre{padding:.75rem;white-space:pre-wrap}
 <h1><code>/music/</code> — Music Library</h1>
 <p>Organize music in 2 levels (or 1 level, grouped automatically under <strong>Other</strong>):</p>
 <pre>/music/
-  Nina Simone/
-    Pastel Blues/
-      01 Be My Husband.mp3
-      01 Be My Husband.cwx       (optional timed lyrics)</pre>
+  Artist/
+    2026 - Album/
+      01 - Track.mp3
+      01 - Track.cwx       (optional timed lyrics)</pre>
 <ul>
 <li><strong>Auto-hide Home tile:</strong> The <strong>Music</strong> tile stays hidden on Home until at least one <code>.mp3</code>, <code>.m4a</code>, <code>.m4b</code>, or <code>.wav</code> exists under <code>/music/</code> (<code>README.html</code> is ignored).</li>
 <li><strong>Playback &amp; Shuffle:</strong> Plays albums continuously and provides zero-repeat <strong>Shuffle all</strong> with deterministic <code>PREV</code>. Tracks always start from <code>0:00</code> with zero <code>.autoplay.state</code> files written in <code>/music/</code>.</li>
 <li><strong>Player Controls:</strong> Short tap <code>PREV</code>/<code>NEXT</code> skips tracks (<code>PREV</code> restarts current track if &ge; 3 s in); hold enters the Speed dial scrub; hold <code>OK</code> (500 ms) toggles <code>.cwx</code> lyrics when present.</li>
 <li><strong>Safety:</strong> <code>Hold OK</code> deletion is disabled in Music.</li>
 </ul>
+<h2>Optional album covers</h2>
+<p>To browse with artwork, put a matching <code>art</code> folder next to <code>music</code> at the top of the card. Keep the same artist and album folder names, including years.</p>
+<pre>/music/Artist/2026 - Album/01 - Track.mp3
+/art/Artist/2026 - Album/cover.rgb</pre>
+<p>For a one-level album use <code>/art/Album/cover.rgb</code>. Each cover is an 80 &times; 80 image in raw, little-endian RGB565, starting at the top left and stored row by row. The file has no header and is exactly 12,800 bytes.</p>
+<p>Use <code>PREV</code> and <code>NEXT</code> to browse albums, then <code>OK</code> for the track list. A music note appears if the cover is unavailable. Omit <code>/art</code> to keep the grouped album list. The player keeps the screen free for track information and lyrics.</p>
 <h2>Converting Albums</h2>
 <pre>python3 tools/media_to_device.py --mode music --m4a --mount /media/USER/OPENFW ./AlbumDir
 # or MP3 / IMA-ADPCM .wav:

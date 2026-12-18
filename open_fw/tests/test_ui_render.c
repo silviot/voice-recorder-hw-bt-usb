@@ -656,7 +656,7 @@ static void check_m3_ui(const ui_model_t *base)
         strcpy(hm.books_resume_title, "Jekyll Hyde");
         hm.books_resume_idx = 3u;
         hm.books_resume_total = 10u;
-        strcpy(hm.music_resume_title, "Kind of Blue");
+        strcpy(hm.music_resume_title, "Live Set 01");
         hm.music_resume_idx = 3u;
         hm.music_resume_total = 5u;
         hm.music_resume_shuffle = 0u;
@@ -668,24 +668,24 @@ static void check_m3_ui(const ui_model_t *base)
         assert(strcmp(lv_label_get_text(objects.home_detail_2_0), "Books") == 0);
         assert(strcmp(lv_label_get_text(objects.home_detail_2_1), "Jekyll Hyde \xC2\xB7 ch 3 of 10") == 0);
         assert(strcmp(lv_label_get_text(objects.home_detail_3_0), "Music") == 0);
-        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Kind of Blue \xC2\xB7 3 of 5") == 0);
+        assert(strcmp(lv_label_get_text(objects.home_detail_3_1), "Live Set 01 \xC2\xB7 3 of 5") == 0);
 
-        /* Verify 4-bit AA on rendered PUA icons (both mid-tone AA pixels and full UI_COL_TEXT pixels) */
+        /* Verify 4-bit AA on the Books icon, excluding the cream focus rim. */
         int mid_aa = 0, full_aa = 0;
         for (int y = 22; y < 38; y++) {
-            for (int x = 55; x < 79; x++) {
+            for (int x = 58; x < 76; x++) {
                 uint16_t c = g_fb[y][x];
-                if (c == UI_COL_TEXT) full_aa++;
-                else if (c != UI_COL_PILL && c != UI_COL_BG && c != UI_COL_TILE) mid_aa++;
+                if (c == UI_COL_BOOKS) full_aa++;
+                else if (c != UI_COL_BOOKS_BG) mid_aa++;
             }
         }
         assert(full_aa > 10 && mid_aa > 5);
 
-        /* Verify 2px birch underline at screen y=43..44 inside focused tile 2 only */
+        /* Verify the 2px cream underline inside focused tile 2 only. */
         int ink_on_t2 = 0, ink_on_t1 = 0;
-        for (int y = 43; y <= 44; y++) {
-            for (int x = 55; x < 79; x++) if (g_fb[y][x] == UI_COL_TEXT) ink_on_t2++;
-            for (int x = 29; x < 53; x++) if (g_fb[y][x] == UI_COL_TEXT) ink_on_t1++;
+        for (int y = 41; y <= 42; y++) {
+            for (int x = 60; x < 74; x++) if (g_fb[y][x] == UI_COL_FOCUS) ink_on_t2++;
+            for (int x = 34; x < 48; x++) if (g_fb[y][x] == UI_COL_FOCUS) ink_on_t1++;
         }
         assert(ink_on_t2 >= 16 && ink_on_t1 == 0);
 
@@ -758,6 +758,7 @@ static void check_m3_ui(const ui_model_t *base)
         gm.file_sel = 1;
         gm.file_scroll = 0;
         gm.files_is_grouped = 1u;
+        gm.files_lib = OPENFW_LIB_BOOKS;
         strcpy(gm.files_title, "Books");
         ui_render_screen(UI_SCR_FILES, &gm);
 
@@ -793,6 +794,7 @@ static void check_m3_ui(const ui_model_t *base)
         gm.file_count = 2;
         gm.files_cap = 2;
         gm.file_sel = 0;
+        gm.files_lib = OPENFW_LIB_MUSIC;
         strcpy(gm.files_title, "Music");
         ui_render_screen(UI_SCR_FILES, &gm);
         assert(strcmp(lv_label_get_text(objects.files_mark_0), "\xEE\x80\x85") == 0);
@@ -804,6 +806,7 @@ static void check_m3_ui(const ui_model_t *base)
         gm.file_sel = 1;
         ui_render_screen(UI_SCR_FILES, &gm);
         assert(strcmp(lv_label_get_text(objects.files_footer), "OK Open · 1 track") == 0);
+        gm.files_lib = OPENFW_LIB_BOOKS;
         strcpy(gm.files_title, "Books");
         ui_render_screen(UI_SCR_FILES, &gm);
         assert(strcmp(lv_label_get_text(objects.files_footer), "OK Open · 1 chapter") == 0);
@@ -950,12 +953,12 @@ static void check_m3_ui(const ui_model_t *base)
         pm.player_track_first = 1u;
         pm.play_pos_sec = 204u;
         pm.play_file.duration_sec = 619u;
-        strcpy(pm.play_ctx_title, "Nina Simone");
-        strcpy(pm.play_file.filename, "Sinnerman.wav");
+        strcpy(pm.play_ctx_title, "Demo Artist");
+        strcpy(pm.play_file.filename, "Track One.wav");
         pm.play_file.title_off = 0u;
         ui_render_screen(UI_SCR_PLAYER, &pm);
-        assert(strcmp(lv_label_get_text(objects.play_bar_l), "\xEE\x80\x85 \xC2\xB7 Nina Simone") == 0);
-        assert(strcmp(lv_label_get_text(objects.player_date), "Sinnerman") == 0);
+        assert(strcmp(lv_label_get_text(objects.play_bar_l), "\xEE\x80\x85 \xC2\xB7 Demo Artist") == 0);
+        assert(strcmp(lv_label_get_text(objects.player_date), "Track One") == 0);
         assert(strcmp(lv_label_get_text(objects.player_footer),
                       "\xE2\x97\x80 Prev \xC2\xB7 OK Pause \xC2\xB7 \xE2\x96\xB6 Next") == 0);
 
@@ -1052,9 +1055,77 @@ static void check_m3_ui(const ui_model_t *base)
         wm.file_sel_ord = 2u;
         wm.file_sel_total = 3u;
         wm.files_is_grouped = 1u;
+        wm.files_lib = OPENFW_LIB_MUSIC;
         strcpy(wm.files_title, "Music");
         ui_render_screen(UI_SCR_FILES, &wm);
         assert(strcmp(lv_label_get_text(objects.files_bar_sub), "2 / 3") == 0);
+        assert(pixel565(lv_obj_get_style_bg_color(objects.files_row_1, LV_PART_MAIN)) == UI_COL_FOCUS);
+        assert(pixel565(lv_obj_get_style_text_color(objects.files_name_1, LV_PART_MAIN)) == UI_COL_BLACK);
+
+        /* Only the album rows are in this IPC window. The artist is supplied
+         * by CPU0, and a delayed refresh must survive slot reuse. */
+        wm.files = win + 1;
+        wm.files_offset = wm.file_scroll = 3;
+        wm.files_cap = 2;
+        strcpy(wm.files_title, "Artist B");
+        strcpy(win[1].filename, "2026 - Album 1");
+        win[1].duration_sec = 10;
+        wm.cover_page = UI_COVER_NOTE;
+        ui_render_screen(UI_SCR_FILES, &wm);
+        s_now += 300u;
+        ui_port_task_handler();
+        ui_port_render_now();
+        assert(!strcmp(lv_label_get_text(objects.album_bar_l), "Artist B"));
+        assert(!strcmp(lv_label_get_text(objects.album_line_0), "Album 1"));
+        assert(strstr(lv_label_get_text(objects.album_footer), "2026") != NULL);
+        assert(lv_obj_has_flag(objects.album_cover, LV_OBJ_FLAG_HIDDEN));
+        assert(!lv_obj_has_flag(objects.album_note, LV_OBJ_FLAG_HIDDEN));
+        for (unsigned slot = CWR_SLOT0; slot <= CWR_SLOT1; slot++) {
+            unsigned fill = slot == CWR_SLOT0 ? 0x5Au : 0xA5u;
+            memset(cwr_page(CWR_PLAYER), fill, UI_COVER_BYTES);
+            wm.cover_page = wm.tr_page = CWR_PLAYER + 1;
+            ui_stage_snapshot_media(&wm, UI_SCR_FILES, slot - CWR_SLOT0);
+            assert(wm.cover_page == slot + 1 && !wm.tr_page);
+            memset(cwr_page(CWR_PLAYER), 0x11, UI_COVER_BYTES);
+            ui_render_screen(UI_SCR_FILES, &wm);
+            assert(lv_obj_has_flag(objects.album_note, LV_OBJ_FLAG_HIDDEN));
+            assert(!lv_obj_has_flag(objects.album_cover, LV_OBJ_FLAG_HIDDEN));
+            assert(g_fb[20][2] == fill * 257u);
+            memset(cwr_page(slot), 0xCC, UI_COVER_BYTES);
+            lv_obj_invalidate(objects.album_cover);
+            ui_port_render_now();
+            for (unsigned y = 0; y < UI_COVER_SIDE; y++)
+                for (unsigned x = 0; x < UI_COVER_SIDE; x++)
+                    assert(g_fb[y + 20][x + 2] == fill * 257u);
+        }
+        wm.file_sel = 4;
+        wm.cover_page = UI_COVER_NOTE;
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(lv_obj_has_flag(objects.album_cover, LV_OBJ_FLAG_HIDDEN));
+        assert(!strcmp(lv_label_get_text(objects.album_line_0), "Album 2"));
+        assert(!strstr(lv_label_get_text(objects.album_footer), "2026"));
+        wm.cover_page = 0;
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(!strcmp(lv_label_get_text(objects.files_name_1), "Album 2"));
+
+        /* Names that would share the same visible prefix must still let
+         * the user pick the intended song or take at the normal font size. */
+        wm.files_is_grouped = 0;
+        win[1].is_dir = win[2].is_dir = 0;
+        win[1].shared_credit = win[2].shared_credit = 1;
+        strcpy(win[1].filename, "Long Repeated Band Name - First.mp3");
+        strcpy(win[2].filename, "Long Repeated Band Name - Last.mp3");
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(!strcmp(lv_label_get_text(objects.files_name_0), "First"));
+        assert(!strcmp(lv_label_get_text(objects.files_name_1), "Last"));
+        win[1].shared_credit = win[2].shared_credit = 0;
+        win[1].has_versions = win[2].has_versions = 1;
+        strcpy(win[1].filename, "The Show (live session 2024).mp3");
+        strcpy(win[2].filename, "The Show (live session 2025).mp3");
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(!strcmp(lv_label_get_text(objects.files_name_0), "The Show · 2024"));
+        assert(!strcmp(lv_label_get_text(objects.files_name_1), "The Show · 2025"));
+        assert(lv_obj_get_style_text_font(objects.files_name_1, LV_PART_MAIN) == &ui_font_md);
 
         /* R3-3: Speaker truncation preserves Book/Shuffle tag */
         ui_model_t spm = *base;
@@ -1235,6 +1306,7 @@ static void check_m3_ui(const ui_model_t *base)
         lm.file_sel = 0;
         lm.file_scroll = 0;
         lm.files_is_grouped = 1u;
+        lm.files_lib = OPENFW_LIB_BOOKS;
         strcpy(lm.files_title, "Books");
         ui_render_screen(UI_SCR_FILES, &lm);
         assert(strcmp(lv_label_get_text(objects.files_name_0), "\xCE\xAA \xCE\xAB") == 0); /* "Ϊ Ϋ" */
@@ -1591,12 +1663,14 @@ int main(int argc, char **argv)
         };
         m.files = folder_files;
         m.file_count = 2;
+        m.files_lib = OPENFW_LIB_BOOKS;
         strcpy(m.files_title, "Jekyll Hyde");
         ui_render_screen(UI_SCR_FILES, &m);
         assert(strcmp(lv_label_get_text(objects.files_name_0), "Jekyll Hyde") == 0);
         assert(strcmp(lv_label_get_text(objects.files_name_1), "JH 01a Cap1") == 0);
         m.files = demo_files;
         m.file_count = 4;
+        m.files_lib = OPENFW_LIB_FILES;
         m.files_title[0] = '\0';
         ui_render_screen(UI_SCR_FILES, &m);
     }
@@ -1948,6 +2022,17 @@ int main(int argc, char **argv)
         assert(has_spoken_bright && has_upcoming_dim && has_row3_ink);
     }
 
+    /* A long timed word shrinks only its own row and the matching overlay.
+     * The next prepared mask and ordinary text must restore their own fonts. */
+    {
+        ui_model_t long_word = m;
+        long_word.tr_lines[2].overwide = 1u;
+        ui_render_screen(UI_SCR_PLAYER, &long_word);
+        assert(lv_obj_get_style_text_font(objects.ptr_line_2, LV_PART_MAIN) == &ui_font_sm);
+        assert(lv_obj_get_style_text_font(objects.ptr_curr_upcoming, LV_PART_MAIN) == &ui_font_sm);
+        assert(lv_obj_get_style_text_font(objects.ptr_line_1, LV_PART_MAIN) == &ui_font_md);
+    }
+
     /* Full-ink test mask. RTL first word on the right, then move left. */
     {
         ui_model_t rendered = m;
@@ -1963,6 +2048,10 @@ int main(int argc, char **argv)
         rendered.tr_spoken_len = 1;
         rendered.tr_word_start = 80;
         rendered.tr_word_len = 70;
+        rendered.cover_page = CWR_PLAYER + 1;
+        ui_stage_snapshot_media(&rendered, UI_SCR_PLAYER, 1);
+        assert(rendered.tr_page == CWR_SLOT1 + 1 && !rendered.cover_page);
+        memset(cwr_page(CWR_PLAYER), 0, CWR_PAGE_BYTES);
         ui_render_screen(UI_SCR_PLAYER, &rendered);
         assert(g_fb[40][120] == UI_COL_TEXT && g_fb[40][20] == UI_COL_DIM);
         assert(pixel565(lv_obj_get_style_bg_color(objects.ptr_word_pill, LV_PART_MAIN)) == UI_COL_HIGHLIGHT);
@@ -1976,6 +2065,8 @@ int main(int argc, char **argv)
         ui_render_screen(UI_SCR_PLAYER, &rendered);
         assert(g_fb[40][20] == UI_COL_TEXT);
         ui_render_screen(UI_SCR_PLAYER, &m);
+        assert(lv_obj_get_style_text_font(objects.ptr_line_2, LV_PART_MAIN) == &ui_font_md);
+        assert(lv_obj_get_style_text_font(objects.ptr_curr_upcoming, LV_PART_MAIN) == &ui_font_md);
     }
 
     /* Unchanged transcript state produces 0 redraw pixels */
@@ -2339,7 +2430,10 @@ int main(int argc, char **argv)
     ui_render_screen(UI_SCR_POWER, &m);
     assert(memcmp(g_fb, g_shots[13], sizeof(g_fb)) == 0);
 
-    /* Re-capture clean shot 0 (Home without toast) for contact sheet + reveal test */
+    /* Show all library colours on the contact sheet and exercise the
+     * densest Home layout in the two-way reveal test. */
+    m.books_count = 3;
+    m.music_count = 5;
     m.home_focus = 1;
     ui_render_screen(UI_SCR_HOME, &m);
     capture_shot(0);
@@ -2400,6 +2494,7 @@ int main(int argc, char **argv)
         sub.file_count = 2;
         sub.file_sel = 0;
         sub.file_scroll = 0;
+        sub.files_lib = OPENFW_LIB_BOOKS;
         strcpy(sub.files_title, "Audiobook");
 
         /* Reference frames, switched without navigation (no push). */

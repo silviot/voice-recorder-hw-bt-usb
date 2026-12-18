@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tier 4 — Real-World End-to-End Application Scenarios (13 workflows: T4-01 .. T4-13).
+Tier 4 — Real-World End-to-End Application Scenarios.
 
 SPDX-License-Identifier: MIT
 """
@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 from typing import Any, Callable, Dict, List, Tuple
 
 import e2e_common as ec
@@ -283,11 +284,11 @@ def t4_04(w: Path) -> Tuple[bool, str]:
     out_img = w / "t4_04_out.img"
     b = ec.ExfatImageBuilder(img, size_mb=32)
     wav = ec.build_pcm_wav(4.0)
-    # 21 albums (248 tracks): Kind of Blue has 5 tracks
+    # 21 albums (248 tracks): Live Set 01 has 5 tracks
     counts = [12] * 17 + [5, 12, 12, 15]  # 204 + 44 = 248
     for idx, cnt in enumerate(counts):
-        art = "Miles Davis" if idx == 17 else f"Artist{(idx%4)+1}"
-        alb = "Kind of Blue" if idx == 17 else f"Album{idx+1:02d}"
+        art = "Test Artist" if idx == 17 else f"Artist{(idx%4)+1}"
+        alb = "Live Set 01" if idx == 17 else f"Album{idx+1:02d}"
         for t in range(1, cnt + 1):
             b.write_bytes(f"/music/{art}/{alb}", f"{t:02d}_A{idx+1:02d}T{t:02d}.wav", wav)
     ec.PROBES.get_m2_struct_probe()
@@ -310,8 +311,8 @@ def t4_04(w: Path) -> Tuple[bool, str]:
     m_out = w / "t4_04_mark_out.img"
     bm = ec.ExfatImageBuilder(m_img, size_mb=8)
     mw = ec.build_pcm_wav(2.0)
-    bm.write_bytes("/music/Miles Davis/Kind of Blue", "01_So_What.wav", mw)
-    bm.write_bytes("/music/Miles Davis/Kind of Blue", "02_Freddie.wav", mw)
+    bm.write_bytes("/music/Test Artist/Live Set 01", "01_Opening.wav", mw)
+    bm.write_bytes("/music/Test Artist/Live Set 01", "02_Closing.wav", mw)
     bm.write_bytes("/music/Artist2/OtherAlb", "01_Track.wav", mw)
     evs_m = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
@@ -330,9 +331,9 @@ def t4_04(w: Path) -> Tuple[bool, str]:
         and len(shuf_snaps) == 20
         and all(s["scr"] == 4 and len(s["player_date"]) > 0 for s in shuf_snaps)
         and len(set(shuf_tracks)) == 20
-        and trk_marks.get("02_Freddie.wav") == 1
-        and trk_marks.get("01_So_What.wav") == 0
-        and alb_marks.get("Kind of Blue") == 1
+        and trk_marks.get("02_Closing.wav") == 1
+        and trk_marks.get("01_Opening.wav") == 0
+        and alb_marks.get("Live Set 01") == 1
         and alb_marks.get("OtherAlb") == 0
     )
     return ok, f"mroot=({sim['snaps'][0]['scr']},{sim['snaps'][0]['sel']}), shuf_unique={len(set(shuf_tracks))}/20, trk_marks={trk_marks}, alb_marks={alb_marks}"
@@ -449,7 +450,7 @@ def t4_07(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Лев Толстой/Война и мир", "001.wav", wav_ch1)
     for i in range(2, 136):
         b.write_bytes("/audiobooks/Лев Толстой/Война и мир", f"{i:03d}.wav", long_wav if i == 6 else wav)
-    b.write_bytes("/music/Björk/Homogenic", "01_Jóga.wav", wav)
+    b.write_bytes("/music/Chœur/Rehearsal", "01_Écho.wav", wav)
     ap = ec.PROBES.get_apmem_probe()
     ec.run_json_cmd([str(ap), "save_summary", str(img), "/audiobooks/Лев Толстой/Война и мир", "135", "0", "1"])
     ec.run_json_cmd([str(ap), "save_load_pos", str(img), "/audiobooks/Лев Толстой/Война и мир", "001.wav", str(len(wav_ch1)), "1"])
@@ -1211,12 +1212,50 @@ def t4_28(w: Path) -> Tuple[bool, str]:
     return all(oks), "; ".join(detail)
 
 
+def t4_14(w: Path) -> Tuple[bool, str]:
+    """Album art follows the settled cursor, disappears on tracks and returns after playback."""
+    img = w / "albums.img"
+    card = ec.ExfatImageBuilder(img, size_mb=8)
+    wav = ec.build_pcm_wav(2.0)
+    albums = ("2026 - Volume 1", "2026 - Volume 2", "Singles")
+    colors = (b"\x00\xf8", b"\xe0\x07")
+    for i, album in enumerate(albums):
+        card.write_bytes(f"/music/Band/{album}", "01 - Song.wav", wav)
+        card.write_bytes(f"/art/Band/{album}", "cover.rgb", colors[i] * 6400 if i < 2 else b"short")
+    events = (
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:shuffle@2700"]
+        + _press_seq("RIGHT", 2750) + ["snap:first@2830"]
+        + _press_seq("RIGHT", 2860) + ["snap:moving@2960", "snap:second@3300"]
+        + _press_seq("RIGHT", 3350) + ["snap:missing@3750"]
+        + _press_seq("LEFT", 3800) + _press_seq("LEFT", 3920) + ["snap:album@4300"]
+        + _press_seq("ENTER", 4350) + ["snap:tracks@4650"]
+        + _press_seq("ENTER", 4700) + ["snap:playing@5050"]
+        + _press_seq("BACK", 5100) + _press_seq("BACK", 5400) + ["snap:return@5900"]
+    )
+    sim = ec.run_fw_sim(img, events=events, end_ms=6050)
+    snaps = {s["tag"]: s for s in sim["snaps"]}
+    crcs = {tag: s["cover_crc32"] for tag, s in snaps.items() if s["cover_crc32"]}
+    first, second = [zlib.crc32(pixel * 1600) for pixel in colors]
+    ok = (
+        crcs == {"second": second, "album": first, "return": first}
+        and snaps["first"]["reads"] == snaps["moving"]["reads"] == snaps["shuffle"]["reads"]
+        and snaps["second"]["bar_l"] == "Band" and snaps["second"]["bar_sub"] == "2/3"
+        and snaps["second"]["rows"][0]["n"] == "Volume 2"
+        and snaps["missing"]["rows"][0]["n"] == "Singles"
+        and snaps["album"]["footer"] == "2026 · 1 track · OK Open"
+        and snaps["tracks"]["bar_l"] == "Volume 1"
+        and snaps["tracks"]["rows"][0]["n"] == snaps["playing"]["player_date"] == "Song"
+    )
+    return ok, str([(k, v["scr"], v["reads"], v["cover_crc32"], v["bar_l"], v["rows"][0]["n"],
+                     v["player_date"], v["footer"]) for k, v in snaps.items()])
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
-    ("T4-13", "Workflow", t4_13),
+    ("T4-13", "Workflow", t4_13), ("T4-14", "Workflow", t4_14),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
     ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27), ("T4-28", "PhoneLink", t4_28),

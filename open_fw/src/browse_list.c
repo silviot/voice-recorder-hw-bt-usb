@@ -152,6 +152,24 @@ void openfw_format_browse_title(char *dst, int cap, const char *path)
             base = p + 1;
         }
     }
+    if (openfw_browse_starts_with_ci(path, "/music")) {
+        base = openfw_album_title(base);
+        /* Keep volume numbers in the short context field when dropping a
+         * parenthetical subtitle makes the rest fit (e.g. "Demos, Vol. 2"). */
+        int len = (int)openfw_browse_strlen(base);
+        if (len >= cap) {
+            int left = -1;
+            for (int i = 1; i < len; i++) {
+                if (base[i] == '(' && base[i - 1] == ' ') left = i - 1;
+                if (base[i] == ')' && base[i + 1] == ',' && left > 0 && left + len - i <= cap) {
+                    openfw_utf8_copy_clean(dst, cap, base, left);
+                    int end = (int)openfw_browse_strlen(dst);
+                    openfw_utf8_copy_clean(dst + end, cap - end, base + i + 1, -1);
+                    return;
+                }
+            }
+        }
+    }
     openfw_utf8_copy_clean(dst, cap, base, -1);
     if (dst[0] == '\0') {
         openfw_utf8_copy_raw(dst, cap, base, -1);
@@ -327,6 +345,7 @@ void openfw_compute_title_strips(ui_file_entry_t *entries, int count, const char
     for (int i = 0; i < count && nt < OPENFW_MENU_MAX_FILES; i++) {
         entries[i].title_off = 0u;
         entries[i].strip_num = 0u;
+        entries[i].shared_credit = entries[i].has_versions = 0u;
         if (!entries[i].is_dir && !entries[i].is_header && entries[i].mark != UI_MARK_SHUFFLE) {
             track_idx[nt] = i;
             stem_end[nt]  = openfw_stem_len(entries[i].filename);
@@ -518,7 +537,91 @@ void openfw_compute_title_strips(ui_file_entry_t *entries, int count, const char
     }
 
     for (int t = 0; t < nt; t++) {
-        entries[track_idx[t]].title_off = (offs[t] > 255) ? 255u : (uint8_t)offs[t];
+        entries[track_idx[t]].title_off = (uint8_t)offs[t];
+    }
+}
+
+/* Only some songs on an album may repeat its title. Remove an exact
+ * "Album - " prefix after numbering if the resulting stem is still unique.
+ * The raw name, order, and any number retained for disambiguation stay put. */
+void openfw_music_titles(ui_file_entry_t *entries, int count, const char *album)
+{
+    if (!entries || count <= 0 || count > OPENFW_MENU_MAX_FILES || !album || !album[0]) return;
+    /* Byte positions in the stem, relative to the final display offset.
+     * A nonzero word identifies the last word of a parenthetical take. */
+    struct part { uint8_t end, split, word; } parts[OPENFW_MENU_MAX_FILES] = {0};
+    album = openfw_album_title(album);
+    int n = (int)openfw_browse_strlen(album);
+    for (int i = 0; i < count; i++) {
+        ui_file_entry_t *e = &entries[i];
+        if (e->is_dir || e->is_header || e->mark == UI_MARK_SHUFFLE) continue;
+        int end = openfw_stem_len(e->filename);
+        int off = e->title_off + n;
+        if (off + 3 >= end || e->filename[off] != ' ' || e->filename[off + 1] != '-' ||
+            e->filename[off + 2] != ' ' ||
+            !openfw_norm_range_eq(e->filename, e->title_off, off, album, 0, n)) continue;
+        off += 3;
+        if (!openfw_has_letter_in_range(e->filename, off, end)) continue;
+        int clash = 0;
+        for (int j = 0; j < count; j++) {
+            const ui_file_entry_t *other = &entries[j];
+            if (i != j && openfw_norm_range_eq(e->filename, off, end, other->filename,
+                                                other->title_off, openfw_stem_len(other->filename))) {
+                clash = 1;
+                break;
+            }
+        }
+        if (!clash) e->title_off = (uint8_t)off;
+    }
+
+    /* A three-row snapshot may omit the other take of the song. Find the
+     * first credit or version delimiter while the full album is available. */
+    for (int i = 0; i < count; i++) {
+        ui_file_entry_t *e = &entries[i];
+        if (e->is_dir || e->is_header || e->mark == UI_MARK_SHUFFLE) continue;
+        const char *s = e->filename + e->title_off;
+        int end = openfw_stem_len(s);
+        parts[i].end = (uint8_t)end;
+        for (int k = 1; k + 3 < end; k++) {
+            if (s[k] != ' ') continue;
+            if (s[k + 1] == '-' && s[k + 2] == ' ') {
+                parts[i].split = (uint8_t)(k + 3);
+                break;
+            }
+            if (s[k + 1] == '(' && s[end - 1] == ')') {
+                int word = end - 1;
+                while (word > k + 2 && s[word - 1] != ' ') word--;
+                parts[i].split = (uint8_t)(k + 2);
+                parts[i].word = (uint8_t)word;
+                break;
+            }
+        }
+    }
+
+    /* Only offer the renderer a shorter name if it is still distinct.
+     * Compilations can have two artists singing the same song, or two
+     * editions ending in the same word (e.g. Paris live and London live). */
+    for (int i = 0; i < count; i++) {
+        struct part a = parts[i];
+        if (!a.split) continue;
+        ui_file_entry_t *e = &entries[i];
+        const char *s = e->filename + e->title_off;
+        int shared = 0, clash = 0;
+        for (int j = 0; j < count && !clash; j++) {
+            struct part b = parts[j];
+            if (i == j || !b.end) continue;
+            const char *t = entries[j].filename + entries[j].title_off;
+            int same = a.split == b.split && openfw_norm_range_eq(s, 0, a.split, t, 0, b.split);
+            shared |= same;
+            if (a.word) {
+                clash = same && b.word && openfw_norm_range_eq(s, a.word, a.end - 1, t, b.word, b.end - 1);
+            } else {
+                clash = openfw_norm_range_eq(s, a.split, a.end, t, 0, b.end) ||
+                        (b.split && !b.word && openfw_norm_range_eq(s, a.split, a.end, t, b.split, b.end));
+            }
+        }
+        e->has_versions = a.word && shared && !clash;
+        e->shared_credit = !a.word && shared && !clash;
     }
 }
 

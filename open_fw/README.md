@@ -12,7 +12,7 @@ Keep `/cassini/` and `/cassini.key` on existing cards. The firmware continues to
 open_fw/
 ├── Makefile                  # ARM build, LVGL auto-fetch, host/ASan tests, update.up, QEMU
 ├── sl6801_firm.ld            # Hybrid <= 4 KiB .ram_boot + Quad XIP (.text) + SRAM fast-path (.data)
-├── zirmeto.eez-project       # Native EEZ Studio LVGL v9.2.2 visual UI project (16 screens @ 160x80)
+├── zirmeto.eez-project       # Native EEZ Studio LVGL v9.2.2 visual UI project (17 screens @ 160x80)
 ├── include/                  # Public headers, board_config.h, lv_conf.h, SL6801 MMIO/ROM headers
 ├── src/
 │   ├── startup.c             # .ram_boot trampoline (FPU, 96 MHz PLL0, Quad 48 MHz XIP), crash handler
@@ -283,6 +283,7 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 │       ├── 01_Cap1.wav         # Chapters listed in natural filename order
 │       └── 01_Cap1.cwx         # Optional synced transcript with the same stem
 ├── music/                      # Albums and loose tracks (Home -> Music)
+├── art/                        # Optional cover.rgb files mirroring music/ album directories
 ├── cassini/                    # Firmware state & metadata
 │   ├── settings.bin            # Persisted UI/audio settings
 │   └── last_loc.bin            # Home bookmark and per-library cursors
@@ -306,6 +307,19 @@ A `bt_keys.bin` left by the legacy Bluetooth host (removed in plan step 9) is ig
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).
 - **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as a matching audio track is automatically matched and displayed as live karaoke captions during playback.
 - **Hidden files:** Names starting with `.` (the `.autoplay` marker, the `.autoplay.state` memory file, macOS `._*` AppleDouble twins) are never listed as tracks, counted as chapters, or returned by `+XREC:LS`; dot-directories are never listed as folders or counted as subfolders either.
+
+### Optional album covers
+
+For `/music/Artist/2026 - Album/01 - Track.m4a`, put the cover at
+`/art/Artist/2026 - Album/cover.rgb`. One-level albums use `/art/Album/cover.rgb`.
+Keep the original folder names, including any year. The file is exactly 12,800 bytes,
+80 × 80 pixels of little-endian RGB565 in row order from the top left, without a header.
+No index or per-track images are required.
+
+With `/art` present, PREV and NEXT browse one album at a time. The music note stays
+visible while the cover loads or if the file is missing or unreadable. OK opens
+the three-row track list. Playback uses the full width for text and timed lyrics.
+Without `/art`, Music keeps its grouped list. Shuffle and loose tracks always use the list.
 
 ### Playback and resume
 

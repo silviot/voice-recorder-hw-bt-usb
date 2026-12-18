@@ -333,6 +333,7 @@ int main(int argc, char **argv)
         print_json_str(s->last_fn);
         printf(",\"hp_on\":%u,\"phone_on\":%u", (unsigned)s->hp_on, (unsigned)s->phone_on);
         printf(",\"title\":"); print_json_str(s->files_title);
+        printf(",\"cover_crc32\":%u", (unsigned)s->cover_crc32);
         printf(",\"vol_lbl\":"); print_json_str(s->vol_lbl);
         printf(",\"ptr_msg\":"); print_json_str(s->ptr_msg);
         printf(",\"bar_l\":"); print_json_str(s->bar_l);

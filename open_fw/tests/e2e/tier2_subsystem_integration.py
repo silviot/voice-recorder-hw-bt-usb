@@ -972,7 +972,7 @@ def t2_f12_02(w: Path) -> Tuple[bool, str]:
 def t2_f12_03(w: Path) -> Tuple[bool, str]:
     img = w / "t2_f12_03.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
-    b.write_bytes("/music/Miles/Kind of Blue", "01.wav", ec.build_pcm_wav(1.0))
+    b.write_bytes("/music/Group/Live Set 01", "01.wav", ec.build_pcm_wav(1.0))
     ec.PROBES.get_m2_struct_probe()
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("RIGHT", 2700) + _press_seq("VOL_UP", 2900) + ["snap:top@3100"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3200)

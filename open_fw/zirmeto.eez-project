@@ -63,10 +63,10 @@
         "definition": {
           "MAIN": {
             "DEFAULT": {
-              "bg_color": "#352f2a",
+              "bg_color": "#eee8dd",
               "bg_opa": 0,
               "border_width": 0,
-              "radius": 8,
+              "radius": 5,
               "pad_top": 0,
               "pad_bottom": 0,
               "pad_left": 6,
@@ -789,7 +789,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#b6b0a7",
+                          "text_color": "#eee8dd",
                           "text_align": "CENTER"
                         }
                       }
@@ -933,7 +933,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#eee8dd",
+                          "text_color": "#09b4bb",
                           "text_align": "CENTER"
                         }
                       }
@@ -1011,7 +1011,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#352f2a",
+                      "bg_color": "#00383b",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1077,7 +1077,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#b6b0a7",
+                          "text_color": "#eb7c33",
                           "text_align": "CENTER"
                         }
                       }
@@ -1155,7 +1155,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#27211c",
+                      "bg_color": "#482612",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1221,7 +1221,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#b6b0a7",
+                          "text_color": "#b082f7",
                           "text_align": "CENTER"
                         }
                       }
@@ -1299,7 +1299,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#27211c",
+                      "bg_color": "#35294a",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1509,7 +1509,7 @@
                     "definition": {
                       "MAIN": {
                         "DEFAULT": {
-                          "text_color": "#b6b0a7",
+                          "text_color": "#679cff",
                           "text_align": "CENTER"
                         }
                       }
@@ -1587,7 +1587,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#27211c",
+                      "bg_color": "#1f304f",
                       "bg_opa": 255,
                       "radius": 6
                     }
@@ -1600,7 +1600,7 @@
               "objID": "eea678c6-365d-5ebd-abd5-376cd92a31fa",
               "type": "LVGLPanelWidget",
               "left": 31,
-              "top": 27,
+              "top": 25,
               "width": 14,
               "height": 2,
               "leftUnit": "px",
@@ -5746,7 +5746,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#211b16",
+                      "bg_color": "#00383b",
                       "bg_opa": 0,
                       "radius": 1,
                       "border_color": "#b6b0a7"
@@ -5824,7 +5824,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#211b16",
+                  "bg_color": "#00383b",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -5895,7 +5895,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#eee8dd",
+                      "bg_color": "#110c08",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6035,7 +6035,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#110c08",
                       "text_align": "LEFT"
                     }
                   }
@@ -6082,10 +6082,10 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#352f2a",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER",
                       "pad_top": -2,
-                      "bg_color": "#eee8dd",
+                      "bg_color": "#00383b",
                       "bg_opa": 255,
                       "radius": 3
                     }
@@ -6133,7 +6133,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#b6b0a7",
+                      "text_color": "#110c08",
                       "text_align": "RIGHT"
                     }
                   }
@@ -6164,9 +6164,9 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#352f2a",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 255,
-                  "radius": 8
+                  "radius": 5
                 }
               }
             }
@@ -6235,7 +6235,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#eee8dd",
+                      "bg_color": "#09b4bb",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6422,10 +6422,10 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#352f2a",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER",
                       "pad_top": -2,
-                      "bg_color": "#eee8dd",
+                      "bg_color": "#00383b",
                       "bg_opa": 255,
                       "radius": 3
                     }
@@ -6504,9 +6504,9 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#352f2a",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 0,
-                  "radius": 8
+                  "radius": 5
                 }
               }
             }
@@ -6575,7 +6575,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#eee8dd",
+                      "bg_color": "#09b4bb",
                       "bg_opa": 255,
                       "radius": 9999
                     }
@@ -6762,10 +6762,10 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#352f2a",
+                      "text_color": "#eee8dd",
                       "text_align": "CENTER",
                       "pad_top": -2,
-                      "bg_color": "#eee8dd",
+                      "bg_color": "#00383b",
                       "bg_opa": 255,
                       "radius": 3
                     }
@@ -6844,9 +6844,9 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#352f2a",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 0,
-                  "radius": 8
+                  "radius": 5
                 }
               }
             }
@@ -7418,7 +7418,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#211b16",
+                      "bg_color": "#00383b",
                       "bg_opa": 0,
                       "radius": 1,
                       "border_color": "#b6b0a7"
@@ -7496,7 +7496,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#211b16",
+                  "bg_color": "#00383b",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -10997,7 +10997,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#110c08",
                       "text_align": "LEFT"
                     }
                   }
@@ -11044,7 +11044,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#110c08",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11075,9 +11075,9 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#352f2a",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 255,
-                  "radius": 8
+                  "radius": 5
                 }
               }
             }
@@ -11188,7 +11188,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11219,9 +11219,9 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#352f2a",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 0,
-                  "radius": 8
+                  "radius": 5
                 }
               }
             }
@@ -11332,7 +11332,7 @@
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
-                      "text_color": "#eee8dd",
+                      "text_color": "#b6b0a7",
                       "text_align": "RIGHT"
                     }
                   }
@@ -11363,9 +11363,9 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#352f2a",
+                  "bg_color": "#eee8dd",
                   "bg_opa": 0,
-                  "radius": 8
+                  "radius": 5
                 }
               }
             }
@@ -13511,7 +13511,7 @@
                       "pad_bottom": 0,
                       "pad_left": 0,
                       "pad_right": 0,
-                      "bg_color": "#211b16",
+                      "bg_color": "#1f304f",
                       "bg_opa": 0,
                       "radius": 1,
                       "border_color": "#b6b0a7"
@@ -13589,7 +13589,7 @@
                   "pad_bottom": 0,
                   "pad_left": 0,
                   "pad_right": 0,
-                  "bg_color": "#211b16",
+                  "bg_color": "#1f304f",
                   "bg_opa": 255,
                   "radius": 0
                 }
@@ -14674,6 +14674,745 @@
           }
         }
       }
+    },
+    {
+      "objID": "3d8f31c3-9f63-5dd1-814b-add825c9178a",
+      "name": "album",
+      "left": 0,
+      "top": 0,
+      "width": 160,
+      "height": 80,
+      "components": [
+        {
+          "objID": "9bcac6da-5b66-5746-9429-1889d3c822d0",
+          "type": "LVGLPanelWidget",
+          "left": 0,
+          "top": 0,
+          "width": 160,
+          "height": 14,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "026c33cd-96cc-56d2-be79-9b1861d089ac",
+            "useStyle": "st_bar",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [
+            {
+              "objID": "93149cf2-fc01-5574-bd29-b182f36b3665",
+              "type": "LVGLLabelWidget",
+              "left": 3,
+              "top": -1,
+              "width": 10,
+              "height": 15,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "10019618-20a6-54c6-9cc6-0d81556b9257",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "4d9969d7-6395-5127-a9c6-d8ef0e61e5bb",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "text_color": "#eee8dd",
+                      "text_align": "LEFT"
+                    }
+                  }
+                }
+              },
+              "identifier": "album_bar_ic",
+              "text": "",
+              "textType": "literal",
+              "longMode": "CLIP",
+              "recolor": false
+            },
+            {
+              "objID": "beabe52d-4e33-5a7d-b996-2fd7abc6799e",
+              "type": "LVGLLabelWidget",
+              "left": 3,
+              "top": -1,
+              "width": 90,
+              "height": 15,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "4acebf2d-01f1-5518-9a77-7e152e2db656",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "ba00bc27-b944-5e8e-83cf-86a3a7f964ca",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "text_color": "#eee8dd",
+                      "text_align": "LEFT"
+                    }
+                  }
+                }
+              },
+              "identifier": "album_bar_l",
+              "text": "Artist",
+              "textType": "literal",
+              "longMode": "CLIP",
+              "recolor": false
+            },
+            {
+              "objID": "29a8ea5e-051a-59c2-887e-f2b584af8c39",
+              "type": "LVGLLabelWidget",
+              "left": 52,
+              "top": -1,
+              "width": 36,
+              "height": 15,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "6af2875b-cc74-5614-96a1-57f58103c405",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "6372bd08-0bc8-5532-9b69-172dedbd08c2",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "text_color": "#b6b0a7",
+                      "text_align": "LEFT"
+                    }
+                  }
+                }
+              },
+              "identifier": "album_bar_sub",
+              "text": "",
+              "textType": "literal",
+              "longMode": "CLIP",
+              "recolor": false
+            },
+            {
+              "objID": "cfe49a96-4e27-5666-8aed-f5a9d0466450",
+              "type": "LVGLLabelWidget",
+              "left": 113,
+              "top": -1,
+              "width": 26,
+              "height": 15,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "aa02ba2b-c4e8-5c8a-9d8f-d40a6ef2886b",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "657b0687-fc55-5989-b239-6f4f2b8e0071",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "text_color": "#b6b0a7",
+                      "text_align": "RIGHT"
+                    }
+                  }
+                }
+              },
+              "identifier": "album_bar_r",
+              "text": "14:32",
+              "textType": "literal",
+              "longMode": "CLIP",
+              "recolor": false
+            },
+            {
+              "objID": "036db8ce-4af9-500e-9359-25fe702616cd",
+              "type": "LVGLLabelWidget",
+              "left": 102,
+              "top": -1,
+              "width": 10,
+              "height": 15,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "1bb3bd46-9308-54fe-b6a3-bc3c67aaf408",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "9a26b42f-852a-5483-a8b8-60ce0ef88366",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "text_color": "#eee8dd",
+                      "text_align": "LEFT"
+                    }
+                  }
+                }
+              },
+              "identifier": "album_bar_hp",
+              "text": "\ue006",
+              "textType": "literal",
+              "longMode": "CLIP",
+              "recolor": false
+            },
+            {
+              "objID": "69d8944e-53e3-5846-8430-3902b02f2168",
+              "type": "LVGLPanelWidget",
+              "left": 142,
+              "top": 4,
+              "width": 14,
+              "height": 7,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "787f4221-0613-5266-b5df-221cc9e19b24",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [
+                {
+                  "objID": "98eb10a7-c0ac-5193-a87b-795ed57191bb",
+                  "type": "LVGLPanelWidget",
+                  "left": 1,
+                  "top": 1,
+                  "width": 10,
+                  "height": 3,
+                  "leftUnit": "px",
+                  "topUnit": "px",
+                  "widthUnit": "px",
+                  "heightUnit": "px",
+                  "customInputs": [],
+                  "customOutputs": [],
+                  "style": {
+                    "objID": "9846c79a-4fa6-5e98-bf7e-485873476590",
+                    "useStyle": "default",
+                    "conditionalStyles": [],
+                    "childStyles": []
+                  },
+                  "timeline": [],
+                  "eventHandlers": [],
+                  "children": [],
+                  "flags": "",
+                  "hiddenFlagType": "literal",
+                  "clickableFlagType": "literal",
+                  "scrollbarMode": "off",
+                  "scrollDirection": "none",
+                  "checkedStateType": "literal",
+                  "disabledStateType": "literal",
+                  "states": "",
+                  "localStyles": {
+                    "objID": "4e45908e-3d42-52f1-a567-092d58ab9006",
+                    "definition": {
+                      "MAIN": {
+                        "DEFAULT": {
+                          "border_width": 0,
+                          "pad_top": 0,
+                          "pad_bottom": 0,
+                          "pad_left": 0,
+                          "pad_right": 0,
+                          "bg_color": "#eee8dd",
+                          "bg_opa": 255,
+                          "radius": 0
+                        }
+                      }
+                    }
+                  },
+                  "identifier": "album_batt_fill"
+                }
+              ],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "01d02ec5-e256-59a7-ab0e-91fa0f572be8",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "border_width": 1,
+                      "pad_top": 0,
+                      "pad_bottom": 0,
+                      "pad_left": 0,
+                      "pad_right": 0,
+                      "bg_color": "#35294a",
+                      "bg_opa": 0,
+                      "radius": 1,
+                      "border_color": "#b6b0a7"
+                    }
+                  }
+                }
+              },
+              "identifier": "album_batt"
+            },
+            {
+              "objID": "eae40172-a039-520e-ab54-6dbb82196ebf",
+              "type": "LVGLPanelWidget",
+              "left": 156,
+              "top": 6,
+              "width": 2,
+              "height": 3,
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "134cae74-1864-50bc-9056-1378758e8419",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [],
+              "children": [],
+              "flags": "",
+              "hiddenFlagType": "literal",
+              "clickableFlagType": "literal",
+              "scrollbarMode": "off",
+              "scrollDirection": "none",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "00349a0c-932f-52a1-9691-36ac8d7c8bde",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "border_width": 0,
+                      "pad_top": 0,
+                      "pad_bottom": 0,
+                      "pad_left": 0,
+                      "pad_right": 0,
+                      "bg_color": "#b6b0a7",
+                      "bg_opa": 255,
+                      "radius": 0
+                    }
+                  }
+                }
+              },
+              "identifier": "album_batt_nub"
+            }
+          ],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "95c21b8c-6bf8-55c0-a904-afe6001f2e9c",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "border_width": 0,
+                  "pad_top": 0,
+                  "pad_bottom": 0,
+                  "pad_left": 0,
+                  "pad_right": 0,
+                  "bg_color": "#35294a",
+                  "bg_opa": 255,
+                  "radius": 0
+                }
+              }
+            }
+          },
+          "identifier": "album_bar"
+        },
+        {
+          "objID": "a063d99e-0c2e-5128-bcdb-5739fd66af60",
+          "type": "LVGLImageWidget",
+          "left": 2,
+          "top": 20,
+          "width": 40,
+          "height": 40,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "59089597-c4a6-550b-ae0d-1578da0999ac",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "d62e2962-8516-5bd6-8015-a3dd6fe4b952",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "bg_color": "#110c08",
+                  "bg_opa": 255
+                }
+              }
+            }
+          },
+          "identifier": "album_cover"
+        },
+        {
+          "objID": "bebd2613-f9df-59fa-bb50-95ba8c4c94af",
+          "type": "LVGLLabelWidget",
+          "left": 2,
+          "top": 20,
+          "width": 40,
+          "height": 40,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "ee722a92-aa7c-5eec-8ece-b98fc8851ee0",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "cae97faf-b504-5010-96e8-6354d64bd0c9",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "text_color": "#b082f7",
+                  "text_align": "CENTER",
+                  "pad_top": 10,
+                  "bg_color": "#35294a",
+                  "bg_opa": 255,
+                  "radius": 5
+                }
+              }
+            }
+          },
+          "identifier": "album_note",
+          "text": "\ue002",
+          "textType": "literal",
+          "longMode": "CLIP",
+          "recolor": false
+        },
+        {
+          "objID": "ad67d893-e132-505a-90b0-041808a059a6",
+          "type": "LVGLLabelWidget",
+          "left": 45,
+          "top": 13,
+          "width": 113,
+          "height": 20,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "66d58802-30b6-5574-8f9d-ea25d12e63b2",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "f70476fb-d948-5796-b72e-ca1cab40a5a9",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "text_color": "#eee8dd",
+                  "text_align": "LEFT"
+                }
+              }
+            }
+          },
+          "identifier": "album_line_0",
+          "text": "",
+          "textType": "literal",
+          "longMode": "CLIP",
+          "recolor": false
+        },
+        {
+          "objID": "0c0d9fa9-2d15-5db2-aa2c-c799c0edb7c6",
+          "type": "LVGLLabelWidget",
+          "left": 45,
+          "top": 30,
+          "width": 113,
+          "height": 20,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "aa21b432-f468-5753-be9d-46d4c3b10cf9",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "1331cd4b-37fe-5176-807c-e48544f53ad0",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "text_color": "#eee8dd",
+                  "text_align": "LEFT"
+                }
+              }
+            }
+          },
+          "identifier": "album_line_1",
+          "text": "Album title",
+          "textType": "literal",
+          "longMode": "CLIP",
+          "recolor": false
+        },
+        {
+          "objID": "80f8ce66-d8d0-5061-839d-257d033214bd",
+          "type": "LVGLLabelWidget",
+          "left": 45,
+          "top": 47,
+          "width": 113,
+          "height": 20,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "59d4bbb1-4a4a-5259-b85f-79f978a04198",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "ed2b15ac-2407-5134-aaf4-6ecb6c121e6d",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "text_color": "#eee8dd",
+                  "text_align": "LEFT"
+                }
+              }
+            }
+          },
+          "identifier": "album_line_2",
+          "text": "",
+          "textType": "literal",
+          "longMode": "CLIP",
+          "recolor": false
+        },
+        {
+          "objID": "d2dee36b-99d4-5c0e-9c1e-def0ed8e1215",
+          "type": "LVGLLabelWidget",
+          "left": 0,
+          "top": 65,
+          "width": 160,
+          "height": 15,
+          "leftUnit": "px",
+          "topUnit": "px",
+          "widthUnit": "px",
+          "heightUnit": "px",
+          "customInputs": [],
+          "customOutputs": [],
+          "style": {
+            "objID": "c8cd059e-f221-5cfa-a84d-58b706f65b93",
+            "useStyle": "default",
+            "conditionalStyles": [],
+            "childStyles": []
+          },
+          "timeline": [],
+          "eventHandlers": [],
+          "children": [],
+          "flags": "",
+          "hiddenFlagType": "literal",
+          "clickableFlagType": "literal",
+          "scrollbarMode": "off",
+          "scrollDirection": "none",
+          "checkedStateType": "literal",
+          "disabledStateType": "literal",
+          "states": "",
+          "localStyles": {
+            "objID": "b92d6d3f-a5bc-5d04-9733-6fc096f25478",
+            "definition": {
+              "MAIN": {
+                "DEFAULT": {
+                  "text_color": "#b6b0a7",
+                  "text_align": "CENTER"
+                }
+              }
+            }
+          },
+          "identifier": "album_footer",
+          "text": "2026 \u00b7 11 tracks \u00b7 OK Open",
+          "textType": "literal",
+          "longMode": "CLIP",
+          "recolor": false
+        }
+      ],
+      "connectionLines": [],
+      "localVariables": [],
+      "lvglLocalStyles": {
+        "objID": "f4050280-68b0-576d-8f57-cd2e4454a8e9",
+        "definition": {
+          "MAIN": {
+            "DEFAULT": {
+              "bg_color": "#110c08",
+              "bg_opa": 255
+            }
+          }
+        }
+      }
     }
   ],
   "userWidgets": [],
@@ -14709,8 +15448,8 @@
       "name": "dim"
     },
     {
-      "objID": "c6893c44-a139-5edc-a087-9e0a7e9d7eaf",
-      "name": "dim_sel"
+      "objID": "eacce7ed-eaae-5fd2-a4cc-498439d9ecd2",
+      "name": "focus"
     },
     {
       "objID": "9143fc5d-827e-5051-a66c-91398b0f27ae",
@@ -14755,6 +15494,42 @@
     {
       "objID": "872d1cb1-6e1b-50e6-905f-d8c352e8fbb2",
       "name": "green"
+    },
+    {
+      "objID": "ee7d6923-602e-52ad-8d9e-57ee7389ed86",
+      "name": "pause_bg"
+    },
+    {
+      "objID": "17ac67e3-08ef-530d-ba11-c6765af7e57b",
+      "name": "files"
+    },
+    {
+      "objID": "8be60956-7b39-586d-a7fd-36ce9485deca",
+      "name": "files_bg"
+    },
+    {
+      "objID": "60baed57-af20-5178-bb46-18a6993a054d",
+      "name": "books"
+    },
+    {
+      "objID": "b8ab555e-9643-5f7c-8c74-5d0d1d78d6f9",
+      "name": "books_bg"
+    },
+    {
+      "objID": "3a4d5d30-32f0-5bec-b386-d871a786e6bc",
+      "name": "music"
+    },
+    {
+      "objID": "35f86f03-74b1-5111-8102-1d921b08db28",
+      "name": "music_bg"
+    },
+    {
+      "objID": "c19b2964-ffb1-5996-8e0e-6e22a0d44102",
+      "name": "bt"
+    },
+    {
+      "objID": "e2299b49-98be-5af7-8836-f619bd8b006c",
+      "name": "bt_bg"
     },
     {
       "objID": "59f5dc93-b7fc-51ad-b0d1-92fcdf438b2a",
@@ -14809,6 +15584,15 @@
         "#c01c28",
         "#fcb700",
         "#49ba71",
+        "#342305",
+        "#09b4bb",
+        "#00383b",
+        "#eb7c33",
+        "#482612",
+        "#b082f7",
+        "#35294a",
+        "#679cff",
+        "#1f304f",
         "#b8b3ab",
         "#679cff",
         "#e96cad",

@@ -11,6 +11,25 @@ typedef void (*openfw_browse_wdt_fn_t)(void);
 typedef int (*openfw_book_summary_fn_t)(const exfat_vol_t *vol, const char *dir,
                                         uint16_t *total_ch, uint16_t *done_ch, uint16_t *cur_ch);
 
+/* CPU0 Music browser. The root is valid only for this scan. Never retain a
+ * pointer into the file table or an LVGL snapshot between reads. */
+typedef struct {
+    openfw_wav_loc_t root, entry;  /* same packed cluster, chain and lengths as audio rows */
+    exfat_dir_pos_t pos;
+    uint32_t        deadline;
+    uint16_t        offset;
+    int16_t         selected;
+    uint8_t         phase;
+} openfw_cover_t;
+_Static_assert(sizeof(openfw_cover_t) <= 52u, "keep cover state small in .bss_hi");
+
+void openfw_cover_reset(openfw_cover_t *c, const exfat_vol_t *vol);
+int openfw_cover_focus(openfw_cover_t *c, ui_model_t *m, int browsing, uint32_t now);
+int openfw_cover_step(openfw_cover_t *c, const exfat_vol_t *vol, ui_model_t *m, uint32_t now);
+static inline int openfw_cover_due(const openfw_cover_t *c, uint32_t now)
+{
+    return c->phase && (int32_t)(now - c->deadline) >= 0;
+}
 
 /* Directory discovery and mixed WAV/MP3 counts. */
 int openfw_dir_has_wav_sibling(const exfat_vol_t *vol,

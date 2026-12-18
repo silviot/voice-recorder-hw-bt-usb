@@ -175,7 +175,16 @@ typedef struct {
     int max_items;
     const char *after_name;
     uint32_t total_seen;
+    int wav_checked, has_wav;
 } shuffle_window_t;
+
+static int find_shuffle_wav(const exfat_entry_t *entry, const exfat_dir_pos_t *next, void *user)
+{
+    (void)next;
+    shuffle_window_t *ctx = (shuffle_window_t *)user;
+    if (ctx->wdt_fn) ctx->wdt_fn();
+    return !entry->is_dir && !entry->name_lossy && openfw_browse_ends_with_ci(entry->name, ".wav");
+}
 
 static int collect_shuffle_track(const exfat_entry_t *entry, void *user)
 {
@@ -184,9 +193,18 @@ static int collect_shuffle_track(const exfat_entry_t *entry, void *user)
     if (!openfw_is_listable_wav_entry(entry) || !openfw_wav_loc_can_pack(entry)) {
         return 0;
     }
-    if (openfw_browse_ends_with_ci(entry->name, ".mp3") &&
-        openfw_dir_has_wav_sibling(ctx->vol, ctx->dir_ent, entry->name)) {
-        return 0;
+    if (openfw_browse_ends_with_ci(entry->name, ".mp3")) {
+        /* A full search per MP3 is quadratic on ordinary music albums.
+         * Only a complete, error-free walk can rule out all companions. */
+        if (!ctx->wav_checked) {
+            exfat_dir_pos_t pos = {0};
+            ctx->has_wav = exfat_list_dir_resume(ctx->vol, ctx->dir_ent, &pos,
+                                                  find_shuffle_wav, NULL, ctx) != 0;
+            ctx->wav_checked = 1;
+        }
+        if (ctx->has_wav && openfw_dir_has_wav_sibling(ctx->vol, ctx->dir_ent, entry->name)) {
+            return 0;
+        }
     }
     if (ctx->after_name[0] != '\0' &&
         openfw_str_natcmp_ci(entry->name, ctx->after_name) <= 0) {
@@ -219,24 +237,21 @@ int openfw_scan_shuffle_track(const exfat_vol_t *vol, const exfat_entry_t *dir_e
     if (!vol || !dir_ent || !items || !locs || capacity <= 0 || !out_slot) return 0;
     char prev_max[sizeof(items[0].filename)] = {0};
     uint32_t rem = track_index;
+    shuffle_window_t wctx = {
+        .dir_ent = dir_ent, .items = items, .locs = locs, .max_items = capacity,
+        .vol = vol, .wdt_fn = wdt_fn, .after_name = prev_max,
+    };
     for (;;) {
-        shuffle_window_t wctx = {
-            .dir_ent    = dir_ent,
-            .items      = items,
-            .locs       = locs,
-            .count      = 0,
-            .max_items  = capacity,
-            .vol        = vol,
-            .wdt_fn     = wdt_fn,
-            .after_name = prev_max,
-            .total_seen = 0u,
-        };
+        wctx.count = 0;
+        wctx.total_seen = 0u;
         if (exfat_list_dir_entry(vol, dir_ent, collect_shuffle_track, &wctx) < 0 ||
             wctx.count == 0) {
             return 0;
         }
         if (rem < (uint32_t)wctx.count) {
             openfw_compute_title_strips(items, wctx.count, artist);
+            if (!openfw_browse_eq_ci(dir_ent->name, "music"))
+                openfw_music_titles(items, wctx.count, dir_ent->name);
             *out_slot = (int)rem;
             return 1;
         }

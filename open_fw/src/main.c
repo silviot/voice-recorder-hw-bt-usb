@@ -122,6 +122,7 @@ static wav_loc_t        g_scan_locs[MENU_MAX_FILES] OPENFW_SRAM_HI;
 static uint64_t         g_scan_cwx_hashes[MENU_MAX_CWX] OPENFW_SRAM_HI;
 static uint32_t         g_music_album_loc[OPENFW_MUSIC_ALBUM_CAP] OPENFW_SRAM_HI;
 static uint16_t         g_music_album_n[OPENFW_MUSIC_ALBUM_CAP] OPENFW_SRAM_HI;
+static openfw_cover_t   g_cover OPENFW_SRAM_HI;
 static openfw_persist_loc_v2_t g_loc_v2 = {
     .magic      = OPENFW_PERSIST_LOC_MAGIC,
     .version    = OPENFW_PERSIST_LOC_VERSION,
@@ -2015,7 +2016,17 @@ static uint8_t home_find_tile_index(const ui_model_t *m, uint8_t tile_id)
 static void sync_files_sel_counts(void)
 {
     int ord = 0, tot = 0;
-    if (g_ui.file_count > 0) {
+    /* A cover shows the album position, matching the count on Home. The
+     * grouped list still includes Shuffle and loose tracks in its position. */
+    if (g_cover.root.cluster_and_flags && g_ui.files_is_grouped &&
+        g_ui.file_sel >= 0 && g_ui.file_sel < g_ui.file_count &&
+        g_files[g_ui.file_sel].is_dir && !g_files[g_ui.file_sel].loose_root) {
+        for (int i = 0; i < g_ui.file_count; i++) {
+            if (g_files[i].is_header || !g_files[i].is_dir || g_files[i].loose_root) continue;
+            tot++;
+            if (i <= g_ui.file_sel) ord++;
+        }
+    } else if (g_ui.file_count > 0) {
         openfw_list_sel_counts(g_files, g_ui.file_count, g_ui.file_sel, &ord, &tot);
     }
     g_ui.file_sel_ord   = (uint16_t)ord;
@@ -2067,6 +2078,9 @@ static void handle_sd_unmounted_state(uint8_t focused_tile_id)
     g_ui.file_sel_total     = 0u;
     g_ui.files_title[0]     = '\0';
     g_ui.files_is_grouped   = 0u;
+    g_ui.files_lib          = OPENFW_LIB_FILES;
+    g_ui.cover_page         = 0u;
+    openfw_cover_reset(&g_cover, NULL);
     g_wav_probe_pending     = 0u;
 #if OPENFW_BT_HP
     g_record_unsynced_count = 0u;
@@ -2088,6 +2102,7 @@ static void reload_files_and_sd_stats(void)
     g_ui.file_count     = 0;
     g_ui.files_title[0] = '\0';
     g_ui.files_is_grouped = 0u;
+    g_ui.cover_page     = 0u;
     g_folder_scan_incomplete = 0u;
     g_wav_probe_pending = 0u;
     g_autoplay_state    = -1; /* USB/BT may have added or removed a .autoplay marker */
@@ -2126,6 +2141,8 @@ static void reload_files_and_sd_stats(void)
     int is_books_root = (openfw_browse_eq_ci(g_browse.dir, "/audiobooks") && !g_browse.loose_only) ? 1 : 0;
     int is_music_root = (openfw_browse_eq_ci(g_browse.dir, "/music") && !g_browse.loose_only) ? 1 : 0;
 
+    g_ui.files_lib = g_browse.library;
+    openfw_cover_reset(&g_cover, is_music_root && !recorder_is_active() ? &g_exfat_vol : NULL);
     if (is_books_root || is_music_root) {
         g_ui.files_is_grouped = 1u;
         copy_cstr(g_ui.files_title, (int)sizeof(g_ui.files_title),
@@ -2218,6 +2235,8 @@ static void reload_files_and_sd_stats(void)
         g_folder_scan_incomplete = folder.truncated || list_rc != 0;
         g_ui.file_count = total_count = folder.count;
         openfw_compute_title_strips(g_files, total_count, g_ui.files_title);
+        if (g_ui.files_lib == OPENFW_LIB_MUSIC && !g_browse.loose_only)
+            openfw_music_titles(g_files, total_count, browse_ent.name);
 
         int in_books   = openfw_browse_starts_with_ci(g_browse.dir, "/audiobooks");
         int in_music   = openfw_browse_starts_with_ci(g_browse.dir, "/music");
@@ -4034,6 +4053,7 @@ static void run_bt_hp_screen(int bench)
                         }
                     }
                     copy_cstr(g_ui.play_file.filename, (int)sizeof(g_ui.play_file.filename), name);
+                    g_ui.play_lib = lib_from_dir(dir);
                     g_ui.play_has_prev = 0u;
                     g_ui.play_has_next = 0u;
                     g_ui.play_autoplay = 0u;   /* no .autoplay advance / position memory on a bench run */
@@ -5608,6 +5628,7 @@ static void apm_begin_track(const char *dir, ui_file_entry_t *file)
     if (openfw_browse_starts_with_ci(dir, "/music")) {
         file->resume_sec = 0u;
     }
+    g_ui.play_lib = lib_from_dir(dir);
     g_ui.play_file = *file;
     g_ui.play_file.filename[0] = '\0';
     g_ui.play_state = 0u;
@@ -8350,8 +8371,28 @@ int openfw_main(void)
             }
         }
 
-        /* 6. Toast expiration & 80 ms idle WAV header probe */
+        /* 6. Toast expiration and idle browser I/O */
         if (ui_poll_toast_expire(now_ms)) {
+            dirty = 1;
+        }
+        int browsing = scr == UI_SCR_FILES && g_sd_mounted && !g_bg_fs_dirty &&
+                       !rec_active && !recorder_is_active();
+        if (openfw_cover_focus(&g_cover, &g_ui, browsing, now_ms)) {
+            if (g_ui.files_is_grouped && g_ui.files_lib == OPENFW_LIB_MUSIC) {
+                /* The artist header can be far outside CPU1's row window. */
+                int hdr = g_ui.cover_page ? g_files[g_ui.file_sel].parent_hdr_idx : 0xFF;
+                const char *artist = hdr == 0xFF ? ui_tr_lang(g_ui.cfg.lang, UI_STR_TILE_MUSIC)
+                                                 : g_files[hdr].filename;
+                openfw_format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), artist);
+            }
+            dirty = 1;
+        }
+        if (browsing && !g_screen_off && !swallow_until_release && openfw_cover_due(&g_cover, now_ms) &&
+#if OPENFW_BT_HP
+            g_ui.bt_bg_state != UI_BT_BG_XFER &&
+#endif
+            keys_state(NULL) == KEY_NONE && !keys_event_pending() && !keys_read_rec_switch() &&
+            openfw_cover_step(&g_cover, &g_exfat_vol, &g_ui, now_ms)) {
             dirty = 1;
         }
         if (scr == UI_SCR_FILES && !g_screen_off && !swallow_until_release &&
@@ -8432,7 +8473,8 @@ int openfw_main(void)
         }
 #endif
         {
-            uint32_t wait_ms = (scr == UI_SCR_FILES && g_wav_probe_pending)
+            uint32_t wait_ms = (scr == UI_SCR_FILES && (g_wav_probe_pending ||
+                                    (!g_screen_off && openfw_cover_due(&g_cover, now_ms))))
                                    ? 4u
                                    : (cpu1_ui_is_active() ? 16u : (ui_dispatch_is_animating() ? 2u : 8u));
 #if defined(OPENFW_WASM) && OPENFW_WASM

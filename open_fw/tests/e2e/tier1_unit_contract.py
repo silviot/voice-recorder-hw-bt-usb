@@ -69,20 +69,20 @@ def t1_f01_02(w: Path) -> Tuple[bool, str]:
     img = w / "f01_02.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(1.0)
-    b.write_bytes("/music/Björk/Homogenic", "01_Jóga.wav", wav)
+    b.write_bytes("/music/Chœur/Rehearsal", "01_Écho.wav", wav)
     b.write_bytes("/audiobooks/Όμηρος/Ιλιάς", "01.wav", wav)
-    b.write_bytes("/music/Кино/Группа крови", "01_Война.wav", wav)
+    b.write_bytes("/music/Хор/Новый альбом", "01_Пьеса.wav", wav)
     p = ec.PROBES.get_exfat_probe()
     m1 = [e["name"] for e in ec.run_json_cmd([str(p), "list", str(img), "/music"])]
     a1 = [e["name"] for e in ec.run_json_cmd([str(p), "list", str(img), "/audiobooks"])]
-    t1 = [e["name"] for e in ec.run_json_cmd([str(p), "list", str(img), "/music/Björk/Homogenic"])]
-    t2 = [e["name"] for e in ec.run_json_cmd([str(p), "list", str(img), "/music/Кино/Группа крови"])]
+    t1 = [e["name"] for e in ec.run_json_cmd([str(p), "list", str(img), "/music/Chœur/Rehearsal"])]
+    t2 = [e["name"] for e in ec.run_json_cmd([str(p), "list", str(img), "/music/Хор/Новый альбом"])]
     ok = (
-        "Björk" in m1
-        and "Кино" in m1
+        "Chœur" in m1
+        and "Хор" in m1
         and "Όμηρος" in a1
-        and "01_Jóga.wav" in t1
-        and "01_Война.wav" in t2
+        and "01_Écho.wav" in t1
+        and "01_Пьеса.wav" in t2
     )
     return ok, f"music={m1}, books={a1}, t1={t1}, t2={t2}"
 
@@ -109,11 +109,11 @@ def t1_f01_04(w: Path) -> Tuple[bool, str]:
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(0.2)
     for i in range(1, 50):
-        b.write_bytes("/music/Björk/Homogenic", f"track_{i:02d}.wav", wav)
-    b.write_bytes("/music/Björk/Homogenic", "01_Jóga.wav", wav)
+        b.write_bytes("/music/Chœur/Rehearsal", f"track_{i:02d}.wav", wav)
+    b.write_bytes("/music/Chœur/Rehearsal", "01_Écho.wav", wav)
     p = ec.PROBES.get_exfat_probe()
-    res = ec.run_json_cmd([str(p), "find_resume", str(img), "/music/Björk/Homogenic", "01_Jóga.wav", "1"])
-    ok = res.get("rc") == 0 and res.get("name") == "01_Jóga.wav" and res.get("yields", 0) > 0
+    res = ec.run_json_cmd([str(p), "find_resume", str(img), "/music/Chœur/Rehearsal", "01_Écho.wav", "1"])
+    ok = res.get("rc") == 0 and res.get("name") == "01_Écho.wav" and res.get("yields", 0) > 0
     return ok, f"res={res}"
 
 
@@ -720,7 +720,7 @@ def t1_f08_03(w: Path) -> Tuple[bool, str]:
     img = w / "f08_03.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(1.0)
-    b.write_bytes("/music/Miles Davis/Kind of Blue", "01.wav", wav)
+    b.write_bytes("/music/Test Artist/Live Set 01", "01.wav", wav)
     b.write_bytes("/music/Compilation", "01.wav", wav)
     b.write_bytes("/music", "song1.wav", wav)
     b.write_bytes("/music", "song2.wav", wav)
@@ -731,8 +731,8 @@ def t1_f08_03(w: Path) -> Tuple[bool, str]:
     ok = (
         len(names) >= 6
         and "Shuffle" in names[0]
-        and "Miles Davis" in names[1]
-        and "Kind of Blue" in names[2]
+        and "Test Artist" in names[1]
+        and "Live Set 01" in names[2]
         and "Other" in names[3]
         and "Compilation" in names[4]
         and "Loose" in names[5]
@@ -905,13 +905,13 @@ def t1_f10_04(w: Path) -> Tuple[bool, str]:
     img = w / "f10_04.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(1.0)
-    for fn in ("01 Love Me Do.wav", "02 Love Me Tender.wav"):
-        b.write_bytes("/music/Beatles/Singles", fn, wav)
+    for fn in ("01 Take One A.wav", "02 Take One Final.wav"):
+        b.write_bytes("/music/Artists/Singles", fn, wav)
     ec.PROBES.get_m2_struct_probe()
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("RIGHT", 2700) + _press_seq("ENTER", 2900) + ["snap:t0@3100"] + _press_seq("RIGHT", 3250) + ["snap:t1@3450"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3550)
     disp = [sim["snaps"][0]["rows"][0]["n"], sim["snaps"][1]["rows"][1]["n"]]
-    ok = disp == ["Love Me Do", "Love Me Tender"]
+    ok = disp == ["Take One A", "Take One Final"]
     return ok, f"disp={disp}"
 
 
@@ -1267,16 +1267,15 @@ def t1_f14_01(w: Path) -> Tuple[bool, str]:
 
 def t1_f14_02(w: Path) -> Tuple[bool, str]:
     p = ec.PROBES.get_ui_probe(1)
+    # (background, glyph) in RGB565. Library identity stays put as focus moves.
+    palette = [(ec.UI_COL_TILE, ec.UI_COL_TEXT), (0x01C7, 0x0DB7), (0x4922, 0xEBE6),
+               (0x3149, 0xB41E), (ec.UI_COL_TILE, ec.UI_COL_DIM), (0x1989, 0x64FF)]
     for foc in range(6):
         r = ec.run_json_cmd([str(p), "home", "1", "3", "5", str(foc)])
         for i, t in enumerate(r["tiles"]):
-            if i == foc:
-                if t["bg"] != ec.UI_COL_PILL or t["focus_bar"] <= 0:
-                    return False, f"foc={foc} tile {i}: bg={hex(t['bg'])} focus_bar={t['focus_bar']}"
-            else:
-                if t["bg"] != ec.UI_COL_TILE or t["focus_bar"] > 0:
-                    return False, f"foc={foc} unfocused {i}: bg={hex(t['bg'])} focus_bar={t['focus_bar']}"
-    return True, "All 6 focus positions show UI_COL_PILL + 2px UI_COL_TEXT bar"
+            if (t["bg"], t["ic_col"]) != palette[i] or (t["focus_bar"] > 0) != (i == foc):
+                return False, f"foc={foc} tile {i}: {t}"
+    return True, "All six tile colors are stable and only the focused tile has an underline"
 
 
 def t1_f14_03(w: Path) -> Tuple[bool, str]:
@@ -1362,7 +1361,7 @@ def t1_f14_05(w: Path) -> Tuple[bool, str]:
         and t0["d0"] == "Resume"
         and "Storage error" in t0["d1"]
         and t0["d1_col"] == ec.UI_COL_RED
-        and "Kind of Blue" in m3.get("home_music", "")
+        and "Live Set 01" in m3.get("home_music", "")
         and "3 of 5" in m3.get("home_music", "")
     )
     return ok, f"nosd_n={nosd['vis_n']}, t0={(t0['d0'], t0['d1'], hex(t0['d1_col']))}, home_music={m3.get('home_music')!r}"
@@ -1471,7 +1470,7 @@ def t1_f16_02(w: Path) -> Tuple[bool, str]:
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(4.0)
     for t in range(1, 6):
-        b.write_bytes("/music/Miles Davis/Kind of Blue", f"{t:02d}_Track{t}.wav", wav)
+        b.write_bytes("/music/Test Artist/Live Set 01", f"{t:02d}_Track{t}.wav", wav)
     ec.PROBES.get_m2_struct_probe()
     ec.PROBES.get_player_m4_probe()
     evs = (
@@ -1482,14 +1481,14 @@ def t1_f16_02(w: Path) -> Tuple[bool, str]:
     )
     sim = ec.run_fw_sim(img, events=evs, end_ms=3850)
     s = sim["snaps"][0]
-    ok = s["scr"] == 4 and "3/5" in s["play_bar_l"] and "Kind of Blue" in s["play_bar_l"] and "Prev" in s["player_footer"] and "Next" in s["player_footer"]
+    ok = s["scr"] == 4 and "3/5" in s["play_bar_l"] and "Live Set 01" in s["play_bar_l"] and "Prev" in s["player_footer"] and "Next" in s["player_footer"]
     return ok, f"scr={s['scr']}, play_bar_l={s['play_bar_l']!r}, foot={s['player_footer']!r}"
 
 
 def t1_f16_03(w: Path) -> Tuple[bool, str]:
     m3 = ec.run_json_cmd([str(ec.PROBES.get_ui_m3_probe(1))])
-    # (headphones in: the artist ends before their icon in the status bar, "Nina Sim...")
-    ok = "\ue005" in m3.get("shuf_l", "") and "Nina Sim" in m3.get("shuf_l", "") and m3.get("shuf_l2") == "Sinnerman" and "Prev" in m3.get("shuf_foot", "")
+    # (headphones in: the artist ends before their icon in the status bar, "Demo Art...")
+    ok = "\ue005" in m3.get("shuf_l", "") and "Demo Art" in m3.get("shuf_l", "") and m3.get("shuf_l2") == "Track One" and "Prev" in m3.get("shuf_foot", "")
     return ok, f"m3={m3}"
 
 
@@ -1655,7 +1654,7 @@ def t1_f18_02(w: Path) -> Tuple[bool, str]:
         sd_dir / "record" / "README.html": ["record", "cwx"],
         sd_dir / "record-ns" / "README.html": ["record-ns"],
         sd_dir / "audiobooks" / "README.html": ["audiobooks", "2 levels", "stevenson", "other"],
-        sd_dir / "music" / "README.html": ["music", "2 levels", "nina simone", "other"],
+        sd_dir / "music" / "README.html": ["music", "2 levels", "/music/artist/2026 - album/", "/art/artist/2026 - album/cover.rgb", "other"],
         sd_dir / "cassini" / "README.html": ["settings.bin", "last_loc.bin"],
     }
     for path, kws in checks.items():
@@ -1778,12 +1777,12 @@ def t1_f19_02(w: Path) -> Tuple[bool, str]:
     # Build tagged mp3 via ffmpeg
     raw_wav = w / "tone.wav"
     raw_wav.write_bytes(ec.build_pcm_wav(2.0, sample_rate=44100, channels=2))
-    mp3 = src_dir / "01_Blue.mp3"
+    mp3 = src_dir / "01_Opening.mp3"
     subprocess.run(
         [
             "ffmpeg", "-y", "-v", "error", "-i", str(raw_wav),
-            "-metadata", "artist=Miles Davis", "-metadata", "album=Kind of Blue",
-            "-metadata", "title=Blue in Green", "-metadata", "track=1/5",
+            "-metadata", "artist=Test Artist", "-metadata", "album=Live Set 01",
+            "-metadata", "title=Opening Track", "-metadata", "track=1/5",
             str(mp3),
         ],
         check=True,

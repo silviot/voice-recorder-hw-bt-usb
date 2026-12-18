@@ -714,6 +714,18 @@ static void test_cwx_engine(void)
         assert(uw.text_len == 45u && strlen(uw.text) == 45u);
         assert(cwx_next_word(&ucwx, &uw) == 1);
         assert(strcmp(uw.text, "end") == 0);
+
+        /* A single unbreakable word can be wider than a line. Only that
+         * line should request the compact font, also after a backward seek. */
+        cwx_tr_pager_t pager;
+        cwx_tr_view_t v;
+        cwx_tr_pager_init(&pager, &ucwx, 100u);
+        assert(cwx_tr_pager_update(&pager, 100u, 0, &v) == 1);
+        assert(v.lines[v.active_slot].overwide);
+        assert(cwx_tr_pager_update(&pager, 900u, 0, &v) == 1);
+        assert(!v.lines[v.active_slot].overwide);
+        assert(cwx_tr_pager_update(&pager, 100u, 1, &v) == 1);
+        assert(v.lines[v.active_slot].overwide);
     }
 
     printf("  [PASS] cwx_engine (header, speakers, seek table, next_word, read_window, tr_pager)\n");
@@ -806,7 +818,7 @@ static int test_list_cb(const exfat_entry_t *e, void *user)
     return 0;
 }
 
-static void test_exfat(void)
+static void init_mem_exfat(void)
 {
     memset(g_disk, 0, sizeof(g_disk));
 
@@ -837,7 +849,11 @@ static void test_exfat(void)
     put_le32(fat + 3u * 4u, 0xFFFFFFFFu);
     put_le32(fat + 4u * 4u, 5u);
     put_le32(fat + 5u * 4u, 0xFFFFFFFFu);
+}
 
+static void test_exfat(void)
+{
+    init_mem_exfat();
     write_exfat_entry_set(&g_disk[20u * 512u], "record", EXFAT_ATTR_DIR, 1u, 3u, 512u);
     write_exfat_entry_set(&g_disk[21u * 512u], "test.wav", 0x0020u, 0u, 4u, 700u);
 
@@ -880,6 +896,142 @@ static void test_exfat(void)
     assert(wav_parse_header(read_buf, &winfo) == 0);
     assert(winfo.block_align == 2u && winfo.data_bytes == 700u - 44u);
     printf("  [PASS] exfat (MBR + VBR mount, path lookup, FAT-chained cross-cluster read)\n");
+}
+
+typedef struct { int calls, fail; } cover_disk_t;
+
+static int cover_read(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    cover_disk_t *disk = ctx;
+    if (++disk->calls == disk->fail) return -1;
+    return mem_read_sectors(ctx, lba, count, buf);
+}
+
+static int finish_cover(openfw_cover_t *c, exfat_vol_t *vol, ui_model_t *m)
+{
+    int published = 0;
+    for (unsigned i = 0; c->phase; i++) {
+        assert(i < 48 && m->cover_page == UI_COVER_NOTE);
+        published += openfw_cover_step(c, vol, m, c->deadline + i);
+    }
+    return published;
+}
+
+static void test_album_cover(void)
+{
+    init_mem_exfat();
+    cover_disk_t disk = {0};
+    blkdev_t dev = { cover_read, NULL, MEM_DISK_SECTORS, &disk };
+    exfat_vol_t vol;
+    assert(exfat_mount(&vol, &dev) == 0);
+    ui_file_entry_t rows[] = {
+        { .mark = UI_MARK_SHUFFLE }, { .filename = "Artist", .is_header = 1 },
+        { .filename = "Album", .is_dir = 1, .parent_hdr_idx = 1 },
+        { .filename = "Absent", .is_dir = 1, .parent_hdr_idx = 1 },
+        { .filename = "Flat", .is_dir = 1, .parent_hdr_idx = 0xFF },
+        { .is_dir = 1, .loose_root = 1 }
+    };
+    ui_model_t m = { .files = rows, .file_count = 6, .files_is_grouped = 1,
+                     .files_lib = OPENFW_LIB_MUSIC, .file_sel = 2 };
+    openfw_cover_t c;
+    openfw_cover_reset(&c, &vol);
+    assert(!openfw_cover_focus(&c, &m, 1, 0) && !m.cover_page); /* No art tree */
+    write_exfat_entry_set(g_disk + 20*512, "art", EXFAT_ATTR_DIR, 1, 3, 512);
+    write_exfat_entry_set(g_disk + 21*512, "Artist", EXFAT_ATTR_DIR, 1, 4, 512);
+    write_exfat_entry_set(g_disk + 21*512 + 96, "Flat", EXFAT_ATTR_DIR, 1, 5, 1024);
+    write_exfat_entry_set(g_disk + 22*512, "Album", EXFAT_ATTR_DIR, 1, 5, 1024);
+    /* A whole sector of deleted entries forces a resumable lookup. */
+    for (int i = 0; i < 16; i++) g_disk[23*512 + i*32] = 0x05;
+    uint8_t *file = g_disk + 24*512;
+    write_exfat_entry_set(file, "COVER.RGB", 0x20, 1, 7, 12800);
+    uint8_t *raw = g_disk + 25*512;
+    for (unsigned i = 0; i < 6400; i++) put_le16(raw + 2*i, (uint16_t)(i*2311u + 123u));
+    openfw_cover_reset(&c, &vol);
+    disk.calls = 0;
+    assert(openfw_cover_focus(&c, &m, 1, UINT32_MAX - 100));
+    assert(c.deadline < 100 && !openfw_cover_step(&c, &vol, &m, c.deadline - 1));
+    assert(!disk.calls && m.cover_page == UI_COVER_NOTE);
+    for (unsigned p = CWR_SLOT0; p <= CWR_DISPLAY; p++) memset(cwr_page(p), 0xD5, CWR_PAGE_BYTES);
+    assert(finish_cover(&c, &vol, &m) == 1 && m.cover_page == CWR_PLAYER + 1);
+    for (unsigned y = 0; y < 40; y++) {
+        for (unsigned x = 0; x < 40; x++) {
+            unsigned sum[3] = {0};
+            for (unsigned j = 0; j < 2; j++) for (unsigned i = 0; i < 2; i++) {
+                uint16_t p = (uint16_t)(((2*y + j)*80 + 2*x + i)*2311u + 123u);
+                sum[0] += p >> 11;
+                sum[1] += (p >> 5) & 63;
+                sum[2] += p & 31;
+            }
+            unsigned ref = ((sum[0]+2)/4)*2048 + ((sum[1]+2)/4)*32 + (sum[2]+2)/4;
+            const uint8_t *out = cwr_page(CWR_PLAYER) + 2*(40*y+x);
+            assert((unsigned)(out[0] + 256*out[1]) == ref);
+        }
+    }
+    for (unsigned p = CWR_SLOT0; p <= CWR_DISPLAY; p++)
+        for (unsigned i = 0; i < CWR_PAGE_BYTES; i++) assert(cwr_page(p)[i] == 0xD5);
+    int reads = disk.calls;
+    assert(!openfw_cover_focus(&c, &m, 1, 500) && !openfw_cover_step(&c, &vol, &m, 500));
+    assert(reads == disk.calls);
+    uint8_t expected[UI_COVER_BYTES];
+    memcpy(expected, cwr_page(CWR_PLAYER), sizeof(expected));
+
+    /* A new selection drops a completed frame immediately. Abandon a partial
+     * frame for a missing album, then return to the flat album. */
+    m.file_sel = 4;
+    assert(openfw_cover_focus(&c, &m, 1, 500) && m.cover_page == UI_COVER_NOTE);
+    for (int i = 0; i < 6; i++) assert(!openfw_cover_step(&c, &vol, &m, 700));
+    assert(c.offset > 0 && c.offset < 12800);
+    m.file_sel = 3;
+    assert(openfw_cover_focus(&c, &m, 1, 800));
+    assert(!finish_cover(&c, &vol, &m) && m.cover_page == UI_COVER_NOTE);
+    assert(!openfw_cover_focus(&c, &m, 1, 1800) && !c.phase);
+    m.file_sel = 4;
+    assert(openfw_cover_focus(&c, &m, 1, 1900) && finish_cover(&c, &vol, &m) == 1);
+    for (int i = 0; i < 6; i++) {
+        if (i == 2 || i == 3 || i == 4) continue;
+        m.file_sel = i;
+        openfw_cover_focus(&c, &m, 1, 2000);
+        assert(!m.cover_page && !c.phase);
+    }
+    m.file_sel = 2;
+    m.files_lib = OPENFW_LIB_BOOKS;
+    assert(!openfw_cover_focus(&c, &m, 1, 0));
+    m.files_lib = OPENFW_LIB_MUSIC;
+    m.files_is_grouped = 0;
+    assert(!openfw_cover_focus(&c, &m, 1, 0));
+    m.files_is_grouped = 1;
+    for (int i = 1; i <= reads; i++) {
+        disk.calls = 0;
+        disk.fail = i;
+        assert(openfw_cover_focus(&c, &m, 1, 0));
+        assert(!finish_cover(&c, &vol, &m) && m.cover_page == UI_COVER_NOTE);
+        assert(openfw_cover_focus(&c, &m, 0, 0) && !m.cover_page);
+    }
+    disk.fail = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        write_exfat_entry_set(file, "cover.rgb", i == 3 ? EXFAT_ATTR_DIR : 0x20, 1, 7,
+                              i == 0 ? 12799 : i == 1 ? 12801 : 12800);
+        if (i == 2) put_le64(file + 32 + 8, 12799); /* short ValidDataLength */
+        assert(openfw_cover_focus(&c, &m, 1, 0));
+        assert(!finish_cover(&c, &vol, &m) && m.cover_page == UI_COVER_NOTE);
+        openfw_cover_focus(&c, &m, 0, 0);
+    }
+
+    /* A cover copied onto a used card can span a FAT chain. Reverse all
+     * 25 one-sector clusters so no two consecutive reads are contiguous. */
+    write_exfat_entry_set(file, "cover.rgb", 0x20, 0, 31, 12800);
+    for (unsigned i = 0; i < 25; i++) {
+        unsigned cluster = 31 - i;
+        put_le32(g_disk + 16*512 + 4*cluster, i == 24 ? UINT32_MAX : cluster - 1);
+        for (unsigned j = 0; j < 256; j++)
+            put_le16(raw + (24-i)*512 + 2*j, (uint16_t)((256*i+j)*2311u + 123u));
+    }
+    assert(!exfat_mount(&vol, &dev));
+    openfw_cover_reset(&c, &vol);
+    memset(cwr_page(CWR_PLAYER), 0, UI_COVER_BYTES);
+    assert(openfw_cover_focus(&c, &m, 1, 0) && finish_cover(&c, &vol, &m) == 1);
+    assert(!memcmp(expected, cwr_page(CWR_PLAYER), sizeof(expected)));
+    printf("  [PASS] Music album cover debounce, cancellation, RGB565, page ownership and failure paths\n");
 }
 
 static void test_exfat_write(void)
@@ -2461,8 +2613,8 @@ static void test_persist_loc_v2(void)
     save.lib[OPENFW_LIB_BOOKS].item_total = 10u;
     save.lib[OPENFW_LIB_BOOKS].valid      = 1u;
 
-    snprintf(save.lib[OPENFW_LIB_MUSIC].dir, sizeof(save.lib[2].dir), "/music/Nina_Simone/Pastel_Blues");
-    snprintf(save.lib[OPENFW_LIB_MUSIC].filename, sizeof(save.lib[2].filename), "04_Sinnerman.wav");
+    snprintf(save.lib[OPENFW_LIB_MUSIC].dir, sizeof(save.lib[2].dir), "/music/Demo_Artist/Sample_Album");
+    snprintf(save.lib[OPENFW_LIB_MUSIC].filename, sizeof(save.lib[2].filename), "04_Track_One.wav");
     save.lib[OPENFW_LIB_MUSIC].resume_sec = 777u; /* must clamp to 0 */
     save.lib[OPENFW_LIB_MUSIC].item_idx   = 4u;
     save.lib[OPENFW_LIB_MUSIC].item_total = 9u;
@@ -5314,11 +5466,11 @@ static void test_m2_structs_and_entry_dir(void)
     ents[0].mark = UI_MARK_SHUFFLE;
     ents[0].parent_hdr_idx = 0xFFu;
 
-    strcpy(ents[1].filename, "Nina_Simone");
+    strcpy(ents[1].filename, "Demo_Artist");
     ents[1].is_header = 1u;
     ents[1].parent_hdr_idx = 0xFFu;
 
-    strcpy(ents[2].filename, "Pastel_Blues");
+    strcpy(ents[2].filename, "Sample_Album");
     ents[2].is_dir = 1u;
     ents[2].parent_hdr_idx = 1u;
 
@@ -5341,7 +5493,7 @@ static void test_m2_structs_and_entry_dir(void)
     openfw_entry_dir(ents, 6, "/music", "/music", 1, d, (int)sizeof(d));
     assert(strcmp(d, "") == 0);
     openfw_entry_dir(ents, 6, "/music", "/music", 2, d, (int)sizeof(d));
-    assert(strcmp(d, "/music/Nina_Simone/Pastel_Blues") == 0);
+    assert(strcmp(d, "/music/Demo_Artist/Sample_Album") == 0);
     openfw_entry_dir(ents, 6, "/music", "/music", 4, d, (int)sizeof(d));
     assert(strcmp(d, "/music/Singles") == 0);
     openfw_entry_dir(ents, 6, "/music", "/music", 5, d, (int)sizeof(d));
@@ -5364,14 +5516,14 @@ static void test_m2_structs_and_entry_dir(void)
     assert(strcmp(d, "/record") == 0);
     openfw_entry_dir(fents, 2, "", "", 1, d, (int)sizeof(d));
     assert(strcmp(d, "/record-ns") == 0);
-    openfw_entry_dir(fents, 2, "/music/Nina_Simone/Pastel_Blues", "/music", 0, d, (int)sizeof(d));
-    assert(strcmp(d, "/music/Nina_Simone/Pastel_Blues") == 0);
+    openfw_entry_dir(fents, 2, "/music/Demo_Artist/Sample_Album", "/music", 0, d, (int)sizeof(d));
+    assert(strcmp(d, "/music/Demo_Artist/Sample_Album") == 0);
 
     /* Aliasing safety: out == browse_dir and out == browse_root */
     char alias[OPENFW_MENU_DIR_CAP];
     strcpy(alias, "/music");
     openfw_entry_dir(ents, 6, alias, "/music", 2, alias, (int)sizeof(alias));
-    assert(strcmp(alias, "/music/Nina_Simone/Pastel_Blues") == 0);
+    assert(strcmp(alias, "/music/Demo_Artist/Sample_Album") == 0);
     strcpy(alias, "/music");
     openfw_entry_dir(ents, 6, alias, "/music", 4, alias, (int)sizeof(alias));
     assert(strcmp(alias, "/music/Singles") == 0);
@@ -5387,7 +5539,7 @@ static void test_m2_structs_and_entry_dir(void)
     char alias_root[OPENFW_MENU_DIR_CAP];
     strcpy(alias_root, "/music");
     openfw_entry_dir(ents, 6, "/music", alias_root, 2, alias_root, (int)sizeof(alias_root));
-    assert(strcmp(alias_root, "/music/Nina_Simone/Pastel_Blues") == 0);
+    assert(strcmp(alias_root, "/music/Demo_Artist/Sample_Album") == 0);
 
     /* ui_home_build_tiles sd_ok guard (4-tile no-SD state) */
     ui_model_t um;
@@ -5429,14 +5581,69 @@ static void test_m2_natcmp_title_strip_and_utf8(void)
     ui_file_entry_t e[3];
     char out0[64], out1[64];
 
-    /* 1. Preserve "Love Me " in "01 Love Me Do" / "02 Love Me Tender" */
+    /* Date metadata belongs in the Music card footer. Keep bare numeric
+     * titles, non-Music paths and the distinguishing volume suffix. */
+    openfw_format_browse_title(out0, 24, "/MUSIC/Artist/2026 - Name");
+    assert(!strcmp(out0, "Name"));
+    openfw_format_browse_title(out0, 24, "/music/Artist/1984");
+    assert(!strcmp(out0, "1984"));
+    openfw_format_browse_title(out0, 24, "/books/Artist/2026 - Name");
+    assert(!strcmp(out0, "2026 - Name"));
+    openfw_format_browse_title(out0, 24, "/music/Artist/2026 - Demos (Acoustic Sessions), Vol. 1");
+    openfw_format_browse_title(out1, 24, "/music/Artist/2026 - Demos (Acoustic Sessions), Vol. 2");
+    assert(!strcmp(out0, "Demos, Vol. 1") && !strcmp(out1, "Demos, Vol. 2"));
+
+    /* Some tracks repeat the album. Preserve a matching prefix if dropping
+     * it would produce a duplicate, and never change the path on disk. */
     memset(e, 0, sizeof(e));
-    strcpy(e[0].filename, "01 Love Me Do.wav");
-    strcpy(e[1].filename, "02 Love Me Tender.wav");
-    openfw_compute_title_strips(e, 2, "Beatles");
+    strcpy(e[0].filename, "01 - Album - Intro.mp3");
+    strcpy(e[1].filename, "02 - Intro.mp3");
+    strcpy(e[2].filename, "03 - Album - Finale.mp3");
+    openfw_compute_title_strips(e, 3, "2026 - Album");
+    openfw_music_titles(e, 3, "2026 - Album");
+    openfw_format_entry_title(out0, sizeof(out0), &e[0]);
+    openfw_format_entry_title(out1, sizeof(out1), &e[2]);
+    assert(!strcmp(out0, "Album - Intro") && !strcmp(out1, "Finale"));
+    assert(!strcmp(e[2].filename, "03 - Album - Finale.mp3"));
+
+    /* A repeated credit can be off screen. Keep the original display
+     * offsets so a long row and its wider player label can fit separately. */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "01 - The Touring Band - First.mp3");
+    strcpy(e[1].filename, "02 - Another Song.mp3");
+    strcpy(e[2].filename, "03 - The Touring Band - Last.mp3");
+    openfw_compute_title_strips(e, 3, "Sessions");
+    openfw_music_titles(e, 3, "Sessions");
+    assert(e[0].shared_credit && !e[1].shared_credit && e[2].shared_credit);
+    assert(e[0].title_off == 5 && e[2].title_off == 5 && !e[0].has_versions);
+    strcpy(e[1].filename, "02 - First.mp3");
+    openfw_compute_title_strips(e, 3, "Sessions");
+    openfw_music_titles(e, 3, "Sessions");
+    assert(!e[0].shared_credit && e[2].shared_credit);
+    strcpy(e[1].filename, "02 - Other Band - FIRST.mp3");
+    openfw_compute_title_strips(e, 3, "Sessions");
+    openfw_music_titles(e, 3, "Sessions");
+    assert(!e[0].shared_credit && e[2].shared_credit);
+    strcpy(e[0].filename, "01 - The Show (live 2024).mp3");
+    strcpy(e[2].filename, "03 - The Show (live 2025).mp3");
+    openfw_compute_title_strips(e, 3, "Sessions");
+    openfw_music_titles(e, 3, "Sessions");
+    assert(e[0].has_versions && !e[1].has_versions && e[2].has_versions);
+    assert(!e[0].shared_credit && !e[2].shared_credit);
+    strcpy(e[0].filename, "01 - The Show (Paris live).mp3");
+    strcpy(e[2].filename, "03 - The Show (London live).mp3");
+    openfw_compute_title_strips(e, 3, "Sessions");
+    openfw_music_titles(e, 3, "Sessions");
+    assert(!e[0].has_versions && !e[2].has_versions);
+
+    /* 1. Preserve "Take One " in "01 Take One A" / "02 Take One Final" */
+    memset(e, 0, sizeof(e));
+    strcpy(e[0].filename, "01 Take One A.wav");
+    strcpy(e[1].filename, "02 Take One Final.wav");
+    openfw_compute_title_strips(e, 2, "Artists");
     openfw_format_entry_title(out0, (int)sizeof(out0), &e[0]);
     openfw_format_entry_title(out1, (int)sizeof(out1), &e[1]);
-    assert(strcmp(out0, "Love Me Do") == 0 && strcmp(out1, "Love Me Tender") == 0);
+    assert(strcmp(out0, "Take One A") == 0 && strcmp(out1, "Take One Final") == 0);
 
     /* 2. Preserve "Chapter 1" / "Chapter 2" (no bare digits!) */
     memset(e, 0, sizeof(e));
@@ -5625,6 +5832,10 @@ static void test_folder_scan_windows(void)
     assert(openfw_scan_folder(&vol, &dir, "/order", rows, locs, 2, hashes, 2, &scan, NULL) == 0);
     assert(scan.count == 2 && scan.truncated == 1);
     assert(strcmp(rows[0].filename, "1.wav") == 0 && strcmp(rows[1].filename, "2.p.wav") == 0);
+    assert(openfw_scan_shuffle_track(&vol, &dir, "", 1, rows, locs, 2, &slot, NULL));
+    assert(slot == 1 && strcmp(rows[slot].filename, "2.p.wav") == 0);
+    assert(openfw_scan_shuffle_track(&vol, &dir, "", 2, rows, locs, 2, &slot, NULL));
+    assert(slot == 0 && strcmp(rows[slot].filename, "2.wav") == 0);
 
     /* Bug #15b: Mixed-format same-stem .m4a + .wav are distinct tracks, never collapsed as WAV/MP3 companions. */
     assert(exfat_mkdir(&vol, "mixed") == 0);
@@ -5687,6 +5898,26 @@ static void test_library_lookup(void)
     assert(ent.is_dir && ent.first_cluster == album.first_cluster && ent.size == album.size);
     assert(openfw_find_music_album(&vol, 0, 1, &ent, path, sizeof(path), artist, sizeof(artist), NULL));
     assert(!strcmp(path, "/music") && !strcmp(artist, "Loose tracks"));
+
+    /* Two four-row windows in an MP3-only album need at most three walks,
+     * including the once-per-selection check for WAV companions. */
+    for (int i = 9; i >= 1; i--) {
+        char name[] = "0.mp3";
+        name[0] += i;
+        create_dummy_file_ts(&vol, "/music/The_Artist/Album", name, &dt, 144);
+    }
+    assert(exfat_find_path(&vol, "/music/The_Artist/Album", &album) == 0);
+    list_ctx_t entries = {0};
+    sd.read_calls = 0u;
+    assert(exfat_list_dir_entry(&vol, &album, test_list_cb, &entries) == 0 && entries.count == 9);
+    uint32_t walk_reads = sd.read_calls;
+    ui_file_entry_t rows[4];
+    openfw_wav_loc_t locs[4];
+    int slot;
+    sd.read_calls = 0u;
+    assert(openfw_scan_shuffle_track(&vol, &album, "", 7, rows, locs, 4, &slot, NULL));
+    assert(slot == 3 && !strcmp(rows[slot].filename, "8.mp3"));
+    assert(sd.read_calls > 0u && sd.read_calls <= 3u * walk_reads);
     free(disk);
 }
 
@@ -5826,17 +6057,17 @@ static void test_m2_2level_scan_and_merged_files(void)
     assert(items[4].mark == UI_MARK_DONE && items[4].unplayed == 0u);
 
     /* 4. /music 2-level scan (Shuffle all at row 0, Artists A-Z, Other + Loose tracks last) */
-    assert(test_mkdir_in(&vol, "/music", "Nina_Simone") == 0);
-    assert(test_mkdir_in(&vol, "/music/Nina_Simone", "Pastel_Blues") == 0);
-    assert(test_mkdir_in(&vol, "/music", "Bach") == 0);
-    assert(test_mkdir_in(&vol, "/music/Bach", "Goldberg") == 0);
+    assert(test_mkdir_in(&vol, "/music", "Demo_Artist") == 0);
+    assert(test_mkdir_in(&vol, "/music/Demo_Artist", "Sample_Album") == 0);
+    assert(test_mkdir_in(&vol, "/music", "Band") == 0);
+    assert(test_mkdir_in(&vol, "/music/Band", "Practice") == 0);
     assert(test_mkdir_in(&vol, "/music", "Singles") == 0);
     assert(test_mkdir_in(&vol, "/music", "DocsOnly") == 0);
-    create_dummy_file_ts(&vol, "/music/Nina_Simone/Pastel_Blues", "01 Sinnerman.wav", &dt_sub, 128u);
-    create_dummy_file_ts(&vol, "/music/Nina_Simone/Pastel_Blues", "02 Trouble.wav", &dt_sub, 128u);
-    create_dummy_file_ts(&vol, "/music/Nina_Simone/Pastel_Blues", "03 Mood.wav", &dt_sub, 128u);
-    create_dummy_file_ts(&vol, "/music/Bach/Goldberg", "01 Aria.wav", &dt_sub, 128u);
-    create_dummy_file_ts(&vol, "/music/Bach/Goldberg", "02 Var1.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Demo_Artist/Sample_Album", "01 Track One.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Demo_Artist/Sample_Album", "02 Midway.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Demo_Artist/Sample_Album", "03 End.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Band/Practice", "01 Take.wav", &dt_sub, 128u);
+    create_dummy_file_ts(&vol, "/music/Band/Practice", "02 Mix1.wav", &dt_sub, 128u);
     create_dummy_file_ts(&vol, "/music/Singles", "Hit.wav", &dt_sub, 128u);
     create_dummy_file_ts(&vol, "/music/DocsOnly", "README.html", &dt_sub, 64u);
     create_dummy_file_ts(&vol, "/music", "Jam1.wav", &dt_sub, 128u);
@@ -5853,10 +6084,10 @@ static void test_m2_2level_scan_and_merged_files(void)
                                       m_trk, NULL, NULL);
     assert(mc == 8);
     assert(items[0].mark == UI_MARK_SHUFFLE && strcmp(items[0].filename, "Shuffle all") == 0 && items[0].duration_sec == 8u);
-    assert(items[1].is_header && strcmp(items[1].filename, "Bach") == 0);
-    assert(strcmp(items[2].filename, "Goldberg") == 0 && items[2].parent_hdr_idx == 1u);
-    assert(items[3].is_header && strcmp(items[3].filename, "Nina_Simone") == 0);
-    assert(strcmp(items[4].filename, "Pastel_Blues") == 0 && items[4].parent_hdr_idx == 3u);
+    assert(items[1].is_header && strcmp(items[1].filename, "Band") == 0);
+    assert(strcmp(items[2].filename, "Practice") == 0 && items[2].parent_hdr_idx == 1u);
+    assert(items[3].is_header && strcmp(items[3].filename, "Demo_Artist") == 0);
+    assert(strcmp(items[4].filename, "Sample_Album") == 0 && items[4].parent_hdr_idx == 3u);
     assert(items[5].is_header && strcmp(items[5].filename, "Other") == 0);
     assert(strcmp(items[6].filename, "Singles") == 0 && items[6].parent_hdr_idx == 0xFFu);
     assert(items[7].loose_root && strcmp(items[7].filename, "Loose tracks") == 0);
@@ -8689,6 +8920,7 @@ int main(int argc, char **argv)
     test_cwx_engine();
     test_cwr_scrub();
     test_exfat();
+    test_album_cover();
     test_exfat_write();
     test_exfat_eod_sector_boundary();
     test_exfat_remount_cache_invalidation();

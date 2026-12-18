@@ -465,6 +465,7 @@ static int tr_wrap_next_line(cwx_tr_pager_t *p, cwx_tr_line_t *ln)
         uint32_t wlen = (uint32_t)w.text_len;
         uint32_t wpx  = cwx_measure_md_px(w.text, wlen);
         uint32_t need_sp = (ln->word_count > 0u) ? 1u : 0u;
+        if (!need_sp) ln->overwide = wpx > p->max_w_px;
 
         if (ln->word_count > 0u) {
             int spk_break = ((w.flags & CWX_FLAG_TURN_START) != 0u ||
@@ -755,6 +756,7 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
             out->lines[s].speaker_color = src->speaker_color;
             out->lines[s].speaker_idx   = src->speaker_idx;
             out->lines[s].turn_start    = src->turn_start;
+            out->lines[s].overwide      = src->overwide;
             cwx_str_copy_cap(out->lines[s].text, CWX_TR_LINE_CAP, src->text);
         }
     }
@@ -792,18 +794,18 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
     return 1;
 }
 
-/* Playback, the Settings headset probe and the USB experiment runner are mutually
- * exclusive. Borrow their output area; a prepared track supersedes undumped output.
+/* The Music browser, playback, Settings headset probe and USB experiment runner
+ * are mutually exclusive. Display data supersedes undumped experiment output.
  * The two IPC copies obey the exact same ownership as their ui_model_t slots.
  * The display copy survives slot release for LVGL animation/late invalidation. */
 uint8_t *cwr_page(unsigned page)
 {
 #if defined(OPENFW_HOST_MMIO) || !defined(__arm__)
-    static uint8_t g_exp_out[16384];
+    static uint8_t g_exp_out[16384] __attribute__((aligned(4)));
 #else
     extern uint8_t g_exp_out[16384];
 #endif
-    _Static_assert(4 * CWR_PAGE_BYTES <= sizeof(g_exp_out), "CWR pages exceed output area");
+    _Static_assert(CWR_IO * CWR_PAGE_BYTES + CWR_IO_BYTES <= sizeof(g_exp_out), "display pages exceed output area");
     return g_exp_out + page * CWR_PAGE_BYTES;
 }
 

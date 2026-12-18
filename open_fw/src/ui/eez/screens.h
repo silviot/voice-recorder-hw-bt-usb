@@ -25,7 +25,8 @@ enum ScreensEnum {
     SCREEN_ID_CHARGE = 14,
     SCREEN_ID_POWER = 15,
     SCREEN_ID_OFF = 16,
-    _SCREEN_ID_LAST = 16,
+    SCREEN_ID_ALBUM = 17,
+    _SCREEN_ID_LAST = 17,
 };
 
 typedef struct _objects_t {
@@ -45,6 +46,7 @@ typedef struct _objects_t {
     lv_obj_t *charge;
     lv_obj_t *power;
     lv_obj_t *off;
+    lv_obj_t *album;
     lv_obj_t *home_bar;
     lv_obj_t *home_bar_ic;
     lv_obj_t *home_bar_l;
@@ -338,6 +340,21 @@ typedef struct _objects_t {
     lv_obj_t *pwr_title;
     lv_obj_t *pwr_hold_bar;
     lv_obj_t *pwr_sub;
+    lv_obj_t *album_bar;
+    lv_obj_t *album_bar_ic;
+    lv_obj_t *album_bar_l;
+    lv_obj_t *album_bar_sub;
+    lv_obj_t *album_bar_r;
+    lv_obj_t *album_bar_hp;
+    lv_obj_t *album_batt;
+    lv_obj_t *album_batt_fill;
+    lv_obj_t *album_batt_nub;
+    lv_obj_t *album_cover;
+    lv_obj_t *album_note;
+    lv_obj_t *album_line_0;
+    lv_obj_t *album_line_1;
+    lv_obj_t *album_line_2;
+    lv_obj_t *album_footer;
 } objects_t;
 
 extern objects_t objects;
@@ -390,6 +407,9 @@ void tick_screen_power(void);
 void create_screen_off(void);
 void delete_screen_off(void);
 void tick_screen_off(void);
+void create_screen_album(void);
+void delete_screen_album(void);
+void tick_screen_album(void);
 
 void create_screen_by_id(enum ScreensEnum screenId);
 void delete_screen_by_id(enum ScreensEnum screenId);

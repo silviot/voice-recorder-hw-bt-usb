@@ -83,7 +83,7 @@ int main(void)
     m.books_resume_idx   = 3u;
     m.books_resume_total = 10u;
 
-    snprintf(m.music_resume_title, sizeof(m.music_resume_title), "Kind of Blue");
+    snprintf(m.music_resume_title, sizeof(m.music_resume_title), "Live Set 01");
     m.music_resume_idx     = 3u;
     m.music_resume_total   = 5u;
     m.music_resume_shuffle = 0u;
@@ -123,6 +123,7 @@ int main(void)
     g[2].is_dir = 1u; g[2].mark = 0u; g[2].parent_hdr_idx = 0u;
     m.files = g; m.file_count = 3; m.files_cap = 3; m.file_sel = 2; m.file_scroll = 0;
     m.files_is_grouped = 1u;
+    m.files_lib = OPENFW_LIB_BOOKS;
     snprintf(m.files_title, sizeof(m.files_title), "Books");
     render_and_pump(UI_SCR_FILES, &m);
     char grp_sub[32], grp_r0[32], grp_r1[32];
@@ -141,6 +142,7 @@ int main(void)
     ui_model_t m_foot = m;
     m_foot.files = ch_arr; m_foot.file_count = 1; m_foot.files_cap = 1; m_foot.file_sel = 0; m_foot.file_scroll = 0;
     m_foot.files_is_grouped = 0u;
+    m_foot.files_lib = OPENFW_LIB_BOOKS;
     snprintf(m_foot.files_title, sizeof(m_foot.files_title), "Book");
     render_and_pump(UI_SCR_FILES, &m_foot);
     char foot_short[64];
@@ -164,6 +166,7 @@ int main(void)
     m.play_item_idx   = 3u;
     m.play_item_total = 10u;
     snprintf(m.play_ctx_tag, sizeof(m.play_ctx_tag), "3/10");
+    m.play_lib = OPENFW_LIB_BOOKS;
     snprintf(m.play_ctx_title, sizeof(m.play_ctx_title), "Jekyll Hyde");
     render_and_pump(UI_SCR_PLAYER, &m);
     char pb_l[48], pb_l2[48], pb_foot[64];
@@ -240,8 +243,9 @@ int main(void)
     m.play_item_idx   = 0u;
     m.play_item_total = 248u;
     snprintf(m.play_ctx_tag, sizeof(m.play_ctx_tag), "\xEE\x80\x85");
-    snprintf(m.play_ctx_title, sizeof(m.play_ctx_title), "Nina Simone");
-    snprintf(m.play_file.filename, sizeof(m.play_file.filename), "Sinnerman");
+    m.play_lib = OPENFW_LIB_MUSIC;
+    snprintf(m.play_ctx_title, sizeof(m.play_ctx_title), "Demo Artist");
+    snprintf(m.play_file.filename, sizeof(m.play_file.filename), "Track One");
     render_and_pump(UI_SCR_PLAYER, &m);
     char shuf_l[48], shuf_l2[48], shuf_foot[64];
     snprintf(shuf_l, sizeof(shuf_l), "%s", lv_label_get_text(objects.play_bar_l));

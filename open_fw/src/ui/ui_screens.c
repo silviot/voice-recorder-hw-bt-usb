@@ -13,6 +13,7 @@
 #include "board_config.h"
 #include "openfw.h"
 #include "openfw_ui.h"
+#include "openfw_browse_list.h"
 #include "ui_port.h"
 #include "ui_theme.h"
 #include "eez/ui.h"
@@ -624,6 +625,7 @@ static void bind_status_bar_ex(lv_obj_t *bar, lv_obj_t *ic, lv_obj_t *lbl, lv_ob
             const char *glyph = ui_icon_glyph(icon);
             int32_t ic_w = lv_text_get_width(glyph, (uint32_t)lv_strlen(glyph), &ui_font_sm, 0);
             set_hidden(ic, false);
+            set_changed_y(ic, icon == UI_ICON_MUSIC || icon == UI_ICON_BOOK || icon == UI_ICON_FILES ? 0 : -1);
             set_changed_width(ic, ic_w + 2);
             set_changed_text(ic, glyph);
             set_changed_text_color(ic, ui_color_from_rgb565(icon565));
@@ -1104,6 +1106,20 @@ static void bind_home_detail(const ui_model_t *m, ui_home_tile_id_t tile_id,
     set_changed_text_color(detail, lv_color_hex(col2));
 }
 
+typedef struct {
+    uint16_t bg, ink;
+    ui_icon_t icon;
+} library_style_t;
+
+static library_style_t library_style(uint8_t lib)
+{
+    switch (lib) {
+    case OPENFW_LIB_MUSIC: return (library_style_t){ UI_COL_MUSIC_BG, UI_COL_MUSIC, UI_ICON_MUSIC };
+    case OPENFW_LIB_BOOKS: return (library_style_t){ UI_COL_BOOKS_BG, UI_COL_BOOKS, UI_ICON_BOOK };
+    default:               return (library_style_t){ UI_COL_FILES_BG, UI_COL_FILES, UI_ICON_FILES };
+    }
+}
+
 static void bind_home(const ui_model_t *m, bool entering)
 {
     uint8_t lang = m->cfg.lang;
@@ -1184,12 +1200,18 @@ static void bind_home(const ui_model_t *m, bool entering)
     }
 
     if (entering || layout_changed || focus != s_home_prev_focus) {
+        /* Tile identity is stable even when an empty library drops out of the strip. */
+        static const uint32_t fills[] = { UI_HEX_TILE, UI_HEX_FILES_BG, UI_HEX_BOOKS_BG,
+                                          UI_HEX_MUSIC_BG, UI_HEX_TILE, UI_HEX_BT_BG };
+        static const uint32_t inks[] = { UI_HEX_TEXT, UI_HEX_FILES, UI_HEX_BOOKS,
+                                         UI_HEX_MUSIC, UI_HEX_DIM, UI_HEX_BT };
         for (uint8_t i = 0u; i < n_tiles; i++) {
-            bool selected = (i == focus);
-            set_changed_bg_color(tiles[i], lv_color_hex(selected ? UI_HEX_PILL : UI_HEX_TILE));
-            lv_color_t ink = lv_color_hex(selected ? UI_HEX_TEXT : UI_HEX_DIM);
-            set_changed_text_color(ics[i], ink);
-            set_changed_text_color(lbls[i], ink);
+            uint8_t id = tile_ids[i];
+            set_changed_bg_color(tiles[i], lv_color_hex(fills[id]));
+            set_changed_text_color(ics[i], lv_color_hex(inks[id]));
+            lv_obj_set_style_outline_color(tiles[i], lv_color_hex(UI_HEX_FOCUS), 0);
+            lv_obj_set_style_outline_pad(tiles[i], -1, 0);
+            lv_obj_set_style_outline_width(tiles[i], i == focus ? 1 : 0, 0);
         }
 
         lv_obj_t *strip = objects.home_strip;
@@ -1211,8 +1233,6 @@ static void bind_home(const ui_model_t *m, bool entering)
         }
         s_home_prev_focus = focus;
 
-        set_changed_y(objects.home_focus_mark, 27);
-        set_changed_height(objects.home_focus_mark, 2);
         if (entering || layout_changed) {
             int32_t mx, mw;
             home_mark_geom_for_tile(focus, &mx, &mw);
@@ -1231,7 +1251,7 @@ static void bind_home(const ui_model_t *m, bool entering)
         int32_t sync_x = (int32_t)s_home_tx[sync_idx];
         int32_t sync_w = (int32_t)s_home_tw[sync_idx];
         bool sync_sel = (focus == sync_idx);
-        uint32_t ic_col = sync_sel ? UI_HEX_TEXT : UI_HEX_DIM;
+        uint32_t ic_col = UI_HEX_BT;
         int32_t ic_y = 7;
         bool show_bar = false;
         bool show_pip = false;
@@ -1506,6 +1526,142 @@ static int same_stem_ci(const char *a, const char *b)
 #define ROW_HDR_Y   1
 #define ROW_HDR_H   16
 
+static const ui_file_entry_t *focused_album(const ui_model_t *m)
+{
+    if (!m->cover_page || m->files_lib != OPENFW_LIB_MUSIC || !m->files_is_grouped ||
+        !m->files || m->file_sel < 0 || m->file_sel >= m->file_count) return NULL;
+    int rel = m->file_sel - m->files_offset;
+    if (rel < 0 || (m->files_cap > 0 && rel >= m->files_cap)) return NULL;
+    const ui_file_entry_t *e = &m->files[rel];
+    return e->is_dir && !e->loose_root && !e->is_header && e->mark != UI_MARK_SHUFFLE ? e : NULL;
+}
+
+static void bind_cover(uint8_t page)
+{
+    bool ready = page > 0 && page <= CWR_DISPLAY;
+    set_hidden(objects.album_note, ready);
+    set_hidden(objects.album_cover, !ready);
+    if (!ready) return;
+
+    /* A later LVGL refresh can outlive the IPC slot and even the CPU0
+     * producer. The display copy belongs exclusively to this screen. */
+    static lv_image_dsc_t image = {
+        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                    .w = UI_COVER_SIDE, .h = UI_COVER_SIDE, .stride = UI_COVER_SIDE * 2 },
+        .data_size = UI_COVER_BYTES
+    };
+    const uint8_t *src = cwr_page(page - 1);
+    uint8_t *dst = cwr_page(CWR_DISPLAY);
+    if (lv_memcmp(dst, src, UI_COVER_BYTES)) {
+        lv_memcpy(dst, src, UI_COVER_BYTES);
+        lv_obj_invalidate(objects.album_cover);
+    }
+    if (lv_image_get_src(objects.album_cover) != &image) {
+        image.data = dst;
+        lv_image_set_src(objects.album_cover, &image);
+    }
+}
+
+/* The md line box is 20 px high. The letters fit a 17 px baseline pitch,
+ * just as in the three-row list. Break at spaces or a whole UTF-8 character. */
+static void bind_album_title(const char *title)
+{
+    lv_obj_t *lines[] = { objects.album_line_0, objects.album_line_1, objects.album_line_2 };
+    int width = lv_obj_get_style_width(lines[0], LV_PART_MAIN);
+    int count = 0;
+    while (*title && count < 3) {
+        char line[68];
+        int n = 0, space = 0;
+        while (title[n]) {
+            int next = n + utf8_char_bytes(title + n);
+            if (lv_text_get_width(title, (uint32_t)next, &ui_font_md, 0) > width) break;
+            if (title[n] == ' ') space = n;
+            n = next;
+        }
+        if (count == 2 || !n) {
+            trunc_utf8_px(line, sizeof(line), title, width, &ui_font_md);
+            set_changed_text(lines[count++], line);
+            break;
+        }
+        if (title[n] && title[n] != ' ' && space) n = space;
+        lv_memcpy(line, title, (size_t)n);
+        line[n] = '\0';
+        set_changed_text(lines[count++], line);
+        title += n;
+        while (*title == ' ') title++;
+    }
+    for (int i = 0; i < 3; i++) {
+        set_hidden(lines[i], i >= count);
+        if (i < count) set_changed_y(lines[i], 13 + (3 - count) * 8 + i * 17);
+    }
+}
+
+static void bind_album(const ui_model_t *m)
+{
+    const ui_file_entry_t *e = focused_album(m);
+    uint8_t lang = m->cfg.lang;
+    char pos[16], title[64], count[32], foot[80];
+    lv_snprintf(pos, sizeof(pos), "%u/%u", (unsigned)m->file_sel_ord, (unsigned)m->file_sel_total);
+    int hide_clock = !m->hp_plugged &&
+                     text_w(m->files_title, &ui_font_sm) + text_w(pos, &ui_font_sm) + 22 > status_max_x(m, 0, 0);
+    bind_status_bar(objects.album_bar, objects.album_bar_ic, objects.album_bar_l, objects.album_bar_sub,
+                    objects.album_bar_r, objects.album_bar_hp, objects.album_batt,
+                    objects.album_batt_fill, objects.album_batt_nub, m, UI_COL_MUSIC_BG, UI_COL_TEXT,
+                    e->mark == UI_MARK_PLAY ? UI_ICON_PLAY : UI_ICON_MUSIC, UI_COL_MUSIC,
+                    m->files_title, pos, NULL, hide_clock);
+    bind_cover(m->cover_page);
+    const char *name = openfw_album_title(e->filename);
+    clean_copy_name(title, sizeof(title), name, (int)lv_strlen(name));
+    bind_album_title(title[0] ? title : name);
+
+    char year[10] = "";
+    if (name != e->filename) lv_snprintf(year, sizeof(year), "%.4s · ", e->filename);
+    const char *open = ui_tr_lang(lang, UI_STR_OPEN);
+    if (e->duration_sec) {
+        format_count(count, sizeof(count), lang, UI_NOUN_TRACK, e->duration_sec);
+        lv_snprintf(foot, sizeof(foot), "%s%s · OK %s", year, count, open);
+        if (text_w(foot, &ui_font_sm) > 154)
+            lv_snprintf(foot, sizeof(foot), "%s%s · OK", year, count);
+        if (text_w(foot, &ui_font_sm) > 154)
+            lv_snprintf(foot, sizeof(foot), "%s%u · OK", year, (unsigned)e->duration_sec);
+    } else {
+        lv_snprintf(foot, sizeof(foot), "%sOK %s", year, open);
+    }
+    set_changed_text(objects.album_footer, foot);
+}
+
+/* Prefer the song over a repeated artist credit. For multiple takes keep
+ * the last word of the version visible even when the middle has to go. */
+static void fit_music_title(char *title, int cap, const ui_file_entry_t *f, int width)
+{
+    if ((!f->shared_credit && !f->has_versions) || text_w(title, &ui_font_md) <= width) return;
+    for (int i = 1; title[i]; i++) {
+        if (title[i] != ' ') continue;
+        if (f->shared_credit && title[i + 1] == '-' && title[i + 2] == ' ' && title[i + 3]) {
+            lv_memmove(title, title + i + 3, lv_strlen(title + i + 3) + 1);
+            return;
+        }
+        if (!f->has_versions || title[i + 1] != '(') continue;
+        int end = (int)lv_strlen(title);
+        if (title[end - 1] != ')') return;
+        int last = end - 1;
+        while (last > i + 2 && title[last - 1] != ' ') last--;
+        int len = end - 1 - last;
+        if (!len || len + 5 >= cap) return;
+        char tail[64];
+        lv_snprintf(tail, sizeof(tail), "%.*s", len, title + last);
+        int avail = width - text_w(tail, &ui_font_md) - text_w(" ", &ui_font_md);
+        if (avail < 48) return;
+        title[i] = '\0';
+        char head[64];
+        trunc_utf8_px(head, cap - len - 1, title, avail, &ui_font_md);
+        const char *sep = text_w(head, &ui_font_md) + text_w("· ", &ui_font_md) <= avail &&
+                          (int)lv_strlen(head) + 5 + len <= cap ? " · " : " ";
+        lv_snprintf(title, cap, "%s%s%s", head, sep, tail);
+        return;
+    }
+}
+
 static void bind_files(const ui_model_t *m)
 {
     uint8_t lang = m->cfg.lang;
@@ -1515,6 +1671,7 @@ static void bind_files(const ui_model_t *m)
 
     bool is_grouped_root = (m->files_is_grouped != 0u);
     bool is_library      = (is_grouped_root || m->files_title[0] != '\0');
+    library_style_t style = library_style(m->files_lib);
 
     int sel_n = sel_disp + 1;
     int total = m->file_count;
@@ -1544,11 +1701,13 @@ static void bind_files(const ui_model_t *m)
                           : ui_tr_lang(lang, UI_STR_FILES);
     char sub[24];
     lv_snprintf(sub, sizeof(sub), (total >= 100) ? "%d/%d" : "%d / %d", sel_n, total);
+    int music = m->files_lib == OPENFW_LIB_MUSIC;
+    int hide_clock = music && !m->hp_plugged &&
+                     text_w(bar_title, &ui_font_sm) + text_w(sub, &ui_font_sm) + 22 > status_max_x(m, 0, 0);
     bind_status_bar(objects.files_bar, objects.files_bar_ic, objects.files_bar_l, objects.files_bar_sub,
                     objects.files_bar_r, objects.files_bar_hp, objects.files_batt,
                     objects.files_batt_fill, objects.files_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT,
-                    bar_title, sub, NULL, 0);
+                    m, style.bg, UI_COL_TEXT, style.icon, style.ink, bar_title, sub, NULL, hide_clock);
 
     if (!is_library) {
         set_changed_text(objects.files_footer, ui_tr_lang(lang, UI_STR_FILES_FOOTER));
@@ -1591,10 +1750,7 @@ static void bind_files(const ui_model_t *m)
                     }
                 } else if (sf->duration_sec > 0u) {
                     char cnt_s[32];
-                    bool is_books = str_eq_ci_local(m->files_title, ui_tr_lang(lang, UI_STR_AUDIOBOOKS)) ||
-                                    str_eq_ci_local(m->files_title, ui_tr_lang(lang, UI_STR_TILE_BOOKS)) ||
-                                    str_eq_ci_local(m->files_title, "Books");
-                    format_count(cnt_s, sizeof(cnt_s), lang, is_books ? UI_NOUN_CHAPTER : UI_NOUN_TRACK,
+                    format_count(cnt_s, sizeof(cnt_s), lang, m->files_lib == OPENFW_LIB_BOOKS ? UI_NOUN_CHAPTER : UI_NOUN_TRACK,
                                  sf->duration_sec);
                     lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), cnt_s);
                     if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
@@ -1672,7 +1828,7 @@ static void bind_files(const ui_model_t *m)
             set_changed_width(names[r], 134);
             set_changed_height(names[r], ROW_HDR_H);
             set_changed_text(names[r], hdr_lbl);
-            set_changed_text_color(names[r], lv_color_hex(UI_HEX_DIM));
+            set_changed_text_color(names[r], ui_color_from_rgb565(style.ink));
 
             int32_t hw = lv_text_get_width(hdr_lbl, (uint32_t)lv_strlen(hdr_lbl), &ui_font_sm, 0);
             int32_t rx = 3 + hw + 5;
@@ -1706,27 +1862,21 @@ static void bind_files(const ui_model_t *m)
             set_hidden(badges[r], true);
             set_hidden(durs[r], true);
 
-            if (f->mark == UI_MARK_PLAY) {
-                set_hidden(marks[r], false);
-                set_changed_text(marks[r], ui_icon_glyph(UI_ICON_PLAY));
-                set_changed_text_color(marks[r], lv_color_hex(UI_HEX_TEXT));
-            } else if (f->mark == UI_MARK_DONE) {
-                set_hidden(marks[r], false);
-                set_changed_text(marks[r], ui_icon_glyph(UI_ICON_CHECK));
-                set_changed_text_color(marks[r], lv_color_hex(sel ? UI_HEX_DIM_SEL : UI_HEX_MUTE));
-            } else if (f->mark == UI_MARK_SHUFFLE) {
-                set_hidden(marks[r], false);
-                set_changed_text(marks[r], ui_icon_glyph(UI_ICON_SHUFFLE));
-                set_changed_text_color(marks[r], lv_color_hex(UI_HEX_TEXT));
-            } else {
-                set_hidden(marks[r], true);
+            set_hidden(marks[r], f->mark == UI_MARK_NONE);
+            if (f->mark != UI_MARK_NONE) {
+                ui_icon_t mark = f->mark == UI_MARK_PLAY ? UI_ICON_PLAY :
+                                 f->mark == UI_MARK_DONE ? UI_ICON_CHECK : UI_ICON_SHUFFLE;
+                set_changed_text(marks[r], ui_icon_glyph(mark));
+                set_changed_text_color(marks[r], sel ? lv_color_hex(UI_HEX_BLACK) : ui_color_from_rgb565(style.ink));
             }
 
-            set_changed_x(names[r], 12);
-            set_changed_width(names[r], 134);
+            bool wide = music && f->mark == UI_MARK_NONE;
+            set_changed_x(names[r], wide ? 5 : 12);
+            set_changed_width(names[r], wide ? 143 : 134);
+            if (music) fit_music_title(dt_lbl, sizeof(dt_lbl), f, wide ? 143 : 134);
             set_changed_text(names[r], dt_lbl);
-            set_changed_text_color(names[r],
-                                   lv_color_hex((f->mark == UI_MARK_DONE && !sel) ? UI_HEX_DIM : UI_HEX_TEXT));
+            set_changed_text_color(names[r], lv_color_hex(sel ? UI_HEX_BLACK :
+                                   (music || f->mark == UI_MARK_DONE) ? UI_HEX_DIM : UI_HEX_TEXT));
             continue;
         }
 
@@ -1734,10 +1884,11 @@ static void bind_files(const ui_model_t *m)
         set_hidden(dots[r], false);
         set_hidden(durs[r], false);
         set_changed_x(names[r], 12);
-        set_changed_text_color(names[r], lv_color_hex(UI_HEX_TEXT));
+        set_changed_text_color(names[r], lv_color_hex(sel ? UI_HEX_BLACK : UI_HEX_TEXT));
 
         /* Folders already have a direction arrow. The dot means unplayed audio. */
         set_changed_bg_opa(dots[r], !f->is_dir && f->unplayed ? LV_OPA_COVER : LV_OPA_TRANSP);
+        set_changed_bg_color(dots[r], lv_color_hex(sel ? UI_HEX_BLACK : UI_HEX_FILES));
 
         char dur[16];
         if (f->is_dir) {
@@ -1755,16 +1906,16 @@ static void bind_files(const ui_model_t *m)
             show_badge = true;
             set_hidden(badges[r], false);
             set_changed_text(badges[r], "T");
-            set_changed_bg_color(badges[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_PILL));
-            set_changed_text_color(badges[r], lv_color_hex(sel ? UI_HEX_PILL : UI_HEX_TEXT));
+            set_changed_bg_color(badges[r], lv_color_hex(UI_HEX_FILES_BG));
+            set_changed_text_color(badges[r], lv_color_hex(UI_HEX_TEXT));
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         } else if (!f->is_dir && f->in_record_dir && is_generic_recording_name(f->filename)) {
             if (m->bt_bg_state == UI_BT_BG_XFER && same_stem_ci(f->filename, m->bt_xfer_name)) {
                 show_badge = true;
                 set_hidden(badges[r], false);
                 set_changed_text(badges[r], m->bt_xfer_up ? "\xE2\x96\xB2" : "\xE2\x96\xBC");
-                set_changed_bg_color(badges[r], lv_color_hex(UI_HEX_TEXT));
-                set_changed_text_color(badges[r], lv_color_hex(UI_HEX_BLACK));
+                set_changed_bg_color(badges[r], lv_color_hex(UI_HEX_BT_BG));
+                set_changed_text_color(badges[r], lv_color_hex(UI_HEX_TEXT));
             } else if (m->bt_auto_sync && (m->bt_bg_state != UI_BT_BG_OFF || m->bt_unsynced_count > 0u)) {
                 int live = m->bt_bg_state != UI_BT_BG_OFF;
                 show_badge = true;
@@ -1797,7 +1948,7 @@ static void bind_files(const ui_model_t *m)
         set_changed_width(durs[r], dur_w);
         set_changed_text(names[r], dt_lbl);
         set_changed_text(durs[r], dur);
-        set_changed_text_color(durs[r], lv_color_hex(sel ? UI_HEX_TEXT : UI_HEX_DIM));
+        set_changed_text_color(durs[r], lv_color_hex(sel ? UI_HEX_BLACK : UI_HEX_DIM));
     }
     bind_row_focus(objects.files_focus_mark, focused);
     bind_scrollbar(objects.files_scroll_thumb, m->file_count, m->file_scroll, 3, 50);
@@ -2167,9 +2318,17 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
     int prepared = m->play_has_transcript == 1 && m->tr_page && m->tr_page <= CWR_DISPLAY &&
                    m->tr_active_slot >= 1 && m->tr_active_slot <= 4 &&
                    m->tr_lines[m->tr_active_slot].line_id >= 0 && m->tr_spoken_len <= CWX_TR_MAX_WPL;
-    const lv_font_t *font = prepared ? &tile_font : &ui_font_md;
-    for (unsigned i = 0; i < CWX_TR_VIEW_LINES; i++) set_changed_text_font(lines[i], font);
-    set_changed_text_font(objects.ptr_curr_upcoming, font);
+    /* A single timed syllable can exceed a line. Keep its highlight and both
+     * halves of its text on the same baseline. All other words stay full size. */
+    const lv_font_t *active_font = &ui_font_md;
+    for (int i = 0; i < (int)CWX_TR_VIEW_LINES; i++) {
+        bool small = !prepared && m->play_has_transcript == 1 && m->tr_lines[i].overwide;
+        const lv_font_t *font = prepared ? &tile_font : small ? &ui_font_sm : &ui_font_md;
+        set_changed_text_font(lines[i], font);
+        set_changed_y(lines[i], i * TR_ROW_H + (small ? 2 : 0));
+        if (i == m->tr_active_slot) active_font = font;
+    }
+    set_changed_text_font(objects.ptr_curr_upcoming, active_font);
     if (prepared) bind_masks(m, lines);
     if (m->play_has_transcript == 2) {
         for (int i = 0; i < (int)CWX_TR_VIEW_LINES; i++) {
@@ -2240,11 +2399,11 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
 
             if (split < tlen && objects.ptr_curr_upcoming) {
                 int32_t spoken_w = (split > 0u)
-                    ? lv_text_get_width(spoken_buf, (uint32_t)split, &ui_font_md, 0)
+                    ? lv_text_get_width(spoken_buf, (uint32_t)split, active_font, 0)
                     : 0;
                 if (spoken_w < 152) {
                     set_changed_x(objects.ptr_curr_upcoming, 6 + spoken_w);
-                    set_changed_y(objects.ptr_curr_upcoming, i * TR_ROW_H);
+                    set_changed_y(objects.ptr_curr_upcoming, i * TR_ROW_H + (active_font == &ui_font_sm ? 2 : 0));
                     set_changed_width(objects.ptr_curr_upcoming, 152 - spoken_w);
                     set_changed_text(objects.ptr_curr_upcoming, sl->text + split);
                     set_hidden(objects.ptr_curr_upcoming, false);
@@ -2276,9 +2435,9 @@ static void bind_player_tr(const ui_model_t *m, bool entering, uint32_t text_pos
 
         if (wl > 0u) {
             int32_t wx = prepared ? (int32_t)ws : (ws > 0u)
-                       ? lv_text_get_width(asl->text, (uint32_t)ws, &ui_font_md, 0)
+                       ? lv_text_get_width(asl->text, (uint32_t)ws, active_font, 0)
                        : 0;
-            int32_t ww = prepared ? (int32_t)wl : lv_text_get_width(asl->text + ws, (uint32_t)wl, &ui_font_md, 0);
+            int32_t ww = prepared ? (int32_t)wl : lv_text_get_width(asl->text + ws, (uint32_t)wl, active_font, 0);
             int32_t tx = 6 + wx - 2;
             if (tx < 4) tx = 4;
             int32_t tw = ww + 4;
@@ -2389,10 +2548,15 @@ static void bind_player(const ui_model_t *m, bool entering)
         }
     }
 
+    library_style_t style = library_style(m->play_lib);
+    bool music = m->play_lib == OPENFW_LIB_MUSIC;
+    bool playing = !speed && !m->play_state;
+    uint16_t bar = st_c == UI_COL_AMBER ? UI_COL_PAUSE_BG : style.bg;
+    int hide_clock = music && !m->hp_plugged && !speed && text_w(left_txt, &ui_font_sm) + 18 > max_x;
     bind_status_bar_ex(objects.play_bar, objects.play_bar_ic, objects.play_bar_l, objects.play_bar_sub,
                        objects.play_bar_r, objects.play_bar_hp, objects.play_batt,
                        objects.play_batt_fill, objects.play_batt_nub,
-                       m, UI_COL_BAR, st_c, st_ic, st_c, left_txt, NULL, NULL, 0, 0);
+                       m, bar, st_c, st_ic, playing ? style.ink : st_c, left_txt, NULL, NULL, hide_clock, 0);
 
     /* The pill at the right of the title line is an overlay: the volume while it changes and for 1.5 s after
      * (inverse), the speed in the dial (amber when seeking silently), "−10s" / "+10s" for a second after a jump.
@@ -2425,6 +2589,10 @@ static void bind_player(const ui_model_t *m, bool entering)
     set_hidden(objects.player_vol_pill, vbuf[0] == '\0');
 
     format_file_title(dt_s, (int)sizeof(dt_s), lang, &m->now, &m->play_file);
+    if (music) fit_music_title(dt_s, sizeof(dt_s), &m->play_file, title_w);
+    set_changed_text_font(objects.player_date, music ? &ui_font_md : &ui_font_sm);
+    set_changed_y(objects.player_date, music ? 13 : 14);
+    set_changed_height(objects.player_date, music ? 20 : 16);
     set_changed_width(objects.player_date, title_w);
     set_changed_text(objects.player_date, dt_s);
 
@@ -2604,6 +2772,8 @@ static void bind_settings(const ui_model_t *m)
         int sel = (idx == m->set_sel);
         if (sel) focused = r;
         set_changed_bg_opa(rows[r], sel ? LV_OPA_COVER : LV_OPA_TRANSP);
+        set_changed_text_color(lbls[r], lv_color_hex(sel ? UI_HEX_BLACK : UI_HEX_TEXT));
+        set_changed_text_color(vals[r], lv_color_hex(sel ? UI_HEX_BLACK : UI_HEX_DIM));
         if (lv_label_get_long_mode(lbls[r]) != LV_LABEL_LONG_DOT) {
             lv_label_set_long_mode(lbls[r], LV_LABEL_LONG_DOT);
         }
@@ -2631,33 +2801,19 @@ static void bind_settings(const ui_model_t *m)
             set_changed_text(lbls[r], ui_tr_lang(lang, label_ids[label_idx]));
         }
 
-        const char *val_str;
         char val_buf[32];
         if (idx == 5 && sel && m->set_edit_clock != 0u) {
             lv_snprintf(val_buf, sizeof(val_buf), (m->set_edit_clock == 1u) ? "[%02u]:%02u" : "%02u:[%02u]",
                         (unsigned)m->set_edit_h, (unsigned)m->set_edit_m);
-            val_str = val_buf;
-            set_changed_text(vals[r], val_str);
-            set_changed_text_color(vals[r], lv_color_hex(UI_HEX_TEXT));
         } else {
             char val[24];
             int adj = 0;
             format_setting_val(m, idx, val, (int)sizeof(val), &adj);
-            if (sel && adj) {
-                lv_snprintf(val_buf, sizeof(val_buf), "- %s +", val);
-                val_str = val_buf;
-                set_changed_text(vals[r], val_str);
-                set_changed_text_color(vals[r], lv_color_hex(UI_HEX_TEXT));
-            } else {
-                lv_snprintf(val_buf, sizeof(val_buf), "%s", val);
-                val_str = val_buf;
-                set_changed_text(vals[r], val_str);
-                set_changed_text_color(vals[r], lv_color_hex((idx == 8 && sel && m->vbus_present) ? UI_HEX_TEXT
-                                                             : sel ? UI_HEX_DIM_SEL : UI_HEX_DIM));
-            }
+            lv_snprintf(val_buf, sizeof(val_buf), sel && adj ? "- %s +" : "%s", val);
         }
+        set_changed_text(vals[r], val_buf);
         /* the value takes its text width, the label the rest of the row ("Voice trigger" next to "Off") */
-        int32_t vw = lv_text_get_width(val_str, (uint32_t)lv_strlen(val_str), &ui_font_sm, 0) + 2;
+        int32_t vw = text_w(val_buf, &ui_font_sm) + 2;
         if (vw > 96) vw = 96;
         int32_t vx = 146 - vw;
         int32_t lw = vx - 8;
@@ -2708,7 +2864,7 @@ static void bind_list(const ui_model_t *m)
     bind_status_bar(objects.set_bar, objects.set_bar_ic, objects.set_bar_l, objects.set_bar_sub,
                     objects.set_bar_r, objects.set_bar_hp, objects.set_batt,
                     objects.set_batt_fill, objects.set_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, m->list_title, m->list_sub, NULL, 0);
+                    m, UI_COL_BT_BG, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, m->list_title, m->list_sub, NULL, 0);
     lv_obj_t *rows[3] = { objects.set_row_0, objects.set_row_1, objects.set_row_2 };
     lv_obj_t *lbls[3] = { objects.set_lbl_0, objects.set_lbl_1, objects.set_lbl_2 };
     lv_obj_t *vals[3] = { objects.set_val_0, objects.set_val_1, objects.set_val_2 };
@@ -2730,8 +2886,8 @@ static void bind_list(const ui_model_t *m)
         set_changed_text(lbls[r], m->list_lbl[idx]);
         set_changed_text(vals[r], m->list_val[idx]);
         uint32_t vcol = cols[m->list_val_col[idx] & 3u];
-        if (vcol == UI_HEX_DIM && idx == m->list_sel) vcol = UI_HEX_DIM_SEL;     /* legible on the selection pill */
-        set_changed_text_color(vals[r], lv_color_hex(vcol));
+        set_changed_text_color(lbls[r], lv_color_hex(idx == m->list_sel ? UI_HEX_BLACK : UI_HEX_TEXT));
+        set_changed_text_color(vals[r], lv_color_hex(idx == m->list_sel ? UI_HEX_BLACK : vcol));
         const char *v = m->list_val[idx];
         int32_t vw = v[0] ? lv_text_get_width(v, (uint32_t)lv_strlen(v), &ui_font_sm, 0) + 2 : 0;
         if (vw > 70) vw = 70;
@@ -2871,7 +3027,7 @@ static void bind_bt(const ui_model_t *m)
     bind_status_bar(objects.bt_bar, objects.bt_bar_ic, objects.bt_bar_l, objects.bt_bar_sub,
                     objects.bt_bar_r, objects.bt_bar_hp, objects.bt_batt,
                     objects.bt_batt_fill, objects.bt_batt_nub,
-                    m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_BT_SYNC), NULL, NULL, 0);
+                    m, UI_COL_BT_BG, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_BT_SYNC), NULL, NULL, 0);
     int xfer_view = (m->bt_state == 2u);
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     if (m->bt_prompt) {
@@ -3007,7 +3163,8 @@ static enum ScreensEnum map_eez_screen(ui_screen_id_t scr, const ui_model_t *m)
     case UI_SCR_HOME:     return SCREEN_ID_HOME;
     case UI_SCR_REC:      return (!m->sd_ok || m->rec_stopped) ? SCREEN_ID_REC_ERR : SCREEN_ID_REC;
     case UI_SCR_SAVED:    return SCREEN_ID_SAVED;
-    case UI_SCR_FILES:    return (m->file_count <= 0 || !m->files) ? SCREEN_ID_FILES_EMPTY : SCREEN_ID_FILES;
+    case UI_SCR_FILES:    return (m->file_count <= 0 || !m->files) ? SCREEN_ID_FILES_EMPTY :
+                                 focused_album(m) ? SCREEN_ID_ALBUM : SCREEN_ID_FILES;
     case UI_SCR_PLAYER:   return (m->play_has_transcript && !m->player_hide_cwx) ? SCREEN_ID_PLAYER_TR : SCREEN_ID_PLAYER;
     case UI_SCR_DELETE:   return SCREEN_ID_DELETE_CONFIRM;
     case UI_SCR_SETTINGS: return SCREEN_ID_SETTINGS;
@@ -3035,6 +3192,7 @@ static int nav_depth(enum ScreensEnum id)
 {
     switch (id) {
     case SCREEN_ID_HOME:           return 0;
+    case SCREEN_ID_ALBUM:
     case SCREEN_ID_FILES:
     case SCREEN_ID_FILES_EMPTY:
     case SCREEN_ID_SETTINGS:       return 1;
@@ -3056,6 +3214,7 @@ static int nav_depth(enum ScreensEnum id)
 static enum ScreensEnum nav_family(enum ScreensEnum id)
 {
     switch (id) {
+    case SCREEN_ID_ALBUM:
     case SCREEN_ID_FILES_EMPTY: return SCREEN_ID_FILES;
     case SCREEN_ID_PLAYER_TR:   return SCREEN_ID_PLAYER;
     case SCREEN_ID_REC_ERR:     return SCREEN_ID_REC;
@@ -3114,12 +3273,13 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
     case SCREEN_ID_REC:            bind_rec(m, entering); break;
     case SCREEN_ID_REC_ERR:        bind_rec_err(m); break;
     case SCREEN_ID_SAVED:          bind_saved(m); break;
+    case SCREEN_ID_ALBUM:          bind_album(m); break;
     case SCREEN_ID_FILES:          bind_files(m); break;
     case SCREEN_ID_FILES_EMPTY:
         bind_status_bar(objects.files_e_bar, objects.files_e_bar_ic, objects.files_e_bar_l, objects.files_e_bar_sub,
                         objects.files_e_bar_r, objects.files_e_bar_hp, objects.files_e_batt,
                         objects.files_e_batt_fill, objects.files_e_batt_nub,
-                        m, UI_COL_BAR, UI_COL_TEXT, UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(lang, UI_STR_FILES), NULL, NULL, 0);
+                        m, UI_COL_FILES_BG, UI_COL_TEXT, UI_ICON_FILES, UI_COL_FILES, ui_tr_lang(lang, UI_STR_FILES), NULL, NULL, 0);
         set_changed_text(objects.files_empty_title, ui_tr_lang(lang, UI_STR_NO_RECORDINGS));
         set_changed_text(objects.files_empty_foot, ui_tr_lang(lang, UI_STR_SLIDE_REC_RECORD));
         break;

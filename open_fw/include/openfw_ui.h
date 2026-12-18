@@ -21,6 +21,13 @@
 #define UI_H            80
 #define UI_BAR_H        14
 
+/* Music album snapshots share the prepared transcript pages. A placeholder
+ * reserves the cover's space while the selection settles or if a file is bad. */
+#define UI_COVER_SIDE   40u
+#define UI_COVER_BYTES  (UI_COVER_SIDE * UI_COVER_SIDE * 2u)
+#define UI_COVER_NOTE   UINT8_MAX
+_Static_assert(UI_COVER_BYTES <= CWR_PAGE_BYTES, "album cover must fit an IPC page");
+
 /* =========================================================================
  * UI Icon Identifiers (mapped to glyphs/widgets in ui_theme.c / EEZ Studio)
  * ========================================================================= */
@@ -232,8 +239,11 @@ typedef struct {
     uint8_t        in_record_ns   : 1; /* 81 b6: 1 when file lives in /record-ns */
     uint8_t        duration_known : 1; /* 81 b7: 1 when duration_sec is verified exact (safe for resume clamp) */
     uint8_t        parent_hdr_idx;     /* 82: 0xFF = root/Other/flat, else header row idx */
-    uint8_t        title_off;          /* 83: byte offset into filename[] after stripped prefix */
+    uint8_t        title_off      : 6; /* 83 b0..5: first display byte in filename[64] */
+    uint8_t        shared_credit  : 1; /* 83 b6: repeated "Artist - " in this album */
+    uint8_t        has_versions   : 1; /* 83 b7: same title, different parenthetical takes */
 } ui_file_entry_t;
+_Static_assert(sizeof(((ui_file_entry_t *)0)->filename) <= 64u, "title_off must fit six bits");
 _Static_assert(sizeof(ui_file_entry_t) <= 88u, "ui_file_entry_t must be <= 88 bytes");
 
 #define UI_BT_BG_OFF    0u
@@ -247,7 +257,7 @@ typedef enum {
     UI_HOME_TILE_LAST  = 0,
     UI_HOME_TILE_FILES = 1, /* /record + /cassini */
     UI_HOME_TILE_BOOKS = 2, /* /audiobooks (auto-shown when books_count > 0) */
-    UI_HOME_TILE_MUSIC = 3, /* /music (reserved for future Music tile, auto-shown when music_count > 0) */
+    UI_HOME_TILE_MUSIC = 3, /* /music (auto-shown when music_count > 0) */
     UI_HOME_TILE_SETUP = 4,
     UI_HOME_TILE_SYNC  = 5,
 } ui_home_tile_id_t;
@@ -315,13 +325,15 @@ typedef struct {
     rtc_datetime_t saved_dt;
 
     /* Files */
+    uint8_t        files_lib;       /* OPENFW_LIB_* for this browser, independent of Last */
+    uint8_t        cover_page;      /* 0 list, UI_COVER_NOTE placeholder, else CWR page + 1 */
     const ui_file_entry_t *files;
     int            files_offset;    /* logical index of files[0] (0 unless windowed for CPU1 IPC) */
     int            files_cap;       /* >0 caps readable entries in files[]; 0 means file_count */
     int            file_count;
     int            file_sel;
     int            file_scroll;
-    char           files_title[24];
+    char           files_title[24]; /* library, opened folder, or focused album's artist */
     /* In-screen navigation (e.g. folder enter/leave): bump nav_seq via
      * ui_model_nav() and the next render pushes the page in nav_dir. */
     uint8_t        nav_seq;
@@ -329,6 +341,7 @@ typedef struct {
     uint8_t        files_is_grouped;/* 1 at Books/Music grouped roots */
 
     /* Player */
+    uint8_t        play_lib;        /* OPENFW_LIB_* of the playing path, including Shuffle */
     ui_file_entry_t play_file;
     uint32_t       play_pos_sec;
     uint32_t       play_pos_ms;      /* millisecond playback position for smooth progress */
@@ -439,6 +452,24 @@ typedef struct {
     uint8_t        hsp_prompt;      /* 0 or 1..5 while "press now" is shown */
     int8_t         hsp_plug;        /* 1 plugged, 0 not, -1 unknown (PB11 analog) */
 } ui_model_t;
+
+/* CPU0 calls this on its copy of the model between begin_write and publish.
+ * The thumbnail and transcript are exclusive. CPU1 can retain the slot until
+ * finish_read, while the producer page can be reused for the next screen. */
+static inline void ui_stage_snapshot_media(ui_model_t *dst, ui_screen_id_t scr, unsigned slot)
+{
+    unsigned page = CWR_SLOT0 + slot;
+    if (scr != UI_SCR_FILES) dst->cover_page = 0u;
+    if (scr != UI_SCR_PLAYER || dst->play_has_transcript != 1 || dst->player_hide_cwx)
+        dst->tr_page = 0u;
+    if (dst->tr_page == CWR_PLAYER + 1u) {
+        __builtin_memcpy(cwr_page(page), cwr_page(CWR_PLAYER), CWR_PAGE_BYTES);
+        dst->tr_page = (uint8_t)(page + 1u);
+    } else if (dst->cover_page == CWR_PLAYER + 1u) {
+        __builtin_memcpy(cwr_page(page), cwr_page(CWR_PLAYER), UI_COVER_BYTES);
+        dst->cover_page = (uint8_t)(page + 1u);
+    }
+}
 
 /* Same values as ui_transition_t (src/ui/ui_port.h). */
 #define UI_NAV_FORWARD 1u

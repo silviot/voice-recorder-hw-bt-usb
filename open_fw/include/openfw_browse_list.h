@@ -9,9 +9,19 @@
 int openfw_str_natcmp_ci(const char *a, const char *b);
 void openfw_utf8_copy_clean(char *dst, int cap, const char *src, int max_bytes);
 void openfw_format_browse_title(char *dst, int cap, const char *path);
+/* Keep the year for the album footer. Track lists and playback get the title
+ * before it is shortened to fit their status bar. "1984" stays "1984". */
+static inline const char *openfw_album_title(const char *name)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        if (name[i] < '0' || name[i] > '9') return name;
+    }
+    return name[4] == ' ' && name[5] == '-' && name[6] == ' ' && name[7] ? name + 7 : name;
+}
 int openfw_stem_len(const char *name);
 void openfw_format_entry_title(char *dst, int cap, const ui_file_entry_t *e);
 void openfw_compute_title_strips(ui_file_entry_t *entries, int count, const char *parent_name);
+void openfw_music_titles(ui_file_entry_t *entries, int count, const char *album);
 void openfw_entry_dir(const ui_file_entry_t *items, int file_count,
                       const char *browse_dir, const char *browse_root,
                       int idx, char *out, int cap);

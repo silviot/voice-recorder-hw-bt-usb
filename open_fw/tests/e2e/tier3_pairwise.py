@@ -102,14 +102,14 @@ def t3_03(w: Path) -> Tuple[bool, str]:
     for ch in range(1, 5):
         b.write_bytes("/audiobooks/Verne/Nautilus", f"{ch:02d}.wav", wav)
     for trk in range(1, 4):
-        b.write_bytes("/music/Davis/MilesAhead", f"{trk:02d}.wav", wav)
+        b.write_bytes("/music/Group/LiveSetOne", f"{trk:02d}.wav", wav)
     ec.run_json_cmd([str(ec.PROBES.get_apmem_probe()), "save_summary", str(img), "/audiobooks/Verne/Nautilus", "10", "2", "3"])
     ofl2 = ec.build_ofl2(
         1,
         [
             ("/record", "Memo_01.wav", 1, 0, 1, 1, 0),
             ("/audiobooks/Verne/Nautilus", "03.wav", 1, 3, 10, 1, 0),
-            ("/music/Davis/MilesAhead", "02.wav", 0, 2, 3, 1, 0),
+            ("/music/Group/LiveSetOne", "02.wav", 0, 2, 3, 1, 0),
         ],
     )
     b.write_bytes("/cassini", "last_loc.bin", ofl2)
@@ -129,7 +129,7 @@ def t3_03(w: Path) -> Tuple[bool, str]:
             and "1 recording" in files_d.lower()
             and "Nautilus" in books_d
             and "ch 3 of 10" in books_d.lower()
-            and "MilesAhead" in music_d
+            and "LiveSetOne" in music_d
             and "2 of 3" in music_d
         )
         results.append((bt_flag, ok_run, s["vis_n"], books_d, music_d))
@@ -344,10 +344,10 @@ def t3_12(w: Path) -> Tuple[bool, str]:
 
 
 def t3_13(w: Path) -> Tuple[bool, str]:
-    """#1 + #13 + #15: Cyrillic /music/Кино/Группа крови/01_Война.wav + UI_LANG_RU via unified fw_sim."""
+    """#1 + #13 + #15: Cyrillic /music/Хор/Новый альбом/01_Пьеса.wav + UI_LANG_RU via unified fw_sim."""
     img = w / "t3_13.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
-    b.write_bytes("/music/Кино/Группа крови", "01_Война.wav", ec.build_pcm_wav(1.0))
+    b.write_bytes("/music/Хор/Новый альбом", "01_Пьеса.wav", ec.build_pcm_wav(1.0))
     ec.run_json_cmd([str(ec.PROBES.get_persist_probe()), "save_settings_and_loc", str(img), "17"])
     ec.PROBES.get_m2_struct_probe()
     evs = (
@@ -366,8 +366,8 @@ def t3_13(w: Path) -> Tuple[bool, str]:
     ok = (
         s_root["scr"] == 3
         and s_alb["scr"] == 3
-        and any("кино" in rn for rn in root_rows)
-        and any("Война" in rn for rn in alb_rows)
+        and any("хор" in rn for rn in root_rows)
+        and any("Пьеса" in rn for rn in alb_rows)
         and s_alb["foot_w"] <= 154
         and ("\u25b6" in s_alb["footer"] or "Пуск" in s_alb["footer"])
         and bar_l_end <= s_alb["sub_x"]
@@ -455,12 +455,12 @@ def t3_17(w: Path) -> Tuple[bool, str]:
 
 
 def t3_18(w: Path) -> Tuple[bool, str]:
-    """#10 + #7 + #1: /music/Björk/Debut/ natural sort + title strip + UTF-8 intact."""
+    """#10 + #7 + #1: /music/Chœur/Set A/ natural sort + title strip + UTF-8 intact."""
     img = w / "t3_18.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(1.0)
-    for fn in ("10_Come_to_Me.wav", "2_Venus_as_a_Boy.wav", "01_Human_Behaviour.wav"):
-        b.write_bytes("/music/Björk/Debut", fn, wav)
+    for fn in ("10_Evening_Mix.wav", "2_Notes_in_a_Row.wav", "01_Morning_Session.wav"):
+        b.write_bytes("/music/Chœur/Set A", fn, wav)
     ec.PROBES.get_m2_struct_probe()
     evs = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("RIGHT", 2700) + _press_seq("ENTER", 2900)
@@ -469,7 +469,7 @@ def t3_18(w: Path) -> Tuple[bool, str]:
     sim = ec.run_fw_sim(img, events=evs, end_ms=3750)
     fns = [f["fn"] for f in sim["files"]]
     disp = [sim["snaps"][0]["rows"][0]["n"], sim["snaps"][1]["rows"][1]["n"], sim["snaps"][2]["rows"][2]["n"]]
-    ok = fns == ["01_Human_Behaviour.wav", "2_Venus_as_a_Boy.wav", "10_Come_to_Me.wav"] and disp == ["Human Behaviour", "Venus as a Boy", "Come to Me"]
+    ok = fns == ["01_Morning_Session.wav", "2_Notes_in_a_Row.wav", "10_Evening_Mix.wav"] and disp == ["Morning Session", "Notes in a Row", "Evening Mix"]
     return ok, f"fns={fns}, disp={disp}"
 
 

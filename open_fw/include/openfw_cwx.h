@@ -97,7 +97,8 @@ typedef struct {
     uint32_t       end_ms;
     uint16_t       speaker_color;
     uint8_t        speaker_idx;
-    uint8_t        turn_start;
+    uint8_t        turn_start : 1;
+    uint8_t        overwide   : 1; /* a single timed word exceeds the normal line width */
     uint8_t        word_count;
     uint8_t        text_len;
     char           text[CWX_TR_LINE_CAP];
@@ -108,7 +109,8 @@ typedef struct {
     int32_t  line_id;
     uint16_t speaker_color;
     uint8_t  speaker_idx;
-    uint8_t  turn_start;
+    uint8_t  turn_start : 1;
+    uint8_t  overwide   : 1;
     union {
         char text[CWX_TR_LINE_CAP];
         struct { uint8_t count, spans[CWX_TR_MAX_WPL][2]; } geometry;
@@ -150,7 +152,10 @@ int      cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx
 /* Optional CWR1 extension. Physical rows are keyed by line_id modulo six. */
 #define CWR_ROW_BYTES 600u
 #define CWR_PAGE_BYTES (CWX_TR_VIEW_LINES * CWR_ROW_BYTES)
-enum { CWR_PLAYER, CWR_SLOT0, CWR_SLOT1, CWR_DISPLAY };
+/* The album browser shares this arena. The tail is CPU0-only, shorter than a
+ * page and sized for whole sector reads. */
+enum { CWR_PLAYER, CWR_SLOT0, CWR_SLOT1, CWR_DISPLAY, CWR_IO };
+#define CWR_IO_BYTES (3u * 512u)
 uint8_t *cwr_page(unsigned page);
 typedef struct {
     cwx_stream_t *stream;

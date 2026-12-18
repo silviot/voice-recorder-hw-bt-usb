@@ -49,11 +49,15 @@ The recorder adapts [Zirmeto's warm neutral colours](https://github.com/codemyri
 | :--- | :---: | :---: | :--- |
 | `UI_COL_BG` | `#110C08` | `0x1061` | Global dark canvas |
 | `UI_COL_BAR` | `#211B16` | `0x20C2` | Top status bar, transcript footer |
-| `UI_COL_TILE` | `#27211C` | `0x2103` | Unfocused tiles & subtle pills |
-| `UI_COL_PILL` | `#352F2A` | `0x3165` | Focused tile / active selection pill |
+| `UI_COL_TILE` | `#27211C` | `0x2103` | Neutral tiles and speed pills |
+| `UI_COL_PILL` | `#352F2A` | `0x3165` | Secondary badge background |
 | `UI_COL_TEXT` | `#EEE8DD` | `0xEF5B` | Primary text, focus marks, playback position, spectrogram markers and controls |
 | `UI_COL_DIM` | `#B6B0A7` | `0xB594` | Secondary labels & footer hints |
-| `UI_COL_DIM_SEL` | `#EEE8DD` | `0xEF5B` | Secondary text on the selection pill |
+| `UI_COL_FOCUS` | `#EEE8DD` | `0xEF5B` | Home outline and underline, selected row behind dark text |
+| `UI_COL_FILES` | `#09B4BB` | `0x0DB7` | Recordings and Files on teal `#00383B` |
+| `UI_COL_BOOKS` | `#EB7C33` | `0xEBE6` | Books on brown `#482612` |
+| `UI_COL_MUSIC` | `#B082F7` | `0xB41E` | Music on violet `#35294A` |
+| `UI_COL_BT` | `#679CFF` | `0x64FF` | Bluetooth and Sync on blue `#1F304F` |
 | `UI_COL_MUTE` | `#948F87` | `0x9470` | Tertiary text: file name while recording, other transcript lines, finished marks |
 | `UI_COL_HIGHLIGHT` | `#352F2A` | `0x3165` | Current word background |
 | `UI_COL_PROGRESS` | `#83CDDF` | `0x867B` | Measured file transfers on a line-colour track |
@@ -63,6 +67,9 @@ The recorder adapts [Zirmeto's warm neutral colours](https://github.com/codemyri
 | `UI_COL_GREEN` | `#49BA71` | `0x4DCE` | Saved, charging, healthy VU level |
 | `UI_COL_SPEAKER_0` | `#B8B3AB` | `0xBD95` | Unnamed speaker |
 
+- **Navigation.** Pair each library icon with the same Zirmeto speaker and avatar colours on Home and in the status bar. Keep the colour with the library when an empty tile disappears. The outline, underline and inverted rows make the current selection visible in greyscale.
+- **Music.** With [album covers](../open_fw/README.md#optional-album-covers) enabled, a 40 × 40 thumbnail sits beside up to three lines of title. The artist and position go above, the year and track count below. Track lists keep three text rows. The player uses the medium font for the song title. Lyrics keep all four rows and use the small font for a single timed word that exceeds the line width.
+- **Public examples.** Use fictional music metadata and generated covers for tests, screenshots and demos. The [UI gallery](../open_fw/tests/ui_gallery.c) draws its own sample sleeve. Keep private libraries and previews outside the repository.
 - **Playback and sync.** Playback position uses ink. Pause and speed warnings use amber. The recorder applies the app’s import progress colour to Bluetooth file transfer fills. Unknown sizes get an activity dot on Home. Arrows show transfer direction.
 - **Transcript.** Colour the speaker name, dot and turn stripe. Use ink on warm grey for the active word. Named speakers use blue, magenta, cyan, orange, violet and slate in order. The meeting converter keeps explicit recording colours, then uses the stored zero-based `colourIndex` or the time of each speaker’s first item. It preserves transcript file order. An unnamed speaker stays stone until named.
 - **Recording.** The 64-level spectrum runs from ground to secondary ink. The marker line and notch use full ink. On solid REC, Delete, Saved and voice standby bars, the battery uses the bar’s foreground so its outline and fill remain visible at every charge level.
@@ -108,9 +115,9 @@ The six keys share one resistor ladder, so two keys can never be pressed togethe
 
 ## 5. Practical Design Guidelines for `0.96"` (`160×80`)
 
-1. **Dark mode.** Use birch ink (`#EEE8DD`) on warm dark (`#110C08`). Keep focus indicators neutral and reserve colour for recording, speakers, progress and status.
+1. **Dark mode.** Use birch ink (`#EEE8DD`) on warm dark (`#110C08`). Keep focus indicators neutral. Use colour for library identity, recording, speakers, progress and status.
 2. **Smartwatch glance density:** Keep 2–3 information zones per screen — a compact `14 px` top status bar, one hero focus zone (`22 px` timer, spectrogram, or 3-row list), and a subtle `15 px` footer hint.
-3. **Focus.** Pair rounded selection pills with an ink underline on Home or a 2 × 8 px mark at the selected row in Files, Settings and Bluetooth.
+3. **Focus.** Use a cream outline and underline on Home. In Files, Settings and Bluetooth, pair a cream selected row and dark text with a 2 × 8 px mark at the edge.
 4. **Give text its whole line:** a label clips its text to its own box, and a font's line box is taller than its capitals. Size and place labels from the line metrics below, so descenders (`g j p q y`, `_`, `,`) and accents on capitals are both drawn. `make -C open_fw test-host` fails on any label that loses a row of glyph ink, is cut or shortened, or touches another label, in any of the 18 languages (see [LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md), section 5).
 
    | Font | Line box | Baseline below box top | Capitals | Accented capitals | Descenders |
@@ -119,5 +126,5 @@ The six keys share one resistor ladder, so two keys can never be pressed togethe
    | `ui_font_md` | `20 px` | `15 px` | `10 px` | `14 px` (`ĥ`: `15 px`) | `4 px` |
    | `ui_font_lg` | `31 px` | `24 px` | `15 px` | `22 px` | `5 px` |
 
-5. **Keep text at 4.5:1 or better against what is behind it** (3:1 for the 22 px headline font). The same gate measures every text and background pair on the rendered screens and writes them to `contrast.tsv`; the lowest measured pair is green on the selection pill at 5.62:1. The ratio comes from the palette's sRGB values, so it is a floor for legibility and not a measurement of the TFT: judge the final look on the device. Two colours exist only for this reason: red text on dark uses `UI_COL_RED`, while a red background under white text uses the darker `UI_COL_RED_BAR`; secondary text is `UI_COL_DIM`, or `UI_COL_DIM_SEL` on the selection pill.
+5. **Keep text at 4.5:1 or better against what is behind it** (3:1 for the 22 px headline font). The gallery writes rendered colour pairs to `contrast.tsv`. The lowest measured pair is the violet Music glyph on its dark tint at 4.83:1. These ratios use sRGB values after RGB565 conversion. Check legibility on the physical LCD as well. Use `UI_COL_RED` for red text on dark and the darker `UI_COL_RED_BAR` behind white text. Use `UI_COL_BLACK` for primary and secondary text on the cream selection.
 6. **Edit visually in EEZ Studio, verify in `< 0.5 s` on host:** Open [`open_fw/zirmeto.eez-project`](../open_fw/zirmeto.eez-project), rebuild into `open_fw/src/ui/eez/`, and run `make -C open_fw test-host` to render all 14 screens to `/tmp/sl6801_openfw/ui_all_screens.ppm` and verify heap & pixel budgets. See **[LVGL_ARCHITECTURE.md](LVGL_ARCHITECTURE.md)** and **[EMULATOR_GUIDE.md](EMULATOR_GUIDE.md)** for full workflows.

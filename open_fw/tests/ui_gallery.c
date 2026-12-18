@@ -450,8 +450,8 @@ static const ui_file_entry_t k_chapters_long[3] = {
 };
 static const ui_file_entry_t k_music_root[5] = {
     { .filename = "Shuffle", .mark = UI_MARK_SHUFFLE, .duration_sec = 248 },
-    { .filename = "Fabrizio De Andr\xC3\xA9", .is_header = 1 },
-    { .filename = "Cr\xC3\xAAuza de m\xC3\xA4", .is_dir = 1, .duration_sec = 7, .parent_hdr_idx = 1 },
+    { .filename = "Ensemble de D\xC3\xA9mo", .is_header = 1 },
+    { .filename = "R\xC3\xA9p\xC3\xA8te en A", .is_dir = 1, .duration_sec = 7, .parent_hdr_idx = 1 },
     { .filename = "Other", .is_header = 1, .loose_root = 1 },
     { .filename = "Loose tracks", .is_dir = 1, .loose_root = 1, .duration_sec = 12 },
 };
@@ -563,7 +563,7 @@ static void library_model(ui_model_t *m)
     strcpy(m->books_resume_title, "Jekyll and Hyde");
     m->music_resume_idx   = 4;
     m->music_resume_total = 7;
-    strcpy(m->music_resume_title, "Cr\xC3\xAAuza de m\xC3\xA4");
+    strcpy(m->music_resume_title, "R\xC3\xA9p\xC3\xA8te en A");
 }
 
 static void set_list(ui_model_t *m, const char *title, int n, const char *const lbls[], const char *const vals[],
@@ -775,6 +775,7 @@ static void sweep_files(uint8_t lang)
         m.files = k_books_root;
         m.file_count = 6;
         m.files_is_grouped = 1;
+        m.files_lib = OPENFW_LIB_BOOKS;
         snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
         m.file_sel = s;
         m.file_scroll = s > 2 ? s - 2 : 0;
@@ -787,6 +788,7 @@ static void sweep_files(uint8_t lang)
     m.files = k_books_root_long;
     m.file_count = 3;
     m.files_is_grouped = 1;
+    m.files_lib = OPENFW_LIB_BOOKS;
     snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
     m.file_sel = 1;
     m.file_sel_ord = 1;
@@ -796,6 +798,7 @@ static void sweep_files(uint8_t lang)
         m = fresh(lang);
         m.files = k_chapters;
         m.file_count = 4;
+        m.files_lib = OPENFW_LIB_BOOKS;
         strcpy(m.files_title, "Jekyll");
         m.file_sel = s;
         m.file_scroll = s > 2 ? s - 2 : 0;
@@ -805,6 +808,7 @@ static void sweep_files(uint8_t lang)
     m = fresh(lang);
     m.files = k_chapters_long;
     m.file_count = 3;
+    m.files_lib = OPENFW_LIB_BOOKS;
     strcpy(m.files_title, "Strange Case of Dr Jeky");
     show(UI_SCR_FILES, &m, "book_ch_long");
     for (int s = 0; s < 5; s++) {
@@ -813,6 +817,7 @@ static void sweep_files(uint8_t lang)
         m.files = k_music_root;
         m.file_count = 5;
         m.files_is_grouped = 1;
+        m.files_lib = OPENFW_LIB_MUSIC;
         snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_MUSIC));
         m.file_sel = s;
         m.file_scroll = s > 2 ? s - 2 : 0;
@@ -821,6 +826,49 @@ static void sweep_files(uint8_t lang)
         snprintf(tag, sizeof(tag), "music_root_s%d", s);
         show(UI_SCR_FILES, &m, tag);
     }
+    /* A synthetic record sleeve keeps the gallery independent of any SD card. */
+    ui_file_entry_t album = { .filename = "2026 - The Night Train Sessions", .is_dir = 1, .duration_sec = 12 };
+    m = fresh(lang);
+    m.files = &album;
+    m.file_count = m.files_cap = 1;
+    m.file_sel_ord = 2;
+    m.file_sel_total = 22;
+    m.files_lib = OPENFW_LIB_MUSIC;
+    m.files_is_grouped = 1;
+    strcpy(m.files_title, "Quartet");
+    m.cover_page = UI_COVER_NOTE;
+    show(UI_SCR_FILES, &m, "album_placeholder");
+    uint8_t *cover = cwr_page(CWR_PLAYER);
+    for (int y = -20; y < 20; y++) for (int x = -20; x < 20; x++) {
+        int r2 = x * x + y * y;
+        uint16_t color = r2 < 2 ? UI_COL_BG : r2 < 36 ? UI_COL_BOOKS :
+                         r2 < 280 ? (r2 / 24 % 2 ? UI_COL_TILE : UI_COL_BG) :
+                         (x + y < 0 ? UI_COL_MUSIC : UI_COL_BT);
+        *cover++ = (uint8_t)color;
+        *cover++ = (uint8_t)(color >> 8);
+    }
+    m.cover_page = CWR_PLAYER + 1;
+    show(UI_SCR_FILES, &m, "album_cover");
+    album.mark = UI_MARK_PLAY;
+    album.duration_sec = 160;
+    strcpy(album.filename, "2024 - Late sessions and other previously unreleased recordings");
+    m.hp_plugged = 1;
+    m.file_sel_ord = 123;
+    m.file_sel_total = 160;
+    strcpy(m.files_title, "A long artist name");
+    show(UI_SCR_FILES, &m, "album_long");
+    static const ui_file_entry_t songs[] = {
+        { .filename = "01 - First light.mp3", .title_off = 5, .duration_sec = 238 },
+        { .filename = "02 - Night train.m4a", .title_off = 5, .duration_sec = 189, .mark = UI_MARK_PLAY },
+        { .filename = "03 - On the road.wav", .title_off = 5, .duration_sec = 172 },
+    };
+    m = fresh(lang);
+    m.files = songs;
+    m.files_lib = OPENFW_LIB_MUSIC;
+    m.file_count = 3;
+    m.file_sel = 1;
+    strcpy(m.files_title, "Sessions");
+    show(UI_SCR_FILES, &m, "music_tracks");
     m = fresh(lang);
     show(UI_SCR_DELETE, &m, "delete");
     m.del_holding = 1;
@@ -918,6 +966,7 @@ static void sweep_player(uint8_t lang)
     settle();
 
     m = fresh(lang);
+    m.play_lib = OPENFW_LIB_BOOKS;
     m.play_file = k_chapters[2];
     m.play_item_idx = 3;
     m.play_item_total = 10;
@@ -934,6 +983,7 @@ static void sweep_player(uint8_t lang)
     m.play_state = 2;
     show(UI_SCR_PLAYER, &m, "player_book_end");
     m = fresh(lang);
+    m.play_lib = OPENFW_LIB_BOOKS;
     m.play_file = k_chapters_long[0];
     m.play_item_idx = 13;
     m.play_item_total = 110;
@@ -941,11 +991,23 @@ static void sweep_player(uint8_t lang)
     strcpy(m.play_ctx_title, "Strange Case of Dr Jeky");
     show(UI_SCR_PLAYER, &m, "player_book_long");
     m = fresh(lang);
-    m.play_file = (ui_file_entry_t){ .filename = "07 Sidun.wav", .duration_sec = 385, .title_off = 3 };
+    m.play_file = (ui_file_entry_t){ .filename = "07 Intro.wav", .duration_sec = 385, .title_off = 3 };
+    m.play_lib = OPENFW_LIB_MUSIC;
     m.play_is_shuffle = 1;
     m.player_track_first = 1;
-    strcpy(m.play_ctx_title, "Fabrizio De Andr\xC3\xA9");
+    strcpy(m.play_ctx_title, "Ensemble de D\xC3\xA9mo");
     show(UI_SCR_PLAYER, &m, "player_shuffle_long");
+    m.play_is_shuffle = 0;
+    m.play_item_idx = 2;
+    m.play_item_total = 12;
+    strcpy(m.play_ctx_title, "Sessions");
+    strcpy(m.play_file.filename, "02 Night train.m4a");
+    show(UI_SCR_PLAYER, &m, "player_music");
+    m.play_state = 1;
+    show(UI_SCR_PLAYER, &m, "player_music_paused");
+    m.play_vol_hi = 1;
+    strcpy(m.play_file.filename, "02 A song title that needs the whole line.m4a");
+    show(UI_SCR_PLAYER, &m, "player_music_volume_long");
 
     /* Hours: 1 h and 11 h files, at 1x and on the dial */
     m = fresh(lang);
@@ -1428,10 +1490,12 @@ static void sweep_small_library(uint8_t lang)
     m.file_count = m.files_cap = 2;
     m.files_is_grouped = 1;
     m.file_sel = m.file_sel_ord = m.file_sel_total = 1;
+    m.files_lib = OPENFW_LIB_BOOKS;
     snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
     show(UI_SCR_FILES, &m, "books_one_chapter");
     strcpy(rows[0].filename, "Artist");
     strcpy(rows[1].filename, "Album");
+    m.files_lib = OPENFW_LIB_MUSIC;
     snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_MUSIC));
     show(UI_SCR_FILES, &m, "music_one_track");
 }

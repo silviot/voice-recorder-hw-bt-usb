@@ -9,6 +9,20 @@ dumps/
 *.mp3
 /audiobooks/
 
+# Keep local music libraries, lyrics, covers and private previews off Git.
+/music/
+/art/
+/Recorder/
+/sdcard/art/
+/sdcard/music/*
+!/sdcard/music/README.html
+*.m4a
+*.m4b
+*.rgb
+*.cwx
+!web_emu/samples/cassini-final-moments.cwx
+/work/*-display/
+
 # Compiled binaries and build artifacts
 open_fw/third_party/lvgl/
 tools/smtlink_dump

@@ -17,8 +17,8 @@
 #define UI_COL_MUTE         0x9470u
 #define UI_HEX_DIM          0xB6B0A7u /* ink-2 */
 #define UI_COL_DIM          0xB594u
-#define UI_HEX_DIM_SEL      0xEEE8DDu /* ink */
-#define UI_COL_DIM_SEL      0xEF5Bu
+#define UI_HEX_FOCUS        0xEEE8DDu /* accent-strong */
+#define UI_COL_FOCUS        0xEF5Bu
 #define UI_HEX_TEXT         0xEEE8DDu /* ink */
 #define UI_COL_TEXT         0xEF5Bu
 #define UI_HEX_BLACK        0x110C08u /* on-accent */
@@ -41,6 +41,24 @@
 #define UI_COL_AMBER        0xFDA0u
 #define UI_HEX_GREEN        0x49BA71u /* success */
 #define UI_COL_GREEN        0x4DCEu
+#define UI_HEX_PAUSE_BG     0x342305u /* warn-tint */
+#define UI_COL_PAUSE_BG     0x3100u
+#define UI_HEX_FILES        0x09B4BBu /* speaker-3 */
+#define UI_COL_FILES        0x0DB7u
+#define UI_HEX_FILES_BG     0x00383Bu /* avatar-3 */
+#define UI_COL_FILES_BG     0x01C7u
+#define UI_HEX_BOOKS        0xEB7C33u /* speaker-4 */
+#define UI_COL_BOOKS        0xEBE6u
+#define UI_HEX_BOOKS_BG     0x482612u /* avatar-4 */
+#define UI_COL_BOOKS_BG     0x4922u
+#define UI_HEX_MUSIC        0xB082F7u /* speaker-5 */
+#define UI_COL_MUSIC        0xB41Eu
+#define UI_HEX_MUSIC_BG     0x35294Au /* avatar-5 */
+#define UI_COL_MUSIC_BG     0x3149u
+#define UI_HEX_BT           0x679CFFu /* speaker-1 */
+#define UI_COL_BT           0x64FFu
+#define UI_HEX_BT_BG        0x1F304Fu /* avatar-1 */
+#define UI_COL_BT_BG        0x1989u
 #define UI_HEX_SPEAKER_0    0xB8B3ABu /* speaker-0 */
 #define UI_COL_SPEAKER_0    0xBD95u
 #define UI_HEX_SPEAKER_1    0x679CFFu /* speaker-1 */

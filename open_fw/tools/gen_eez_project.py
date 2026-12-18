@@ -32,10 +32,17 @@ ROOT = Path(__file__).resolve().parents[2]
 TOKENS = json.loads((ROOT / "assets/zirmeto-colors.json").read_text(encoding="utf-8"))["tokens"]
 ROLES = {
     "bg": "ground", "bar": "surface", "tile": "raised", "pill": "line", "off": "line",
-    "mute": "ink-3", "dim": "ink-2", "dim_sel": "ink", "text": "ink", "black": "on-accent",
+    "mute": "ink-3", "dim": "ink-2", "focus": "accent-strong", "text": "ink", "black": "on-accent",
     "highlight": "highlight", "progress": "progress",
     "red": "record-ink", "red_bar": "record", "on_red": "on-record", "dred": "record-tint",
     "rec_dim": "record", "amber": "warn-ink", "green": "success",
+    "pause_bg": "warn-tint",
+    # Stable section colours on this small display. Use the paired ink and wash
+    # from the pinned palette, independently of the transcript speaker order.
+    "files": "speaker-3", "files_bg": "avatar-3",
+    "books": "speaker-4", "books_bg": "avatar-4",
+    "music": "speaker-5", "music_bg": "avatar-5",
+    "bt": "speaker-1", "bt_bg": "avatar-1",
     **{f"speaker_{i}": f"speaker-{i}" for i in range(7)},
 }
 COL = {name: TOKENS[role]["dark"].lower() for name, role in ROLES.items()}
@@ -110,7 +117,7 @@ STYLES = [
     }),
     ("st_row", {
         "MAIN": {"DEFAULT": {
-            "bg_color": COL["pill"], "bg_opa": 0, "border_width": 0, "radius": 8,
+            "bg_color": COL["focus"], "bg_opa": 0, "border_width": 0, "radius": 5,
             "pad_top": 0, "pad_bottom": 0, "pad_left": 6, "pad_right": 5,
         }}
     }),
@@ -319,14 +326,15 @@ def build_pages() -> list[dict]:
     home_tiles = []
     icons = ["\u25b6", "\uE000", "\uE001", "\uE002", "\uE003", "\uE004"]
     labels = ["Resume", "Recordings", "Books", "Music", "Settings", "Bluetooth"]
+    sections = ["text", "files", "books", "music", "dim", "bt"]
     for i in range(6):
         tx = i * 26
         home_tiles.append(w_panel(
             f"home_t{i}", f"home_tile_{i}", tx, 0, 24, 30, "st_tile",
-            bg=COL["pill"] if i == 1 else COL["tile"], bg_opa=255, radius=6,
+            bg=COL.get(sections[i] + "_bg", COL["tile"]), bg_opa=255, radius=6,
             children=[
                 w_label(f"home_t{i}_ic", f"home_tile_ic_{i}", 0, 7, 24, 16, icons[i],
-                        "ui_font_md", COL["text"] if i == 1 else COL["dim"], "CENTER"),
+                        "ui_font_md", COL[sections[i]], "CENTER"),
                 w_label(f"home_t{i}_lb", f"home_tile_lbl_{i}", 0, 16, 24, 13, labels[i],
                         "ui_font_sm", COL["text"] if i == 1 else COL["dim"], "CENTER", flags="HIDDEN"),
             ],
@@ -351,7 +359,7 @@ def build_pages() -> list[dict]:
         w_panel("home_strip", "home_strip", 3, 16, 154, 30,
                 bg=COL["bg"], bg_opa=0, children=[
                     *home_tiles,
-                    w_panel("home_focus_mark", "home_focus_mark", 31, 27, 14, 2,
+                    w_panel("home_focus_mark", "home_focus_mark", 31, 25, 14, 2,
                             bg=COL["text"], bg_opa=255, radius=1),
                     w_bar("home_sync_bar", "home_sync_bar", 134, 23, 16, 2,
                           "st_prog_transfer", 0, 100, 0, flags="HIDDEN"),
@@ -410,21 +418,21 @@ def build_pages() -> list[dict]:
         ry = 15 + r * 17
         file_rows.append(w_panel(
             f"files_r{r}", f"files_row_{r}", 2, ry, 151, 16, "st_row",
-            bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8, flags="OVERFLOW_VISIBLE",
+            bg=COL["focus"], bg_opa=255 if r == 0 else 0, radius=5, flags="OVERFLOW_VISIBLE",
             children=[
                 # Row text sits on one baseline (row 12 of the 16): the name's line box starts 2 rows above the
                 # row, so capitals are centred on rows 3..12 and descenders stay inside the pill.
-                w_panel(f"files_d{r}", f"files_dot_{r}", 5, 6, 4, 4, "default", bg=COL["text"], bg_opa=255, radius=9999),
+                w_panel(f"files_d{r}", f"files_dot_{r}", 5, 6, 4, 4, "default", bg=COL["black" if r == 0 else "files"], bg_opa=255, radius=9999),
                 w_label(f"files_mk{r}", f"files_mark_{r}", 0, 1, 10, 16, "", "ui_font_sm", COL["text"], "CENTER", flags="HIDDEN"),
                 w_panel(f"files_hr{r}", f"files_hdr_rule_{r}", 40, 8, 109, 1, "default", bg=COL["off"], bg_opa=255, radius=0, flags="HIDDEN"),
-                w_label(f"files_n{r}", f"files_name_{r}", 12, -2, 92, 20, "Today 14:32", "ui_font_md", COL["text"], "LEFT", "DOT"),
-                w_label(f"files_b{r}", f"files_badge_{r}", 106, 2, 11, 12, "T", "ui_font_sm", COL["pill"], "CENTER", "CLIP", COL["text"], 3,
+                w_label(f"files_n{r}", f"files_name_{r}", 12, -2, 92, 20, "Today 14:32", "ui_font_md", COL["black" if r == 0 else "text"], "LEFT", "DOT"),
+                w_label(f"files_b{r}", f"files_badge_{r}", 106, 2, 11, 12, "T", "ui_font_sm", COL["text"], "CENTER", "CLIP", COL["files_bg"], 3,
                         pad_top=-2),
-                w_label(f"files_du{r}", f"files_dur_{r}", 118, 1, 29, 16, "03:12", "ui_font_sm", COL["dim"], "RIGHT"),
+                w_label(f"files_du{r}", f"files_dur_{r}", 118, 1, 29, 16, "03:12", "ui_font_sm", COL["black" if r == 0 else "dim"], "RIGHT"),
             ],
         ))
     pages.append(make_page("files", COL["bg"], [
-        make_status_bar("files", "Files", "14:32"),
+        make_status_bar("files", "Files", "14:32", COL["files_bg"]),
         *file_rows,
         w_panel("files_focus", "files_focus_mark", 0, 19, 2, 8, bg=COL["text"], bg_opa=255, radius=1),
         w_panel("files_sb", "files_scroll_track", 155, 15, 2, 50, "default", bg=COL["off"], bg_opa=255, radius=1,
@@ -434,7 +442,7 @@ def build_pages() -> list[dict]:
 
     # 6. Files Empty
     pages.append(make_page("files_empty", COL["bg"], [
-        make_status_bar("files_e", "Files", "14:32"),
+        make_status_bar("files_e", "Files", "14:32", COL["files_bg"]),
         w_label("fe_ic", "files_empty_ic", 0, 18, 160, 20, "\uE007", "ui_font_md", COL["mute"], "CENTER"),
         w_label("fe_t", "files_empty_title", 0, 38, 160, 20, "No recordings yet", "ui_font_md", COL["text"], "CENTER"),
         w_label("fe_f", "files_empty_foot", 0, FOOT_Y, 160, FOOT_H, "Slide REC to record", "ui_font_sm", COL["dim"], "CENTER"),
@@ -532,10 +540,10 @@ def build_pages() -> list[dict]:
         ry = 15 + r * 17
         set_rows.append(w_panel(
             f"set_r{r}", f"set_row_{r}", 2, ry, 151, 16, "st_row",
-            bg=COL["pill"], bg_opa=255 if r == 0 else 0, radius=8, flags="OVERFLOW_VISIBLE",
+            bg=COL["focus"], bg_opa=255 if r == 0 else 0, radius=5, flags="OVERFLOW_VISIBLE",
             children=[
-                w_label(f"set_l{r}", f"set_lbl_{r}", 6, -2, 86, 20, "Sound", "ui_font_md", COL["text"]),
-                w_label(f"set_v{r}", f"set_val_{r}", 92, 1, 54, 16, "- Clarity +", "ui_font_sm", COL["text"], "RIGHT"),
+                w_label(f"set_l{r}", f"set_lbl_{r}", 6, -2, 86, 20, "Sound", "ui_font_md", COL["black" if r == 0 else "text"]),
+                w_label(f"set_v{r}", f"set_val_{r}", 92, 1, 54, 16, "- Clarity +", "ui_font_sm", COL["black" if r == 0 else "dim"], "RIGHT"),
             ],
         ))
     pages.append(make_page("settings", COL["bg"], [
@@ -575,7 +583,7 @@ def build_pages() -> list[dict]:
 
     # 13. Bluetooth Sync
     pages.append(make_page("bt", COL["bg"], [
-        make_status_bar("bt", "Bluetooth sync", "14:32"),
+        make_status_bar("bt", "Bluetooth sync", "14:32", COL["bt_bg"]),
         w_panel("bt_bg", "bt_badge", 4, 18, 26, 26, "st_tile", bg=COL["tile"], bg_opa=255, radius=6,
                 children=[w_label("bt_bl", "bt_badge_lbl", 0, 5, 26, 16, "\uE004", "ui_font_md", COL["text"], "CENTER")]),
         # name capitals on rows 22..36; line 1 capitals 43..50, line 2 capitals 56..63 (BT_L1_Y / BT_L2_Y in
@@ -603,6 +611,18 @@ def build_pages() -> list[dict]:
 
     # 16. Off (blank black screen)
     pages.append(make_page("off", "#000000", []))
+
+    # 17. Music album. Only one surface lives in the LVGL pool at a time.
+    pages.append(make_page("album", COL["bg"], [
+        make_status_bar("album", "Artist", "14:32", COL["music_bg"]),
+        w_image("album_cover", "album_cover", 2, 20, 40, 40),
+        w_label("album_note", "album_note", 2, 20, 40, 40, "\uE002", "ui_font_md", COL["music"],
+                "CENTER", bg=COL["music_bg"], radius=5, pad_top=10),
+        *[w_label(f"album_line_{i}", f"album_line_{i}", 45, 13 + i * 17, 113, 20, title,
+                  "ui_font_md", COL["text"]) for i, title in enumerate(("", "Album title", ""))],
+        w_label("album_footer", "album_footer", 0, FOOT_Y, 160, FOOT_H, "2026 · 11 tracks · OK Open",
+                "ui_font_sm", COL["dim"], "CENTER"),
+    ]))
 
     return pages
 

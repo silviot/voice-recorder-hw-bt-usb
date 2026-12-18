@@ -4697,7 +4697,7 @@ def run_self_test() -> int:
         assert utf8_len(rel.replace(".wav", ".cwx")) <= OPENFW_MAX_DIR_BYTES
 
     # Verify exact 9 vs 105 padding
-    _, _, pad_9 = build_safe_output_paths("music", "Björk", "Homogenic", [(i, f"Track {i}") for i in range(1, 10)])
+    _, _, pad_9 = build_safe_output_paths("music", "Chœur", "Rehearsal", [(i, f"Track {i}") for i in range(1, 10)])
     assert pad_9[0].startswith("01 ") and pad_9[-1].startswith("09 ")
     _, _, pad_100 = build_safe_output_paths("music", "Artist", "Box Set", [(i, f"Track {i}") for i in range(1, 101)])
     assert pad_100[0].startswith("001 ") and pad_100[-1].startswith("100 ")
@@ -5100,9 +5100,9 @@ int main(int argc, char **argv) {
             (album_dir / "01 Intro.wav").write_bytes(tone_wav.read_bytes())
             (album_dir / "01 Intro.lrc").write_text("[00:00.50]Track one lyrics\n", encoding="utf-8")
             (album_dir / "02 Finale.wav").write_bytes(tone_wav.read_bytes())
-            mus_res = convert_media([album_dir], sd_out, mode="music", person="Nina Simone", work="Pastel Blues")
+            mus_res = convert_media([album_dir], sd_out, mode="music", person="Demo Artist", work="Sample Album")
             assert len(mus_res) == 2
-            assert mus_res[0][0].parent == sd_out / "music" / "Nina Simone" / "Pastel Blues"
+            assert mus_res[0][0].parent == sd_out / "music" / "Demo Artist" / "Sample Album"
             assert mus_res[0][0].name == "01 Intro.wav"
             assert mus_res[0][1] is not None and mus_res[0][1].name == "01 Intro.cwx"
             assert mus_res[1][1] is None
@@ -5116,7 +5116,7 @@ int main(int argc, char **argv) {
                 mp3_sd = tmp / "sd_mp3"
                 ab_mp3 = convert_media([m4b_path], mp3_sd, mode="books", mp3=True, bitrate="48k")
                 assert len(ab_mp3) == 2 and ab_mp3[0][0].suffix == ".mp3"
-                mus_mp3 = convert_media([album_dir], mp3_sd, mode="music", person="Nina Simone", work="Pastel Blues", mp3=True)
+                mus_mp3 = convert_media([album_dir], mp3_sd, mode="music", person="Demo Artist", work="Sample Album", mp3=True)
                 assert len(mus_mp3) == 2 and mus_mp3[0][0].name == "01 Intro.mp3"
                 assert mus_mp3[0][1] is not None and mus_mp3[0][1].name == "01 Intro.cwx"
 

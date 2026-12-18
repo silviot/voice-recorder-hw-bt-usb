@@ -144,11 +144,11 @@ static void put_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-uint32_t fw_sim_fb_crc32(void)
+static uint32_t sim_rect_crc32(int left, int top, int width, int height)
 {
     uint32_t crc = 0xFFFFFFFFu;
-    for (int y = 0; y < 80; y++) {
-        for (int x = 0; x < 160; x++) {
+    for (int y = top; y < top + height; y++) {
+        for (int x = left; x < left + width; x++) {
             uint16_t px = g_soc.fb[y][x];
             uint8_t bytes[2] = { (uint8_t)(px & 0xFFu), (uint8_t)(px >> 8) };
             for (int k = 0; k < 2; k++) {
@@ -160,6 +160,11 @@ uint32_t fw_sim_fb_crc32(void)
         }
     }
     return ~crc;
+}
+
+uint32_t fw_sim_fb_crc32(void)
+{
+    return sim_rect_crc32(0, 0, 160, 80);
 }
 
 /* =========================================================================
@@ -723,6 +728,17 @@ static void capture_snap(const char *tag, uint32_t now_ms)
         const char *ft = lv_label_get_text(objects.files_footer);
         snprintf(s->footer, sizeof(s->footer), "%s", ft ? ft : "");
         s->foot_w = ft ? (int)lv_text_get_width(ft, (uint32_t)strlen(ft), &ui_font_sm, 0) : 0;
+    }
+    if (objects.album) {
+        snprintf(s->bar_l, sizeof(s->bar_l), "%s", lv_label_get_text(objects.album_bar_l));
+        snprintf(s->bar_sub, sizeof(s->bar_sub), "%s", lv_label_get_text(objects.album_bar_sub));
+        snprintf(s->footer, sizeof(s->footer), "%s", lv_label_get_text(objects.album_footer));
+        lv_obj_t *lines[] = { objects.album_line_0, objects.album_line_1, objects.album_line_2 };
+        for (int i = 0; i < 3; i++)
+            if (!lv_obj_has_flag(lines[i], LV_OBJ_FLAG_HIDDEN))
+                snprintf(s->row_names[i], sizeof(s->row_names[i]), "%s", lv_label_get_text(lines[i]));
+        if (!lv_obj_has_flag(objects.album_cover, LV_OBJ_FLAG_HIDDEN))
+            s->cover_crc32 = sim_rect_crc32(2, 20, 40, 40);
     }
     if (objects.play_bar_l)    snprintf(s->play_bar_l, sizeof(s->play_bar_l), "%s", lv_label_get_text(objects.play_bar_l));
     if (objects.player_date)   snprintf(s->player_date, sizeof(s->player_date), "%s", lv_label_get_text(objects.player_date));
