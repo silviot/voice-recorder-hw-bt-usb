@@ -329,6 +329,7 @@ static bt_hp_ui_t UI(void)
 #define CID_MEDIA 0x0042u
 #define CID_AVCT  0x0043u
 #define PEER_MTU  895u
+static uint16_t media_mtu = PEER_MTU;
 
 typedef struct {
     uint16_t lcid, rcid, psm;
@@ -455,7 +456,7 @@ static void l2_cfg_req(ch_t *c)
     put16(&d[2], 0u);
     d[4] = 0x01u;
     d[5] = 2u;
-    put16(&d[6], PEER_MTU);
+    put16(&d[6], c == &H.media ? media_mtu : PEER_MTU);
     sig_send(0x04u, ++H.sig_id, d, 8u);
 }
 
@@ -1887,6 +1888,7 @@ int bth_headphones_scenario(const char *img_path)
     memset((void *)s_keys, 0, sizeof(s_keys));
     avrc_key(0x44u);                                         /* PLAY */
     SCHECK(WAIT((bt_hp_get_debug(&k1), k1.avrc_keys > k0.avrc_keys), 2000), "S7: queued PLAY not seen");
+    media_mtu = 690u;   /* eight SBC frames per packet for the high-rate format change below */
     peer_link_reset();                                       /* the reconnect starts at once (backoff step 0) */
     bth_rom_lock();
     fake_peer_disconnect(0x13u);
@@ -1906,6 +1908,32 @@ int bth_headphones_scenario(const char *img_path)
            "S7: a reconnect changed the output mode set by hand (mode %u)", bt_hp_out_mode());
     SCHECK(bthx_call_fn(fn_set_out, BT_HP_OUT_HEADPHONES, 1000u) == (int)BT_HP_OUT_HEADPHONES,
            "S7: back to Headphones by hand");
+
+    /* S7b. The media channel stays open across files. At 192 kHz mono
+     * two 8-frame packets plus FIR lookahead exceed the 8,192-frame ring.
+     * Re-arm the tick once across SUSPEND/START, preserving the link. */
+    bth_log("[S7b] high-rate track change on a streaming headset\n");
+    {
+        bt_hp_debug_t before, after;
+        s_feed = 1;
+        SCHECK(wait_link(BT_HP_LINK_STARTED, 5000) && WAIT(H.pkts > 10u, 3000), "S7b: start");
+        hp_tx_t *t = hp_tx_bd();
+        SCHECK(t->fpp == 8u && t->tick_ms_eff == 20u, "S7b: initial packet geometry %u/%u", t->fpp, t->tick_ms_eff);
+        bt_hp_get_debug(&before);
+        s_pev = 0u;
+        SCHECK(bthx_call_fn(fn_fmt, 192000u, 2000u) == 0, "S7b: new format");
+        SCHECK(WAIT((bt_hp_get_debug(&after), after.starts == before.starts + 1u) &&
+                    UI().link == BT_HP_LINK_STARTED, 4000), "S7b: no restart");
+        SCHECK(t->fpp == 8u && t->tick_ms_eff == 17u, "S7b: new packet geometry %u/%u", t->fpp, t->tick_ms_eff);
+        uint32_t first = H.pkts;
+        SCHECK(WAIT(H.pkts > first + 12u, 2000), "S7b: no packets after rate change");
+        SCHECK(bthx_call_fn(fn_fmt, 16000u, 2000u) == 0, "S7b: back to speech");
+        SCHECK(WAIT(H.pkts > first + 24u, 2000), "S7b: speech did not resume");
+        bt_hp_get_debug(&after);
+        SCHECK(after.starts == before.starts + 1u && after.suspends == before.suspends + 1u &&
+               after.disconnects == before.disconnects && !s_pev, "S7b: repeated restart or link event");
+        media_mtu = PEER_MTU;
+    }
 
     /* ---- S8 ---- */
     bth_log("[S8] credit stall while streaming (heap seq %u)\n", (unsigned)bth_heap_seq());

@@ -13,20 +13,19 @@
  * SPDX-License-Identifier: MIT */
 #ifndef HP_TX_H
 #define HP_TX_H
+#include <stddef.h>
 #include <stdint.h>
 #include "hp_sbc.h"
 #include "hp_sink.h"
+#include "hp_pace.h"
 
 /* Defaults (§4.3; bench-overridable through hp_tx_tun_t). */
 #define HP_TICK_MS            20u
 #define HP_MAX_BITPOOL        35u   /* advertised max (SEP caps): high quality while fitting 12 frames/pkt on MTU 1008 */
 #define HP_TXQ_PKT_CAP        4u    /* = MAX_OUTPUT_A2DP_SRC_FRAME_QUEUE_SZ + 1 (bt_port_prefix.h, Bluedroid patch 0034) */
 #define HP_MAX_PKT_PER_TICK   2u
-#define HP_BP_PKT_PER_TICK    3u    /* catch-up burst cap while draining back-pressure credit (<= 85 ms 48k ring) */
 #define HP_CREDIT_TICKS       4u    /* 80 ms: a BTC tick held up < 80 ms by higher-priority tasks loses no air time
                                        * (silicon 2026-11-25: with 2, 3.3 % of the stream was lost to late ticks) */
-#define HP_BP_CREDIT_MS       320u  /* back-pressure catch-up cap (~12 pkts = headset sink jitter-buffer vacancy;
-                                       * prevents > 320 ms bursts from overflowing the sink buffer into fast-forward) */
 #define HP_LAT_MS             150u  /* used until the sink sends a delay report */
 #define HP_STALL_MS           2500u /* > sub-second/2 s body-shadow RF fades (no premature 0406 disconnect), < 4 s */
 #define HP_SPEECH_BP          24u   /* <= 16 kHz source, 183 kbps joint stereo at 48 kHz */
@@ -116,7 +115,9 @@ typedef struct {
     /* Fits the alignment gap before last_ack_us. BTC writes, diagnostics read. */
     uint16_t relief_sbc;       /* SBC frames left at reduced bitrate */
     uint8_t  adaptive;         /* explicit bench bitpools stay fixed */
-    uint8_t  busy_ticks;       /* consecutive BTC samples above the backlog threshold */
+    uint8_t  busy_ticks : 4;   /* consecutive BTC samples above the backlog threshold */
+    uint8_t  prefill_ticks : 3; /* BTC only, bounded wait for the first block after a flush */
+    uint8_t  short_wait : 1;    /* already gave the decoder a tick to finish this packet */
     int64_t  last_ack_us;
     uint32_t seen_flush_req, seen_drop_req;
     /* packet records: [rh, rt) in send order; acked ones stay for lat_ms (BTC) */
@@ -160,6 +161,8 @@ void     hp_tx_on_nocp(hp_tx_t *t, uint32_t npkts);
 void     hp_tx_set_delay_report(hp_tx_t *t, uint32_t delay_0p1ms);
 
 /* ---- app task ---- */
+/* Between STARTED and SUSPEND, test a new source against the fixed stream parameters. */
+int      hp_tx_app_needs_resize(const hp_tx_t *t);
 /* Seek: drops the ring at once (new flush epoch) and asks the tick to drop audio_tx_q if enabled (§4.5). */
 void     hp_tx_request_flush(hp_tx_t *t);
 /* End of file (aout_stop, rev 3 R-M7): like a flush, and audio_tx_q is always dropped. */

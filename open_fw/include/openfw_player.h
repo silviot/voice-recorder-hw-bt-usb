@@ -154,6 +154,9 @@ int  openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav
                          ui_model_t *m);
 void openfw_play_file(exfat_vol_t *vol, const char *dir_path, const char *wav_name);
 int  openfw_player_audio_started(void);
+/* CPU0 live bookmark writes only. Retry on the next player tick if either
+ * output needs a refill first. Pause and EOF can always commit immediately. */
+int  openfw_player_save_ready(uint8_t play_state);
 /* 1 when play_pos_sec reflects a calibrated sample index from byte 0 (always 1 for WAV/ADPCM and calibrated MP3;
  * 0 while an unindexed MP3 coarse seek is still catching up its frame-progression index). */
 int  openfw_player_pos_calibrated(void);

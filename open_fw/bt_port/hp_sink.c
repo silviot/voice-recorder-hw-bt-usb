@@ -167,7 +167,7 @@ uint32_t hp_rs_process(hp_rs_t *rs, const int16_t *in, uint32_t n_in, uint32_t *
     /* HP_RS_GEN: output at input time n + mu from the newest 16 inputs x[n-7 .. n+8] (8 inputs lookahead). */
     const int16_t (*tab)[HP_RSG_TAPS] = rs->down ? hp_rsg_down_taps : hp_rsg_up_taps;
     while (made < n_out) {
-        while (rs->ahead < 8u) {
+        while (rs->ahead < (int32_t)HP_RS_LOOKAHEAD) {
             if (used == n_in) {
                 *used_in = used;
                 return made;
@@ -203,7 +203,9 @@ uint32_t hp_rs_process(hp_rs_t *rs, const int16_t *in, uint32_t n_in, uint32_t *
 #endif
         made++;
         uint64_t pos = (rs->frac_q32 & 0xFFFFFFFFull) + rs->step_q32;
-        rs->ahead -= (uint32_t)(pos >> 32);
+        /* At ratios above 8:1 the next base is beyond all inputs seen
+         * so far. Carry that deficit across chunks instead of wrapping. */
+        rs->ahead -= (int32_t)(pos >> 32);
         rs->frac_q32 = pos & 0xFFFFFFFFull;
     }
     *used_in = used;
@@ -279,6 +281,8 @@ static void publish_flush(hp_sink_t *s)
     uint32_t w = HP_LD(&s->wr);
     HP_ST(&s->flush_wr, w);
     s->tap_rd = w;
+    HP_ST(&s->input_done, 0u);
+    HP_ST(&s->refill_ms, 0u);
     HP_ST(&s->independent_dac, 0u);
     HP_STR(&s->flush_gen, HP_LD(&s->flush_gen) + 1u);   /* flush_wr / fmt_* visible with the new generation */
     HP_FENCE();                                          /* ... and before any post-flush slot write (seqlock) */
@@ -289,6 +293,7 @@ HP_COLD void hp_sink_set_format(hp_sink_t *s, uint32_t src_rate, uint8_t ch)
     s->p_rate = src_rate;
     s->p_ch = (ch == 1u) ? 1u : 2u;
     s->cap = ring_frames(s, src_rate, s->p_ch);
+    s->check_format = 1u;
     HP_ST(&s->fmt_rate, src_rate);
     HP_ST(&s->fmt_ch, s->p_ch);
     publish_flush(s);
@@ -325,6 +330,7 @@ uint32_t hp_sink_write(hp_sink_t *s, const int16_t *pcm, uint32_t n, uint8_t ch)
             slot_st(&d[0], (int16_t)(((int32_t)pcm[2u * i] + pcm[2u * i + 1u]) >> 1));
         }
     }
+    if (k) HP_ST(&s->input_done, 0u);
     HP_STR(&s->wr, w + k);   /* payload before index */
     return k;
 }

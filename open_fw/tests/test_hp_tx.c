@@ -15,6 +15,7 @@
 #include "hp_tx.h"
 #include "hp_selftest.h"
 #include "hp_test_util.h"
+#include "playback_trace.h"
 #include "oi_codec_sbc.h"
 
 /* ------------------------------------------------------------------ fake stack */
@@ -123,7 +124,7 @@ static void stack_step(void)
         F.dn++;
     }
     while (F.dn && !F.nocp_stop && F.d[F.dh].done_at <= F.now) {
-        if (F.link_Bps) {
+        if (T.conn_rate) {
             /* How much initial playout reserve would this delivery trace need? */
             if (!F.first_rx) F.first_rx = F.now;
             int64_t lag = F.now - F.first_rx - (int64_t)F.d[F.dh].ts * 1000000 / T.conn_rate;
@@ -185,11 +186,11 @@ static int64_t g_next_tick;
 static double g_jitter;   /* fraction of the period a tick may be late */
 static unsigned g_seed = 1;
 
-static void setup(uint32_t src_rate, int src_ch, uint32_t conn_rate, uint32_t fpp, uint8_t max_bp, const hp_tx_tun_t *tun,
-                  int64_t air_us, int down_max)
+static void setup_banks(uint32_t src_rate, int src_ch, uint32_t conn_rate, uint32_t fpp, uint8_t max_bp,
+                        const hp_tx_tun_t *tun, int64_t air_us, int down_max, int16_t *extra)
 {
     fake_reset(air_us, down_max);
-    hp_sink_init(&S, g_ring, sizeof(g_ring));
+    hp_sink_init_banks(&S, g_ring, extra, sizeof(g_ring));
     g_src_rate = src_rate; g_src_ch = src_ch; g_written = 0; g_feed = 1; g_feed_limit = 0xFFFFFFFFu;
     hp_sink_set_format(&S, src_rate, (uint8_t)src_ch);
     hp_tx_init(&T, &k_ops, &S, tun);
@@ -202,6 +203,12 @@ static void setup(uint32_t src_rate, int src_ch, uint32_t conn_rate, uint32_t fp
     F.want_nf = (uint16_t)fpp;
     g_next_tick = F.now + (int64_t)g_tick_ms * 1000;
     g_jitter = 0;
+}
+
+static void setup(uint32_t src_rate, int src_ch, uint32_t conn_rate, uint32_t fpp, uint8_t max_bp, const hp_tx_tun_t *tun,
+                  int64_t air_us, int down_max)
+{
+    setup_banks(src_rate, src_ch, conn_rate, fpp, max_bp, tun, air_us, down_max, NULL);
 }
 
 /* advance virtual time by ms, ticking and feeding */
@@ -741,6 +748,42 @@ static void test_speech_saturation(void)
     }
 }
 
+static void test_music_saturation(void)
+{
+    /* A seven-frame packet needs 23,786 B/s at bitpool 24, 19,286 B/s
+     * at 18, including the 17 bytes of modeled transport overhead. */
+    setup(44100, 2, 48000, 7, 35, NULL, 0, 6);
+    F.link_Bps = 60000;
+    run_ms(1000, 1);
+    F.link_Bps = 21000;
+    run_ms(1200, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 18, "music queue failed to drain at bitpool 24");
+    T.cfg.min_bp = 22;
+    CHECK(hp_tx_packet_bitpool(&T) == 22, "music fallback ignored peer minimum");
+    T.cfg.min_bp = 2;
+    run_ms(14800, 1);
+    printf("  21 kB/s stereo music: peak arrival lag %lld ms, clipped %u\n",
+           (long long)(F.max_lag_us / 1000), T.clip_pkts);
+    CHECK(!T.clip_pkts && F.max_lag_us < 300000, "music exhausted 300 ms playout reserve");
+    F.link_Bps = 60000;
+    run_ms(11000, 1);
+    CHECK(hp_tx_packet_bitpool(&T) == 35, "music quality never recovered");
+    CHECK(!F.ts_gaps && !F.nf_bad && !F.mtu_over && !T.st.pad_pcm && !g_events, "music pacing changed");
+    int16_t *pcm;
+    size_t n = peer_decode(&pcm);
+    CHECK(n == F.peer_frames * 128u, "decoder lost frames during music recovery");
+    free(pcm);
+
+    /* 8 s at 44.1 kHz is a fractional number of SBC frames. A normal
+     * reduction must not briefly select the more severe tier. */
+    setup(44100, 2, 44100, 7, 35, NULL, 0, 6);
+    HP_ST(&T.relief_sbc, (8u * 44100u + 127u) / 128u);
+    CHECK(hp_tx_packet_bitpool(&T) == 24, "ordinary 44.1 kHz fallback misclassified as severe");
+    hp_sink_set_format(&S, 16000, 1);
+    hp_sink_sync(&S);
+    CHECK(hp_tx_packet_bitpool(&T) == 18, "ordinary speech fallback misclassified as severe");
+}
+
 static void test_queued_and_units(void)
 {
     /* 16 kHz source on a 48 kHz link: queued_frames is in SOURCE frames and within one packet of the truth */
@@ -951,6 +994,270 @@ static void test_rf_backpressure_and_watchdog(void)
           "full-txq stall missed (%d ms)", fired_ms);
 }
 
+static void test_high_rate_packets(void)
+{
+    /* A 192 kHz WAV after an ordinary track on the same connection.
+     * The MTU can allow more PCM than an entire source ring holds. */
+    static int16_t extra[8192];
+    static const struct {
+        unsigned link, banks, mtu_fpp, fpp, tick;
+    } cases[] = {
+        {48000, 1, 12, 7, 15}, /* 6,144 source frames in a 4,096-frame ring */
+        {48000, 1,  7, 7, 15}, /* one packet fits but two per 20 ms cannot */
+        {44100, 1, 10, 7, 16},
+        {44100, 2, 15, 14, 20},
+        {48000, 2, 12, 12, 20}, /* existing geometry is safe */
+    };
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        setup_banks(44100, 2, cases[j].link, cases[j].mtu_fpp, 35, NULL, 1500, 6,
+                    cases[j].banks == 2 ? extra : NULL);
+        CHECK(!hp_tx_app_needs_resize(&T), "ordinary music would restart");
+        hp_sink_set_format(&S, 192000, 2);
+        g_src_rate = 192000;
+        g_written = 0;
+        int resize = hp_tx_app_needs_resize(&T);
+        CHECK(resize == (cases[j].fpp != T.fpp || cases[j].tick != g_tick_ms), "format change %u", j);
+        if (resize) {
+            HP_ST(&S.pause_pending, HP_PAUSE_RESTART);
+            hp_tx_stop(&T, HP_STOP_SUSPEND);
+            HP_ST(&S.pause_pending, HP_PAUSE_NONE);
+            g_tick_ms = hp_tx_start(&T);
+            F.want_nf = T.fpp;
+            g_next_tick = F.now + (int64_t)g_tick_ms * 1000;
+        }
+        CHECK(T.fpp == cases[j].fpp && g_tick_ms == cases[j].tick && !hp_tx_app_needs_resize(&T),
+              "rate fit %u: fpp %u, tick %u", j, T.fpp, g_tick_ms);
+        run_ms(4000, 1);
+        CHECK(!T.st.pad_pcm && !T.clip_pkts && !T.st.tx_lost_sbc && !F.nf_bad && !F.ts_gaps &&
+              !F.mtu_over && !g_events, "192 kHz packet did not fit (%u pads)", T.st.pad_pcm);
+        CHECK(fabs(T.sent_sbc - expected_frames(4.0, T.conn_rate)) <= T.fpp,
+              "192 kHz rate fell behind (%u frames)", T.sent_sbc);
+        hp_sink_set_format(&S, 44100, 2);
+        CHECK(!hp_tx_app_needs_resize(&T), "smaller source triggered an unnecessary restart");
+    }
+}
+
+static void test_pacing_policy(void)
+{
+    /* A 20 ms tick earns 960 connection frames. Four complete packets
+     * were already owed. Each one needs up to 824 source frames. */
+    const uint64_t cost = 896000000u;
+    hp_pace_input_t in = {
+        .credit = 4u * cost, .normal_limit = 3840000000ull,
+        .elapsed_us = 20000, .tick_ms = 20, .link_hz = 48000, .source_hz = 44100,
+        .packet_link = 896, .capacity_src = 8192, .available_src = 8192, .refill_ms = 64,
+        .room = 4, .burst = 2, .recovery = 1, .two_banks = 1,
+    };
+    hp_pace_plan_t p = hp_pace_plan(&in);
+    CHECK(p.phase == HP_PACE_RECOVERY && p.saturated && p.due == 5 && p.normal == 1 &&
+          p.slots == 3 && p.packet_src == 824 && p.reserve_src == 6487, "recovery at 44.1 kHz");
+    CHECK(hp_pace_offer(&p, 0, 8192).normal == 1, "service the current deadline first");
+    CHECK(hp_pace_offer(&p, 1, 7368).extra == 2 && hp_pace_offer(&p, 1, 6487).extra == 1,
+          "bounded recovery grant");
+    CHECK(hp_pace_offer(&p, 2, 6486).reason == HP_WAIT_RESERVE &&
+          hp_pace_offer(&p, 3, 8192).reason == HP_WAIT_BURST, "reserve and encoder budget");
+    in.two_banks = 0;
+    /* A mono recording has room for a measured slow refill. Extremely
+     * slow reads cannot cause arbitrarily long recovery holds. */
+    in.source_hz = 16000;
+    in.refill_ms = 8;
+    CHECK(hp_pace_plan(&in).reserve_src == 299 + 1024 + 22, "minimum refill budget");
+    in.refill_ms = 96;
+    CHECK(hp_pace_plan(&in).reserve_src == 299 + 1536 + 22, "measured refill budget");
+    in.refill_ms = 255;
+    CHECK(hp_pace_plan(&in).reserve_src == 299 + 2304 + 22, "bounded refill budget");
+    in.source_hz = 44100;
+    in.capacity_src = in.available_src = 4096;
+    p = hp_pace_plan(&in);
+    CHECK(p.reserve_src == 824 + 1536 + 59, "single bank reserve plus fractional deadline");
+    in.room = 0;
+    p = hp_pace_plan(&in);
+    CHECK(p.phase == HP_PACE_CONGESTED && hp_pace_offer(&p, 0, 4096).reason == HP_WAIT_TRANSPORT,
+          "transport room");
+    in.room = 4;
+    in.draining = 1;
+    p = hp_pace_plan(&in);
+    CHECK(p.phase == HP_PACE_DRAINING && hp_pace_offer(&p, 0, 4096).reason == HP_WAIT_DRAIN,
+          "transport draining");
+    in.draining = 0;
+    in.prefill = HP_PREFILL_TICKS;
+    in.available_src = 448;
+    p = hp_pace_plan(&in);
+    CHECK(!p.credit && hp_pace_offer(&p, 0, 448).reason == HP_WAIT_PRIME, "short first block");
+    in.input_done = 1;
+    p = hp_pace_plan(&in);
+    CHECK(!p.prefill && hp_pace_offer(&p, 0, 448).normal && hp_pace_offer(&p, 1, 448).extra == 1 &&
+          hp_pace_offer(&p, 2, 0).reason == HP_WAIT_RESERVE, "no recovery silence after EOF");
+    in.input_done = in.prefill = in.recovery = 0;
+    in.fresh = 1;
+    in.credit += cost / 4u;
+    p = hp_pace_plan(&in);
+    CHECK(p.phase == HP_PACE_STEADY && p.credit == 960000000u + cost / 4u && p.due == 1 &&
+          hp_pace_offer(&p, 0, 448).reason == HP_WAIT_PARTIAL &&
+          hp_pace_offer(&p, 1, 448).reason == HP_WAIT_TIME, "seek clears debt and keeps fractional phase");
+
+    /* A peer can refuse the SUSPEND for a packet resize. A full ring
+     * then holds only part of one packet. Never use it for an extra. */
+    in.fresh = 0;
+    in.recovery = in.waited = 1;
+    in.available_src = in.capacity_src;
+    in.packet_link = 1536;
+    in.source_hz = 192000;
+    in.credit = 4ull * in.packet_link * 1000000u;
+    p = hp_pace_plan(&in);
+    CHECK(!p.normal && p.packet_src > in.capacity_src &&
+          hp_pace_offer(&p, 0, in.available_src).reason == HP_WAIT_PARTIAL, "partial recovery grant");
+}
+
+static void test_trimmed_start(void)
+{
+    /* A new file on an already running link. AAC priming leaves a short
+     * first block. The following full blocks take a tick apiece. */
+    setup(44100, 2, 48000, 7, 35, NULL, 1500, 6);
+    run_ms(200, 1);
+    uint32_t before = T.st.real_pcm;
+    hp_sink_set_format(&S, 44100, 2);
+    g_written = 0;
+    g_feed_limit = 448;
+    run_ms(20, 1);
+    CHECK(T.st.real_pcm == before && hp_sink_queued(&S) == 448, "partial first packet consumed");
+    g_feed_limit += 1024;
+    run_ms(20, 1);
+    g_feed_limit += 1024;
+    run_ms(20, 1);
+    CHECK(T.st.real_pcm > before && !T.st.pad_pcm, "trimmed start padded %u", T.st.pad_pcm);
+    g_feed_limit = UINT32_MAX;
+    run_ms(500, 1);
+    CHECK(!T.st.pad_pcm && !F.ts_gaps && !g_events, "gap after startup");
+
+    /* A genuine sub-packet clip must not wait for another write. */
+    hp_tx_request_flush(&T);
+    g_feed_limit = g_written + 448;
+    before = T.st.real_pcm;
+    run_ms(3u * g_tick_ms, 1);
+    CHECK(T.st.real_pcm > before, "short clip waited longer than two ticks");
+    run_ms(500, 1);
+    CHECK(!hp_tx_app_is_busy(&T), "short clip stuck at startup");
+
+    /* With explicit EOF even a first block this small is ready now. */
+    hp_tx_request_flush(&T);
+    g_feed_limit = g_written + 448;
+    feed();
+    hp_sink_end_input(&S);
+    before = T.st.real_pcm;
+    run_ms(g_tick_ms, 1);
+    /* real_pcm counts resampled 48 kHz frames. The ring counts 44.1 kHz frames. */
+    CHECK(T.st.real_pcm > before && !hp_sink_queued(&S), "explicit EOF waited for more data");
+    hp_sink_set_format(&S, 48000, 2);
+    CHECK(!HP_LD(&S.input_done), "EOF survived a format change");
+
+    /* A delayed refill can land one tick after recovery has ended.
+     * Leave half a packet in the ring at normal cadence, then resume. */
+    setup(48000, 2, 48000, 7, 35, NULL, 1500, 6);
+    run_ms(200, 1);
+    g_feed_limit = g_written + (448u + 896u - hp_sink_queued(&S) % 896u) % 896u;
+    for (unsigned ms = 0; ms < 200 && !T.short_wait; ms++) run_ms(1, 1);
+    CHECK(T.short_wait && hp_sink_queued(&S) == 448u && !T.st.pad_pcm,
+          "partial packet padded before the next refill");
+    g_feed_limit = UINT32_MAX;
+    run_ms(500, 1);
+    CHECK(!T.st.pad_pcm && !g_events && !F.ts_gaps, "gap after delayed refill");
+}
+
+static void test_music_recovery(void)
+{
+    /* A 44.1 kHz AAC decoder delivers 1,024 frames at a time. Charge 19 ms
+     * per block, starting the next decode only after the previous block
+     * fits. An instant refill before every tick hides burst starvation.
+     * Match the 48 kHz, seven-frame link and the 470 / 2,219 ms delays
+     * observed on the recorder. Also exercise packets longer than a tick. */
+    static int16_t extra[8192];
+    static const struct {
+        unsigned rate, fpp, cost, hold, slow_refill;
+        uint64_t trace[2];
+    } cases[] = {
+        {44100, 7, 19, 0, 0, {0x211dfcf0576e7c44ULL, 0xd2d60e1f559f0c44ULL}},
+        {44100, 7, 19, 470, 0, {0x33688b13ecf62ab7ULL, 0x16e36fbc39b245d9ULL}},
+        {44100, 7, 19, 2219, 0, {0x6029044114ad1015ULL, 0x137e6c60b977a38cULL}},
+        {48000, 12, 21, 470, 0, {0x736445828a624890ULL, 0xcd87bc7b94cb2b5aULL}},
+        {44100, 7, 19, 470, 144, {0, 0x28cd3639ec57678cULL}}, /* slow refill overlaps catch-up */
+    };
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        for (int banks = cases[j].slow_refill ? 2 : 1; banks <= 2; banks++) {
+            setup_banks(cases[j].rate, 2, 48000, cases[j].fpp, 35, NULL, 1500, 6, banks == 2 ? extra : NULL);
+            unsigned period = cases[j].hold + (cases[j].slow_refill ? 3200u : 1500u);
+            unsigned duration = 1000u + 3u * period, slow_at = 1000u + cases[j].hold + 80u;
+            unsigned left = cases[j].cost;
+            unsigned recovering = 0, max_recovery = 0, recoveries = 0;
+            uint64_t trace = PLAYBACK_TRACE_INIT;
+            g_feed_limit = g_written;
+            for (unsigned ms = 1; ms <= duration; ms++) {
+                F.nocp_stop = ms >= 1000u && ms < duration && (ms - 1000u) % period < cases[j].hold;
+                run_ms(1, 1);
+                if (F.nocp_stop) recovering = ms + 1u;
+                if (ms % g_tick_ms == 0) {
+                    trace = playback_trace_tick(trace, ms, &T, F.qn, F.dn, 0, 0);
+                    if (recovering && !F.nocp_stop && T.bp_state == HP_BP_NONE) {
+                        if (ms - recovering > max_recovery) max_recovery = ms - recovering;
+                        recoveries++;
+                        recovering = 0;
+                    }
+                }
+                if (left && !--left) g_feed_limit += 1024u;
+                if (!left) {
+                    feed();
+                    if (g_written == g_feed_limit) {
+                        left = cases[j].cost;
+                        if (cases[j].slow_refill && ms >= slow_at) {
+                            left = cases[j].slow_refill;
+                            slow_at += period;
+                        }
+                    }
+                }
+            }
+            printf("  stereo %u Hz x%d, fpp %u, 3 x %u ms, slow refill %u ms: %u packets, %u missing PCM frames, "
+                   "peak lag %lld ms, recovered %u times (max %u ms), clipped %u, trace %016llx\n",
+                   cases[j].rate, banks, T.fpp, cases[j].hold, cases[j].slow_refill, T.st.pkts, T.st.pad_pcm,
+                   (long long)(F.max_lag_us / 1000), recoveries, max_recovery, T.clip_pkts, (unsigned long long)trace);
+            CHECK(trace == cases[j].trace[banks - 1], "packet or queue trace changed");
+            if (!cases[j].hold) {
+                CHECK(!T.clip_pkts && hp_tx_packet_bitpool(&T) == 35 && F.max_lag_us < 20000,
+                      "healthy music changed cadence or quality");
+            }
+            CHECK(!cases[j].slow_refill || slow_at > duration, "missed a slow refill");
+            CHECK(!T.st.pad_pcm && !T.st.tx_lost_sbc && !F.ts_gaps && !F.nf_bad && !g_events,
+                  "music recovery starved or lost audio (%u pads)", T.st.pad_pcm);
+            CHECK(T.st.max_burst <= HP_BP_PKT_PER_TICK && !F.mtu_over, "invalid music burst");
+            if (cases[j].rate == 44100u && cases[j].hold == 470u) {
+                double expected = expected_frames(duration / 1000.0, T.conn_rate);
+                CHECK(recoveries == 3 && max_recovery <= (cases[j].slow_refill ? 2000u : 1500u) &&
+                      F.max_lag_us <= 490000, "music recovery exceeded its time budget");
+                CHECK(!T.clip_pkts && fabs(T.sent_sbc - expected) <= T.fpp,
+                      "music failed to catch up (%u vs %.1f SBC frames)", T.sent_sbc, expected);
+            } else if (cases[j].hold == 2219u) {
+                CHECK(T.clip_pkts && recoveries == 3 && max_recovery <= 1500u,
+                      "outage should register missed deadlines and return to cadence");
+            }
+        }
+    }
+
+    /* The 320 ms cap is exactly twelve packets here. Finish with less
+     * than one packet queued during the blackout. The tail has to play
+     * even if the producer never runs again. */
+    setup(48000, 2, 48000, 10, 35, NULL, 1500, 6);
+    run_ms(500, 1);
+    F.nocp_stop = 1;
+    for (unsigned i = 0; i < 500 && F.qn < 2; i++) run_ms(1, 1);
+    g_feed = 0;
+    run_ms(1000, 1);
+    CHECK(T.clip_pkts && hp_sink_queued(&S) && hp_sink_queued(&S) < T.fpp * T.spf,
+          "short tail did not reach the full queue (%u frames)", hp_sink_queued(&S));
+    F.nocp_stop = 0;
+    run_ms(1000, 1);
+    CHECK(!g_events && !hp_tx_app_is_busy(&T) && T.st.real_pcm == g_written,
+          "short tail stranded at the credit cap (%u of %u)", T.st.real_pcm, g_written);
+}
+
 static void test_selftest_golden(void)
 {
     static hp_selftest_work_t w;
@@ -975,10 +1282,15 @@ int main(void)
     test_speech_congestion_resume();
     test_pause_restart();
     test_speech_saturation();
+    test_music_saturation();
     test_queued_and_units();
     test_position();
     test_stall_watchdog();
     test_rf_backpressure_and_watchdog();
+    test_high_rate_packets();
+    test_pacing_policy();
+    test_trimmed_start();
+    test_music_recovery();
     fake_reset(0, 0);
     printf("test_hp_tx: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

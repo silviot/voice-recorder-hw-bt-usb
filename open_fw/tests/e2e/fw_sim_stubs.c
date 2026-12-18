@@ -1631,6 +1631,8 @@ int aout_start(uint32_t src_rate, uint8_t vol_0_31) { return audio_dac_start(src
 int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch) { (void)ch; return audio_dac_write_stereo(pcm, n); }
 int aout_has_read_slack(uint32_t d, uint32_t b) { (void)b; return audio_dac_queued_frames() >= d; }
 int aout_is_busy(void) { return audio_dac_is_busy(); }
+void aout_report_refill(uint32_t elapsed_ms) { (void)elapsed_ms; }
+int aout_drain_busy(void) { return audio_dac_is_busy(); }
 void aout_flush(void) { audio_dac_flush(); }
 uint32_t aout_queued_frames(void) { return audio_dac_queued_frames(); }
 void aout_set_mute(int muted) { audio_dac_set_mute(muted); }

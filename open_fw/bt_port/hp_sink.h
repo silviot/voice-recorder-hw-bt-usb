@@ -2,7 +2,7 @@
  * count, producer-side flush index, resampler to the A2DP connection rate, mono <-> stereo, gain and mute.
  * Pure C, no RTOS or Bluedroid dependency (host-tested by tests/test_hp_sink.c, TSan stress included).
  *
- * Threads: ONE producer (app task: hp_sink_set_format/write/flush/queued/tap_*), ONE consumer (BTC tick:
+ * Threads: ONE producer (app task: hp_sink_set_format/write/flush/end_input/queued/tap_*), ONE consumer (BTC tick:
  * hp_sink_set_out_rate/pull). Indices are free-running uint32_t frame counters; payload stores are ordered before
  * index stores (release), and the consumer re-checks the flush generation after copying a chunk (seqlock), so it
  * never consumes a slot the producer rewrote after a flush.
@@ -33,6 +33,7 @@
 
 #define HP_SINK_CHUNK   64u   /* consumer copy granule (source frames) */
 #define HP_RS_HIST      32u   /* resampler history per channel (>= 24 taps + lookahead) */
+#define HP_RS_LOOKAHEAD  8u   /* source frames needed ahead of the first general FIR output */
 
 /* Any local SUSPEND can race Play. Only a recovery pause also resets
  * the encoder and bitrate when the headset confirms it. */
@@ -45,7 +46,7 @@ typedef struct {
     uint32_t src, dst;
     uint64_t step_q32;        /* src / dst in Q32 (GEN) */
     uint64_t frac_q32;        /* fractional input position (GEN) */
-    uint32_t ahead;           /* inputs pushed beyond the current base index (GEN) */
+    int32_t  ahead;           /* signed offset from the next base input (GEN) */
     uint8_t  x3_phase;        /* next output phase 0..2 (X3); 3 = need an input */
     uint8_t  ch;              /* channels in the history (ring channel count) */
     uint8_t  down;            /* GEN uses the downsampling table */
@@ -80,6 +81,11 @@ typedef struct {
     /* consumer-only */
     uint32_t c_rate, c_out_rate, c_cap;
     uint8_t  c_ch;
+    /* Producer-published state for this format/flush generation. These
+     * bytes use the existing alignment gap before c_seen_gen. */
+    uint8_t  input_done;
+    uint8_t  refill_ms; /* latest read + decode on CPU0, saturates at 255 ms */
+    uint8_t  check_format; /* app only, check the current packet size once per new source */
     uint32_t c_seen_gen;
     uint32_t chunk_pos, chunk_len;
     int16_t  chunk[HP_SINK_CHUNK * 2u];
@@ -99,6 +105,8 @@ void     hp_sink_set_format(hp_sink_t *s, uint32_t src_rate, uint8_t ch);
 /* Copies min(n, free) frames; returns frames accepted. ch must equal the ring's channel count, or be 2 with a mono
  * ring (downmix (L+R)/2); anything else returns 0 and counts ch_mismatch. */
 uint32_t hp_sink_write(hp_sink_t *s, const int16_t *pcm, uint32_t n, uint8_t ch);
+/* Only after the last source frame was accepted. Flush starts a new epoch. */
+static inline void hp_sink_end_input(hp_sink_t *s) { HP_STR(&s->input_done, 1u); }
 /* Drop everything not yet consumed, at once from the producer's point of view (§3.3). */
 void     hp_sink_flush(hp_sink_t *s);
 /* Source-rate frames not yet resampled (ring + consumer chunk). */

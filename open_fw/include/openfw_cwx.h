@@ -141,6 +141,7 @@ typedef struct {
     cwx_word_t    pending_word;
     uint8_t       has_prev_word;
     uint8_t       prev_word_spk;
+    uint8_t       anchoring;
     uint32_t      count;
     cwx_tr_line_t lines[CWX_TR_BUF_LINES];
 } cwx_tr_pager_t;
@@ -148,6 +149,12 @@ typedef struct {
 uint32_t cwx_measure_md_px(const char *s, uint32_t len);
 void     cwx_tr_pager_init(cwx_tr_pager_t *p, cwx_stream_t *cwx, uint16_t max_w_px);
 int      cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_view_t *out);
+/* Keep the last displayed view on CWX_TR_WAIT. A paced poll yields after
+ * refilling the word cache, once the current line is complete. */
+enum { CWX_TR_WAIT = -2 };
+typedef enum { CWX_TR_CACHED, CWX_TR_PACED, CWX_TR_SYNC } cwx_tr_io_t;
+int      cwx_tr_pager_poll(cwx_tr_pager_t *p, uint32_t pos_ms, int paused,
+                           cwx_tr_io_t io, cwx_tr_view_t *out);
 
 /* Optional CWR1 extension. Physical rows are keyed by line_id modulo six. */
 #define CWR_ROW_BYTES 600u

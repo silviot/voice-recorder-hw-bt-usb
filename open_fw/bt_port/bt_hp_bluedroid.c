@@ -1142,6 +1142,17 @@ static void link_request_start(void)
         /* There is no old stream left to stop. If Play overtook Pause
          * during the initial START, allow that fresh START to complete. */
         HP_ST(&g->sink.pause_pending, HP_PAUSE_NONE);
+    } else if (g->link == BT_HP_LINK_STARTED && g->sink.check_format) {
+        /* A new track can reuse an open stream. If its higher source
+         * rate would exhaust the ring, change packet size or tick only
+         * across SUSPEND/START. The demand below queues the restart.
+         * Check once so a refused SUSPEND cannot cause a retry loop. */
+        g->sink.check_format = 0u;
+        if (!g->susp_inflight && hp_tx_app_needs_resize(hp_tx_bd())) {
+            HP_ST(&g->sink.pause_pending, HP_PAUSE_RESTART);
+            g->mc_want = MC_SUSPEND;
+            mc_pump();
+        }
     }
     if (g->start_failed) {
         if (!time_reached(now, g->start_failed_at + BT_HP_START_COOLDOWN_MS)) {

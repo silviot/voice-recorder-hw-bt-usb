@@ -59,6 +59,8 @@ FW_PORT_SRCS := $(ROOT)/bt_port/bt_port_fw_stubs.c $(ROOT)/bt_port/bt_port_glue.
 HP_PURE_SRCS := $(ROOT)/bt_port/hp_sink.c $(ROOT)/bt_port/hp_tx.c $(ROOT)/bt_port/hp_selftest.c
 FW_PORT_SRCS += $(HP_PURE_SRCS) $(ROOT)/bt_port/hp_sbc.c $(ROOT)/bt_port/hp_tx_bd.c
 $(patsubst $(ROOT)/%.c,$(BUILD_DIR)/%.o,$(HP_PURE_SRCS)): CFLAGS += -Wextra -Werror
+# Keep the full pacer and its inlined decisions in SRAM, including the bench image.
+$(BUILD_DIR)/bt_port/hp_tx.o: CFLAGS += -Oz
 # Only normal firmware can keep the FIR tables beside the decoder in the upload arena.
 HP_TAPS_FLAGS := $(if $(filter 1,$(DEV_EXP)),,-DOPENFW_HP_TAPS_IN_SRAM)
 $(BUILD_DIR)/bt_port/hp_sink.o: CFLAGS += $(HP_TAPS_FLAGS)

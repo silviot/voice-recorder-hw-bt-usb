@@ -27,7 +27,9 @@ typedef enum { AOUT_ROUTE_NONE = 0, AOUT_ROUTE_DAC, AOUT_ROUTE_BT, AOUT_ROUTE_BO
 
 int      aout_start(uint32_t src_rate, uint8_t vol_0_31);       /* 0 = ok; never blocks on the headset (async START) */
 int      aout_write(const int16_t *pcm, uint32_t n, uint8_t ch);/* frames accepted, 0 = full (partial ok) */
+void     aout_report_refill(uint32_t elapsed_ms);               /* one source block, excluding output waits */
 int      aout_is_busy(void);                                    /* real (non-pad) audio still to be heard */
+int      aout_drain_busy(void);                                 /* signal end of input, then report pending audio */
 void     aout_flush(void);                                      /* drop everything not yet heard (best effort) */
 uint32_t aout_queued_frames(void);                              /* source-rate frames written but not yet heard */
 /* Can the app spend a short interval on background I/O? Check each active PCM
@@ -122,6 +124,7 @@ typedef struct {
     uint32_t last_dry_poll_us, last_dry_trail, last_dry_target;
     uint32_t dac_dry, early_flips, last_behind, last_trail;
     uint32_t wired_read_frames;  /* jack PCM supplied independently of the headset ring */
+    uint32_t live_pad_pcm;       /* BT padding between accepted writes in the same playback epoch */
     uint8_t  last_early;
 } aout_stats_t;
 void aout_get_stats(aout_stats_t *out);
@@ -134,6 +137,7 @@ int16_t *audio_dac_borrow_buf(uint32_t *out_bytes);
 #define aout_start(rate, vol)     audio_dac_start((rate), (vol))
 #define aout_write(pcm, n, ch)    audio_dac_write_stereo((pcm), (n))
 #define aout_is_busy()            audio_dac_is_busy()
+#define aout_drain_busy()         audio_dac_is_busy()
 #define aout_flush()              audio_dac_flush()
 #define aout_queued_frames()      audio_dac_queued_frames()
 #define aout_has_read_slack(d, b) (audio_dac_queued_frames() >= (d))

@@ -247,6 +247,8 @@ static void test_resampler(void)
         { 44100, 48000, 55.0 },   /* general */
         { 16000, 44100, 55.0 },
         { 48000, 44100, 55.0 },   /* downsampling table */
+        { 192000, 44100, 55.0 },
+        { 192000, 48000, 55.0 },
         { 8000, 48000, 55.0 },
         { 22050, 44100, 55.0 },
     };
@@ -266,6 +268,17 @@ static void test_resampler(void)
     CHECK(rs.mode == HP_RS_COPY, "copy mode");
     hp_rs_reset(&rs, 16000, 48000, 2);
     CHECK(rs.mode == HP_RS_X3, "x3 mode");
+
+    /* A 12:1 step exceeds the eight-frame lookahead. With an unsigned
+     * offset the resampler repeated its first sample without consuming
+     * more input. Bound the output even if that regression returns. */
+    int16_t input[240] = {0}, output[64];
+    uint32_t used = 0;
+    hp_rs_reset(&rs, 192000, 16000, 1);
+    uint32_t made = hp_rs_process(&rs, input, 73, &used, output, 64);
+    CHECK(made == 6u && used == 73u, "12:1 first chunk (%u out, %u in)", made, used);
+    made = hp_rs_process(&rs, input + 73, 167, &used, output, 64);
+    CHECK(made == 14u && used == 167u, "12:1 second chunk (%u out, %u in)", made, used);
 }
 
 /* Bounds for the M4's packed interpolation difference and rounded SMLAD

@@ -90,7 +90,9 @@ HP_COLD int hp_sbc_cfg_from_cie(const uint8_t cie[4], hp_sbc_cfg_t *out)
     return 0;
 }
 
-uint32_t hp_sbc_frame_len(const hp_sbc_cfg_t *c, uint8_t bp)
+/* Only configuration and bench reporting need the packet geometry.
+ * The encoder uses the prepared state in SRAM for every frame. */
+HP_COLD uint32_t hp_sbc_frame_len(const hp_sbc_cfg_t *c, uint8_t bp)
 {
     if (c == NULL || !(c->subbands == 4 || c->subbands == 8) || c->blocks == 0) {
         return 0;
@@ -107,7 +109,7 @@ uint32_t hp_sbc_frame_len(const hp_sbc_cfg_t *c, uint8_t bp)
     return len + (bits + 7u) / 8u;
 }
 
-uint32_t hp_sbc_pcm_per_frame(const hp_sbc_cfg_t *c)
+HP_COLD uint32_t hp_sbc_pcm_per_frame(const hp_sbc_cfg_t *c)
 {
     return c ? (uint32_t)c->blocks * c->subbands : 0u;
 }

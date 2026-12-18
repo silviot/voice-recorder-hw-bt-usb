@@ -251,8 +251,10 @@ typedef struct {
     uint32_t       len;
 } mem_cwx_src_t;
 
+static unsigned cwx_reads;
 static int mem_cwx_read(void *user, uint32_t offset, void *dst, uint32_t len, uint32_t *out_read)
 {
+    cwx_reads++;
     const mem_cwx_src_t *src = (const mem_cwx_src_t *)user;
     if (offset >= src->len) {
         *out_read = 0u;
@@ -648,6 +650,43 @@ static void test_cwx_engine(void)
             assert(target_in_line0 < cpager.lines[1].start_ms);
             assert(cwx_tr_pager_update(&cpager, target_in_line0, 0, &gv) == 1);
             assert(gv.active_slot == 2);
+
+            /* A cold seek yields between cache fills even as playback
+             * advances. A tick with a low audio queue may never read. */
+            cwx_tr_pager_init(&cpager, &ccwx, CWX_TR_MAX_LINE_W);
+            unsigned polls = 0u;
+            int rc;
+            do {
+                uint32_t t = 32000u + polls * 30u;
+                unsigned before = cwx_reads;
+                assert(cwx_tr_pager_poll(&cpager, t, 0, CWX_TR_CACHED, &gv) == CWX_TR_WAIT);
+                assert(cwx_reads == before);
+                rc = cwx_tr_pager_poll(&cpager, t, 0, CWX_TR_PACED, &gv);
+                assert(cwx_reads <= before + 1u);
+                assert(++polls < 16u);
+            } while (rc == CWX_TR_WAIT);
+            assert(rc == 1 && polls > 1u && gv.active_slot == 2);
+            unsigned before = cwx_reads;
+            assert(cwx_tr_pager_poll(&cpager, 32250u, 0, CWX_TR_CACHED, &gv) == 1);
+            assert(gv.word_len == 4u && cwx_reads == before);
+
+            /* A paused seek takes precedence over any half-loaded target. */
+            assert(cwx_tr_pager_poll(&cpager, 23000u, 0, CWX_TR_PACED, &gv) == CWX_TR_WAIT);
+            assert(cwx_tr_pager_update(&cpager, 50u, 1, &gv) == 1);
+            assert(cpager.last_pos_ms == 50u && !cpager.anchoring);
+            assert(cpager.lines[0].first_word_idx == 0u && gv.active_slot == 1);
+
+            /* With no seek table a forward jump should keep scanning
+             * from the current window, never return to word zero. */
+            ccwx.seek_count = 0u;
+            assert(cwx_tr_pager_update(&cpager, 15000u, 0, &gv) == 1);
+            uint32_t previous = ccwx.cur_word_idx;
+            do {
+                assert(cwx_tr_pager_poll(&cpager, 35500u, 0, CWX_TR_PACED, &gv) == 1);
+                assert(ccwx.cur_word_idx > previous);
+                previous = ccwx.cur_word_idx;
+            } while (previous < 356u);
+            assert(gv.word_len == 4u);
         }
     }
 

@@ -67,14 +67,33 @@ static int synth_tri;            /* synthesized file is a 200 Hz triangle on bot
 static int synth_mp3;            /* 1: periodic g_test_mp3_16k_mono; 2: 64 x 360B (80k) + 100,000 x 72B (16k) VBR */
 static int slow_index_io;
 static unsigned slow_index_reads, slow_index_starved;
+static unsigned lyric_delay_ms, lyric_reads, lyric_burst, lyric_max_burst;
 static int synth_mp3_corrupt_tail; /* >0: corrupt final 200 B of synth_mp3 stream */
 
 /* play_tick_cb probe */
 static const ui_model_t *g_tick_model;
 static unsigned tick_calls, tick_max_pos, tick_saw_end;
-static void count_tick(uint32_t now_ms)
+static void count_tick(uint32_t tick_ms)
 {
-    (void)now_ms;
+    (void)tick_ms;
+    if (!tick_calls) {
+        /* Starve the output only for these probes. A pending live save
+         * has a deadline across timer wrap, and never holds up pause/EOF. */
+        unsigned saved_count = count, saved_ms = now_ms;
+        count = 0u;
+        now_ms = UINT32_MAX - 100u;
+        assert(!openfw_player_save_ready(0u));
+        now_ms += 999u;
+        assert(!openfw_player_save_ready(0u));
+        now_ms++;
+        assert(openfw_player_save_ready(0u));
+        assert(!openfw_player_save_ready(0u));
+        assert(openfw_player_save_ready(1u));
+        assert(!openfw_player_save_ready(0u));
+        assert(openfw_player_save_ready(2u));
+        count = saved_count;
+        now_ms = saved_ms;
+    }
     tick_calls++;
     if (g_tick_model->play_pos_sec > tick_max_pos) tick_max_pos = g_tick_model->play_pos_sec;
     if (g_tick_model->play_state == 2u) tick_saw_end = 1;
@@ -191,6 +210,7 @@ int audio_dac_write_stereo(const int16_t *pcm, uint32_t frames)
         slot_off[idx] = 0;
     }
     submitted += frames;
+    lyric_burst = 0;
     if (now_ms >= win_from && now_ms < win_to) win_writes++;
     if (now_ms < win_from) before_win_l = pcm[2 * (frames - 1)];
     slots[idx] = frames;
@@ -256,6 +276,11 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent,
     if (ent->first_cluster == 0xCAFEBABEu && test_cwx_data != NULL) {
         uint32_t avail = (offset < test_cwx_size) ? (test_cwx_size - (uint32_t)offset) : 0u;
         uint32_t take = (len < avail) ? len : avail;
+        if (lyric_delay_ms && submitted) {
+            lyric_reads++;
+            if (++lyric_burst > lyric_max_burst) lyric_max_burst = lyric_burst;
+            advance(lyric_delay_ms);
+        }
         memcpy(dst, test_cwx_data + offset, take);
         *got = take;
         return 0;
@@ -3184,6 +3209,37 @@ static uint32_t build_calm_cwx(void)
     return words_off + CALM_WORDS * 15u;
 }
 
+static void test_slow_transcript(void)
+{
+    /* A cold resume used to perform 12 reads in a row before another
+     * audio write. Include a transcript without the optional seek table. */
+    static const press_t leave[] = { { KEY_BACK, 2200u, 2300u } };
+    exfat_vol_t vol = {0};
+    use_synth_file(600u);
+    for (int indexed = 1; indexed >= 0; indexed--) {
+        ui_model_t m = {0};
+        m.cfg.spk_vol = 18u;
+        m.play_file.resume_sec = 500u;
+        test_cwx_data = calm_cwx;
+        test_cwx_size = build_calm_cwx();
+        if (!indexed) put_le32_t(&calm_cwx[24], 0);
+        run_presses(leave, 1u);
+        lyric_delay_ms = 30u;
+        lyric_reads = lyric_burst = lyric_max_burst = 0;
+        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 0);
+        printf("    lyrics at 500 s, index %d: %u reads, up to %u between refills, %u missing frames\n",
+               indexed, lyric_reads, lyric_max_burst, gaps);
+        assert(lyric_reads && lyric_max_burst == 1u && !gaps);
+        assert(m.tr_active_slot > 0 && (unsigned)m.tr_active_slot < CWX_TR_VIEW_LINES);
+        assert(strstr(m.tr_lines[m.tr_active_slot].text, "w502"));
+    }
+    test_cwx_data = NULL;
+    test_cwx_size = lyric_delay_ms = synth_frames = 0u;
+    key_script = NULL;
+    stub_keys_reset();
+    strict = 1;
+}
+
 static void test_calm_text(void)
 {
     exfat_vol_t vol = {0};
@@ -4185,6 +4241,7 @@ int main(void)
     test_m6_phase3_player_regressions();
     test_jump();
     test_volume_overlay();
+    test_slow_transcript();
     test_calm_text();
     test_mp3_playback_and_features();
     test_m4a_playback_and_chapters();

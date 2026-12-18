@@ -46,6 +46,10 @@ SECTIONS
 
     /* Execute-in-Place code & read-only data mapped at 0x00C0F430 (flash 0x00F430) */
     .text 0x00C0F430 : {
+        /* Only stream configuration calls these. Keep the per-frame SBC
+         * encoder and the pacer's recovery path together in .bt_fast. */
+        *libbluedroid.a:sbc_encoder.o(.text.SBC_Encoder_Init)
+        *libbluedroid.a:sbc_analysis.o(.text.SbcAnalysisInit)
         *(EXCLUDE_FILE(
             *ui_spectrogram.o
             *lv_draw_sw_fill.o

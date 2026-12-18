@@ -862,7 +862,8 @@ int bt_lowbatt_poll(uint32_t now)
  * While the player is paused or at the end (ev 3) the stream carries silence pads by design: those passes only move
  * the baselines (the second field session's paused "tick" lines wrapped its start out of the 4 KiB ring), so the
  * line at the resume counts from the last paused pass.
- * Deltas since the last line: pk packets sent, pad silence packets (the ring ran dry: the headset hears a gap), late
+ * Deltas since the last line: pk packets sent, pad silence packets, live_pad padding frames between writes
+ * in one stream (confirmed on the next refill, which can fall in the next reporting interval), late
  * ticks, cs refused sends, lost frames never aired, dry DAC-empty edges (a gap on the wired jack), rs tap frames
  * dropped (pump_dac resync / skip), fl lockstep <-> early switches. Then the state now: nocp longest ack gap ms, lat
  * the headset's latency ms, q ring / headset-queued frames, e early, bh frames the jack trails by, tr tap frames
@@ -873,7 +874,7 @@ int bt_lowbatt_poll(uint32_t now)
 #include "../bt_port/bt_ctrl.h"
 static struct {
     uint32_t at, hb_at, full_us;
-    uint32_t pkts, pads, pad_pcm, late, cs, lost, dry, rs, fl, nocp, wired;
+    uint32_t pkts, pads, pad_pcm, live_pad, late, cs, lost, dry, rs, fl, nocp, wired;
     uint16_t clip;
     uint8_t reduced;
 } g_hh;
@@ -902,6 +903,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     /* A packet can contain both audio and silence. Count those missing PCM
      * frames even when no packet was entirely empty. */
     uint32_t pad_pcm = HP_LD(&t->st.pad_pcm), d_pad_pcm = pad_pcm - g_hh.pad_pcm;
+    uint32_t d_live_pad = a.live_pad_pcm - g_hh.live_pad;
     uint32_t d_cs = t->st.can_send_no - g_hh.cs, d_lost = t->st.tx_lost_sbc - g_hh.lost;
     uint32_t d_clip = (uint16_t)(HP_LD(&t->clip_pkts) - g_hh.clip);
     uint32_t d_dry = a.dac_dry - g_hh.dry, d_rs = a.dac_resync_frames - g_hh.rs, d_fl = a.early_flips - g_hh.fl;
@@ -919,7 +921,7 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     g_hh.full_us = full_us;
     if (ev == 0) {
         g_hh.at = now ? now : 1u;
-        int trouble = (d_pad | d_pad_pcm | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u ||
+        int trouble = (d_pad | d_pad_pcm | d_live_pad | d_late | d_cs | d_lost | d_clip | d_dry | d_rs | d_fl) != 0u ||
                       nocp_up || acl_ms >= 250u || g_hh.reduced;
 #if defined(OPENFW_PROFILE_PLAY) && OPENFW_PROFILE_PLAY
         int beat = bt_hp_streaming();   /* pair clean intervals with the player's PH samples */
@@ -945,6 +947,9 @@ void bt_hp_health(uint32_t now, int ev, int hs)
     openfw_log_puts(" pk=");    openfw_log_u32(d_pk);
     openfw_log_puts(" pad=");   openfw_log_u32(d_pad);
     openfw_log_puts(" pad_pcm="); openfw_log_u32(d_pad_pcm);
+    if (d_pad_pcm || d_live_pad) {
+        openfw_log_puts(" live_pad="); openfw_log_u32(d_live_pad);
+    }
     openfw_log_puts(" late=");  openfw_log_u32(d_late);
     openfw_log_puts(" cs=");    openfw_log_u32(d_cs);
     openfw_log_puts(" lost=");  openfw_log_u32(d_lost);
@@ -985,6 +990,7 @@ baselines:
     g_hh.pkts = t->st.pkts;
     g_hh.pads = t->st.pad_pkts;
     g_hh.pad_pcm = pad_pcm;
+    g_hh.live_pad = a.live_pad_pcm;
     g_hh.late = t->st.tick_late;
     g_hh.cs   = t->st.can_send_no;
     g_hh.lost = t->st.tx_lost_sbc;
@@ -5559,20 +5565,24 @@ static void apm_player_tick(uint32_t now_ms)
     if (!openfw_player_audio_started()) {
         return;
     }
-    apm_commit_started();
-
+    if (g_apm.commit_pending && openfw_player_save_ready(g_ui.play_state)) {
+        apm_commit_started();
+    }
     if (!g_sd_mounted) return;
     if (g_apm.active) {
         if (g_apm.failed >= APM_MAX_FAILS) return;
-    } else if (g_loc_v2.active_lib == OPENFW_LIB_MUSIC || g_apm.loc_failures >= APM_MAX_FAILS) {
-        return; /* Music remembers the track, not elapsed seconds. */
+    } else if (g_ui.play_lib == OPENFW_LIB_MUSIC || g_apm.loc_failures >= APM_MAX_FAILS) {
+        return; /* The persisted cursor may still point to the previous library. */
     }
     const playback_progress_t progress = {
         .now_ms = now_ms, .pos_sec = g_ui.play_pos_sec, .state = g_ui.play_state,
         .batt_mv = g_ui.batt_mv, .scrub_speed = g_ui.play_scrub_speed,
         .calibrated = openfw_player_pos_calibrated(), .recording = recorder_is_active(),
     };
-    if (!playback_checkpoint_due(&g_apm.checkpoint, &progress)) return;
+    /* Observe scrub and pause edges even while waiting for a refill. A
+     * deferred checkpoint is still due, and saves the latest playhead. */
+    if (!playback_checkpoint_due(&g_apm.checkpoint, &progress) || g_apm.commit_pending ||
+        !openfw_player_save_ready(progress.state)) return;
 
     uint32_t pos = progress.state == 2u ? APMEM_POS_DONE : progress.pos_sec;
     if (g_apm.active && !apm_save_live_slot(pos)) {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "openfw_cwx.h"
+#include <stddef.h>
 
 static void mem_zero(void *dst, uint32_t n)
 {
@@ -620,10 +621,8 @@ static int tr_find_active(const cwx_tr_pager_t *p, uint32_t pos_ms, int *out_lin
     return -1;
 }
 
-static int tr_reanchor(cwx_tr_pager_t *p, uint32_t pos_ms)
+static int tr_begin_anchor(cwx_tr_pager_t *p, uint32_t pos_ms)
 {
-    if (!p || !p->cwx) return -1;
-
     p->count         = 0u;
     p->at_eof        = 0u;
     p->has_pending   = 0;
@@ -638,6 +637,14 @@ static int tr_reanchor(cwx_tr_pager_t *p, uint32_t pos_ms)
     if (cwx_seek_ms(p->cwx, seek_ms) != 0) {
         return -1;
     }
+    /* Each seek entry names the first word ending at or after this
+     * second. The previous word therefore ended no later than this.
+     * A conservative bound can cause one extra reanchor on rewind, but
+     * needs no second search through the SD index during playback.
+     * tr_push_line replaces it as soon as the first line rolls off. */
+    p->anchor_prev_end_ms = seek_ms / 1000u * 1000u;
+    p->last_pos_ms = pos_ms;
+    p->anchoring = 1u;
 
     /* Advance next_line_id by a large jump on reanchor so UI snaps cleanly
      * instead of animating across unrelated seek targets. */
@@ -647,24 +654,6 @@ static int tr_reanchor(cwx_tr_pager_t *p, uint32_t pos_ms)
         p->next_line_id = 0;
     }
 
-    cwx_tr_line_t ln;
-    while (tr_wrap_next_line(p, &ln)) {
-        tr_push_line(p, &ln);
-        int act_l = 0, act_w = -1;
-        tr_find_active(p, pos_ms, &act_l, &act_w);
-        /* Keep reading until we have 4 lookahead lines past active (or >= 6 lines total) */
-        if (p->count >= 6u && (int)p->count - 1 - act_l >= 4 && ln.start_ms >= pos_ms) {
-            break;
-        }
-    }
-
-    if (p->count > 0u && p->lines[0].first_word_idx > 0u) {
-        p->anchor_prev_end_ms = tr_find_prev_word_bounds(p->cwx, p->lines[0].first_word_idx, seek_ms, (uint32_t *)0);
-    } else {
-        p->anchor_prev_end_ms = 0u;
-    }
-
-    p->initialized = 1u;
     return 0;
 }
 
@@ -677,6 +666,11 @@ void cwx_tr_pager_init(cwx_tr_pager_t *p, cwx_stream_t *cwx, uint16_t max_w_px)
 }
 
 int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_view_t *out)
+{
+    return cwx_tr_pager_poll(p, pos_ms, paused, CWX_TR_SYNC, out);
+}
+
+int cwx_tr_pager_poll(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_io_t io, cwx_tr_view_t *out)
 {
     if (!p || !p->cwx || !out) {
         return -1;
@@ -692,39 +686,48 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
         return 0;
     }
 
-    int need_reanchor = !p->initialized || (p->count == 0u);
-    if (!need_reanchor) {
+    uint32_t cache = p->cwx->cache_off;
+    int need_reanchor = !p->initialized || (!p->count && (!p->at_eof || pos_ms < p->last_pos_ms));
+    if (!p->anchoring && !need_reanchor && p->count) {
         if (pos_ms < p->lines[0].start_ms && p->lines[0].first_word_idx > 0u &&
             (pos_ms <= p->anchor_prev_end_ms ||
-             (pos_ms < p->last_pos_ms && pos_ms <= p->anchor_prev_end_ms + 11000u))) {
+             (pos_ms < p->last_pos_ms && pos_ms - p->anchor_prev_end_ms <= 11000u))) {
             need_reanchor = 1;
         } else if (p->lines[0].first_word_idx > 0u &&
                    p->count >= 2u &&
                    pos_ms < p->lines[1].start_ms &&
                    p->last_pos_ms >= p->lines[1].start_ms) {
             need_reanchor = 1;
-        } else if (!p->at_eof &&
+        } else if (!p->at_eof && p->cwx->seek_count &&
                    pos_ms > p->lines[p->count - 1u].end_ms &&
                    (pos_ms - p->lines[p->count - 1u].end_ms) > 8000u) {
+            /* With no index a seek restarts at word zero. Keep the
+             * current window and scan forward in paced batches instead. */
             need_reanchor = 1;
         }
     }
 
-    if (need_reanchor) {
-        if (tr_reanchor(p, pos_ms) != 0) {
-            return -1;
-        }
+    /* A pause or silent seek needs the requested position immediately.
+     * Discard partial work if it was for a different playhead. */
+    if (p->anchoring && io == CWX_TR_SYNC && pos_ms != p->last_pos_ms) {
+        p->anchoring = 0u;
+        need_reanchor = 1;
     }
-    p->last_pos_ms = pos_ms;
-
-    if (p->count == 0u) {
-        return 0;
+    if (need_reanchor && !p->anchoring) {
+        if (io == CWX_TR_CACHED) return CWX_TR_WAIT;
+        if (tr_begin_anchor(p, pos_ms) != 0) return -1;
     }
-
-    /* Pull additional lookahead lines smoothly during forward playback */
+    /* Finish the current target even if the playhead moves between polls.
+     * Restarting on every tick can starve the display during a long seek. */
+    if (p->anchoring) pos_ms = p->last_pos_ms;
     int act_l = 0, act_w = -1;
     tr_find_active(p, pos_ms, &act_l, &act_w);
-    while (!p->at_eof && ((int)p->count - 1 - act_l) < 4) {
+    while (!p->at_eof && (((int)p->count - 1 - act_l) < 4 ||
+           (p->anchoring && (p->count < 6u || p->lines[p->count - 1u].start_ms < pos_ms)))) {
+        if (io == CWX_TR_CACHED || (io == CWX_TR_PACED && cache != p->cwx->cache_off)) {
+            if (p->anchoring) return CWX_TR_WAIT;
+            break; /* allow highlighting of already cached words */
+        }
         cwx_tr_line_t ln;
         if (!tr_wrap_next_line(p, &ln)) {
             break;
@@ -732,6 +735,16 @@ int cwx_tr_pager_update(cwx_tr_pager_t *p, uint32_t pos_ms, int paused, cwx_tr_v
         tr_push_line(p, &ln);
         tr_find_active(p, pos_ms, &act_l, &act_w);
     }
+    if (p->anchoring) {
+        if (io == CWX_TR_SYNC && p->count && p->lines[0].first_word_idx && pos_ms < p->lines[0].start_ms) {
+            p->anchor_prev_end_ms = tr_find_prev_word_bounds(p->cwx, p->lines[0].first_word_idx,
+                                                              p->anchor_prev_end_ms, NULL);
+        }
+        p->anchoring = 0u;
+        p->initialized = 1u;
+    }
+    p->last_pos_ms = pos_ms;
+    if (!p->count) return 0;
 
     /* Choose top visible line index (maps to out->lines[1]):
      *  - Row 0 = previous line, Row 1 = active line, Rows 2..3 = next 2 lines

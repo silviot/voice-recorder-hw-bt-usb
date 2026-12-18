@@ -91,16 +91,20 @@ Verified at `eb0b307`:
 
 ### 3.1 API and the default image
 
-The player calls exactly 8 `audio_dac_*` functions (`include/openfw.h:266-274`). The fake in
-`tests/test_player.c:111-158` stubs the same 8. That set is the contract, with one change: the write call carries the
-channel count, so mono can pass through and scrub can keep writing stereo (`player.c:522` writes stereo
-`g_mono_tx` whatever the file's channel count).
+The player submits source frames through `audio_out.h`. The write call carries the channel
+count so mono can pass through and scrub can keep writing stereo. CPU0 times each normal
+read and decode before submitting any part of the block. The Bluetooth sink publishes
+the latest measurement and the end-of-input flag alongside the PCM ring. A flush or
+format change clears both. Waiting for the output to accept a block cannot inflate
+the measured refill time.
 
 ```c
 /* include/audio_out.h */
 int      aout_start(uint32_t src_rate, uint8_t vol_0_31);              /* 0 = ok, DAC setup can block (§3.2) */
 int      aout_write(const int16_t *pcm, uint32_t n, uint8_t ch);      /* frames accepted, 0 = full (partial ok) */
+void     aout_report_refill(uint32_t elapsed_ms);                     /* BT builds, CPU0 read + decode */
 int      aout_is_busy(void);                                          /* real (non-pad) audio still to be heard */
+int      aout_drain_busy(void);                                      /* final input accepted, poll for drain */
 void     aout_flush(void);                                            /* drop everything not yet heard (best effort) */
 uint32_t aout_queued_frames(void);                                    /* in SOURCE-rate frames */
 void     aout_set_mute(int muted);
@@ -113,8 +117,7 @@ int      aout_is_bt(void);                                            /* PA, hp-
 - **`BT=0`.** `audio_out.h` is macros only: `aout_write(p,n,ch)` → `audio_dac_write_stereo((p),(n))` (the player
   still expands mono before calling it when `!aout_is_bt()`), `#define aout_is_bt() 0`, and so on. Whether the
   object code is identical is not argued from the preprocessor; the H6 gate compares image bytes with `cmp`.
-- **`BT=1`.** `src/audio_out.c` dispatches on one `static const aout_ops_t *g_aout`, set to the DAC sink or to the
-  A2DP sink while a headphones stream is open. It picks the route at `aout_start()`; since 2026-12-02 the player also
+- **`BT=1`.** `src/audio_out.c` selects the DAC, A2DP or both at `aout_start()`. The player also
   restarts the output mid-file, at the heard position, when the headset comes or goes, under the privacy rule of
   §6.7 (audio never moves from the headset to the speaker by itself; `docs/BT_A2DP_HP_SESSION.md`, "Output follows
   the headset"). A link drop in the middle of a file on the headset alone still auto-pauses (§6.7).
@@ -263,17 +266,22 @@ Frame length, joint stereo, 8 subbands, 16 blocks: `4 + 8 + ceil((8 + 16·bitpoo
   `bta_av_co_audio_codec_build_config` clamps to the peer (`:1552-1554`). The negotiated `[min, max]` arrives in
   `ESP_A2D_AUDIO_CFG_EVT`. `SBC_Encoder` reads `s16BitPool` per frame (`sbc_packing.c:91`,
   `sbc_enc_bit_alloc_ste.c:60`), so the tick may pick any bitpool in range per frame without renegotiation
-  (critique #17). v1 policy: `max` for music; a lower `hp_speech_bp` (default 24, Exp 4c) when the source is
-  ≤ 16 kHz, since there is no content above 8 kHz. The tick changes bitpool only at packet boundaries.
+  (critique #17). Healthy links use `max` for music and `hp_speech_bp` (default 24) for sources at or below
+  16 kHz. After three ticks with at least 120 ms of queued and outstanding audio, adaptive joint stereo
+  caps music at 24. If transport back-pressure has also used up the normal pacing budget, try 18 for
+  two seconds of real audio, then 24 for eight seconds. Continued congestion can renew these timers.
+  All changes respect the negotiated minimum, preserve packet duration and happen at packet boundaries.
+  Explicit bench settings stay fixed. See the [music tests](measurements/2026-12-18-bluetooth-music.md)
+  and [speech tests](measurements/2026-12-18-wired-a2dp.md).
 - **fpp is fixed per stream.** `fpp` is computed once, when the tick starts on STARTED, from the frame length at the
-  negotiated **max** bitpool, and stays constant until the next STARTED. A lower per-packet bitpool keeps the same
+  negotiated **max** bitpool and the source ring capacity. It stays constant until the next STARTED. A lower per-packet bitpool keeps the same
   `fpp` (the packet is just shorter than `audio_mtu`). So every media packet of a STARTED period carries exactly `fpp`
   SBC frames, which the NOCP accounting in §4.4 (`acked_sbc += fpp` per NOCP) and the downstream clamp rely on. A
   reconfiguration needs a suspend, and the counters are rebased on every STARTED (§4.4), so a new `fpp` never
   mixes with old packets.
 - **Packet rate (critique #16, corrected).** `audio_mtu = min(peer L2CAP MTU − 12, BTA MTU) − 1` (`bta_av_aact.c:1447`;
-  `btc_av.c:53`, `:1134-1135`). At the max bitpool packets are full: `fpp = min(15, audio_mtu / frame_len(max_bp))`
-  frames (15 = 4-bit header field, `bta_av_co.c:1458`). At bitpool 35, 48 kHz:
+  `btc_av.c:53`, `:1134-1135`). The packet limit is `min(15, audio_mtu / frame_len(max_bp))`
+  frames (15 = 4-bit header field, `bta_av_co.c:1458`). Typical values at bitpool 35, 48 kHz follow.
 
   | Peer MTU | `audio_mtu` | fpp | Packets/s | ACL bytes/packet |
   |---|---|---|---|---|
@@ -360,16 +368,25 @@ Recipe:
   mid-run after it. The app waits for `tick_stopped` with a 100 ms bound (BTC prio 4 preempts the app), then may
   `osi_alarm_free`; the existing alarm patch (README row 0029: callback re-validated under `alarm_mutex`) covers a
   free from another task. A bound overrun is a teardown fault, not a spin **[H]**.
-- **Each tick:**
-  All credit quantities are PCM samples per channel at the connection rate.
-  1. `now = esp_timer_get_time()`; `el = min(now − last, 2 × HP_TICK_US)` (elapsed clamp, critique #2).
-  2. `credit += el × conn_rate`; `credit = min(credit, CREDIT_MAX)` with
-     `CREDIT_MAX = max(2 × HP_TICK_MS × conn_rate / 1000, HP_MAX_PKT_PER_TICK × fpp × 128)` samples (credit clamp).
-     The second term makes `HP_MAX_PKT_PER_TICK` reachable at every fpp: with the rev 2 draft's `(fpp + 1) × 128`
-     term the 40 ms term dominated (1920 samples = 15 SBC frames at 48 kHz), which allows only 1 packet per tick at
-     fpp 10/11 and at fpp 7 / 44.1 kHz (1764 samples), leaving 1.6 % headroom in the last case.
+- **Decision and dispatch.** `bt_port/hp_pace.h` owns the timing policy.
+  `hp_pace_plan()` converts elapsed time into credit and sets the packet budget for the tick.
+  `hp_pace_offer()` grants normal or extra packets and reports why delivery must wait.
+  `hp_tx_tick()` owns the clock, stack state, packet allocation, bitrate and transport.
+  It sends one packet per grant and checks the actual reader depth again after each send.
+  Resampler lookahead and concurrent writes can change that depth.
+- **Each tick.** Credit uses connection frames multiplied by one million to retain fractional
+  deadlines. In the following formulas credit is expressed in connection frames and elapsed
+  time in seconds. PCM depths and reserves use source frames.
+  1. Read the microsecond clock and clamp elapsed time to zero through `HP_CREDIT_TICKS × tick_ms_eff`
+     milliseconds (four ticks by default).
+  2. Add `el × conn_rate` samples of credit. In normal operation cap the balance at
+     `max(HP_CREDIT_TICKS × tick_ms_eff × conn_rate / 1000, HP_MAX_PKT_PER_TICK × fpp × 128)`.
+     A flush or format change discards whole packets of old debt and retains the fractional deadline.
+     At START or after a flush, a short first block can wait up to two ticks for a packet plus one tick
+     of PCM. Reset the balance while waiting so priming cannot cause a burst. A known EOF bypasses this wait.
   3. `room = TXQ_PKT_CAP − txq_pkts` (patch A accessor, §5.2).
-  4. While `credit ≥ fpp × 128` and `room > 0` and at most `HP_MAX_PKT_PER_TICK` (2) packets this tick
+  4. While `credit ≥ fpp × 128` and `room > 0`, send up to `HP_MAX_PKT_PER_TICK` (2) packets this tick
+     or up to three when recovery exceeds the normal credit limit
      (rev 3, R-11 / missing-mode 1: **check and allocate before touching PCM**, so no holdover buffer is needed):
      - stop if the source is not STARTED or is flushing (the same checks `esp_a2d_source_audio_data_send` makes; the
        tick runs in BTC, so they cannot change between this check and the send);
@@ -385,7 +402,7 @@ Recipe:
        the packet's real frames in `unheard_real_pcm` as "lost unheard" so a later rewind replays them and leave;
        the next tick goes on (an already STARTED stream gets no further STARTED), and refusals lasting `stall_ms`
        raise the stall event (§4.6; live log §19.6). Host tests assert `tx_lost_sbc == 0`.
-  5. Remaining credit carries over (bounded by step 2).
+  5. Remaining credit carries over. Under back-pressure apply the larger cap below after sending.
 - **Result.** At 48 kHz with ten SBC frames per packet, a full packet
   covers 26.67 ms. The ordinary credit cap covers four 20 ms ticks. When
   the transport blocks, `HP_BP_CREDIT_MS` permits 320 ms of catch-up with
@@ -394,12 +411,30 @@ Recipe:
   downstream. With an independent jack, keep one packet of pacing
   credit at that point and continue normally. Coupled routes need the
   bounded burst to feed the tap. Both paths preserve the source frames.
+- **Decoder reserve during catch-up.** Send packets due at normal cadence first. Before spending a whole
+  packet of older credit, require enough source PCM for that packet plus the latest measured refill
+  time bounded to 64–144 ms. Limit the refill allowance to three eighths of the ring so a small
+  ring can still recover. With both stereo banks the threshold is at least the ring capacity minus
+  40 ms. Add the fractional packet already due and cap the result at ring capacity.
+  A partially filled packet can wait one tick for the decoder. Once CPU0 calls `aout_drain_busy()`
+  the last samples can go immediately, even below the reserve. An ordinary busy poll during a
+  pause or scrub leaves the input open. If holding a burst would exceed the credit cap,
+  retire one whole packet of elapsed time and keep the fraction so a short tail can still finish.
+  If the ring empties, discard the remaining whole packets of catch-up credit to avoid a burst of silence.
 - **Per-tick encode cost.** §12.2 puts SBC at 15-19 % CPU for 375 frames/s, so **0.40-0.51 ms per frame** from SRAM.
-  Worst case per tick is 2 packets × 11 frames = 22 frames ≈ **9-11 ms** on BTC, and 1.5-3× that (13-34 ms) if the
-  encoder runs from XIP **[S]** (Exp 4.0 measures `cpu_sbc_pct` and the per-tick maximum). If BTC latency hurts AVRCP,
+  Two packets of 11 frames cost about 9–11 ms on BTC. A recovery burst of three seven-frame
+  packets costs about 8–11 ms at that rate. Larger negotiated packets cost more.
+  Exp 4.0 measures `cpu_sbc_pct` and the per-tick maximum. If BTC latency hurts AVRCP,
   the fallback is `HP_TICK_MS` 10 with `HP_MAX_PKT_PER_TICK` 1 (≤ 11 frames ≈ 4.4-5.6 ms per tick); lowering the
   packet cap alone at 20 ms is not allowed (see the headroom rule below).
-- **Headroom rule.** `HP_MAX_PKT_PER_TICK × fpp × 128 × 1000 / HP_TICK_MS ≥ 1.2 × conn_rate` for the stream's fpp.
+- **Source capacity.** At START, reserve eight source frames for the FIR lookahead.
+  At most `floor((capacity_src − 8) × conn_rate / (src_rate × spf))` complete SBC frames
+  fit in one full ring, where `spf` is connection frames per SBC frame. Limit `fpp` to
+  this count and use the number of whole packets that fit for the headroom check.
+  A new track on a running link can require a smaller packet or shorter tick. In that case,
+  request one local SUSPEND/START so the new values take effect at a packet-accounting
+  boundary. A refused SUSPEND cannot cause a retry loop on each write.
+- **Headroom rule.** `min(HP_MAX_PKT_PER_TICK, packets_that_fit) × fpp × spf × 1000 / tick_ms_eff ≥ 1.2 × conn_rate`.
   At the L2CAP default MTU fpp is 7, so at 48 kHz a cap of 2 allows `HP_TICK_MS` ≤ 31 and a cap of 1 needs ≤ 15.
   bt_hp checks the rule at STARTED and, if a bench override breaks it, logs it and lowers `HP_TICK_MS` until it holds
   **[H]**.

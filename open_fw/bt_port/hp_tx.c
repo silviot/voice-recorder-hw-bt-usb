@@ -5,6 +5,7 @@
 
 #define US_PER_S 1000000ull
 #define HP_RELIEF_SEC 8u
+#define HP_MUSIC_EXTRA_SEC 2u
 #define HP_SPEECH_EXTRA_SEC 4u
 #define HP_SPEECH_FULL_SEC 4u
 #define HP_REC_FLUSHED 3u   /* left audio_tx_q by a flush: finished, not heard */
@@ -263,7 +264,7 @@ static void freeze(hp_tx_t *t, uint32_t cur, uint32_t value, uint32_t on)
 }
 
 /* Everything downstream counts as finished (§4.4 rebase); records still in flight were not heard. */
-static void rebase(hp_tx_t *t, uint32_t cur)
+static HP_COLD void rebase(hp_tx_t *t, uint32_t cur)
 {
     for (uint32_t i = t->rh; i != t->rt; i++) {
         hp_rec_t *r = rec_at(t, i);
@@ -274,6 +275,31 @@ static void rebase(hp_tx_t *t, uint32_t cur)
     t->rh = t->rt;
     t->acked_sbc = t->deq_sbc;
     t->nocp_seen = HP_LD(&t->nocp_pkts);
+}
+
+/* BTC can consume a whole packet before CPU0 gets another chance to
+ * write. A large MTU can describe more than a full ring at 192 kHz.
+ * Allow for the FIR lookahead and use only the number of complete
+ * packets that fit when calculating the tick's 20% pacing headroom. */
+static HP_COLD uint32_t source_tick(const hp_tx_t *t, uint32_t rate, uint32_t cap, uint32_t *fpp)
+{
+    uint32_t burst = t->tun.max_pkt_per_tick;
+    if (!*fpp || !t->spf) return 0u;
+    if (rate) {
+        if (cap <= HP_RS_LOOKAHEAD) return 0u;
+        uint32_t frames = (uint32_t)((uint64_t)(cap - HP_RS_LOOKAHEAD) * t->conn_rate / (rate * t->spf));
+        if (!frames) return 0u;
+        *fpp = umin32(*fpp, frames);
+        burst = umin32(burst, frames / *fpp);
+    }
+    return hp_tx_tick_for_headroom(t->tun.tick_ms, burst, *fpp, t->spf, t->conn_rate);
+}
+
+HP_COLD int hp_tx_app_needs_resize(const hp_tx_t *t)
+{
+    uint32_t fpp = t->fpp;
+    uint32_t tick = source_tick(t, t->sink->p_rate, t->sink->cap, &fpp);
+    return fpp < t->fpp || tick < t->tick_ms_eff;
 }
 
 HP_COLD uint32_t hp_tx_start(hp_tx_t *t)
@@ -297,10 +323,10 @@ HP_COLD uint32_t hp_tx_start(hp_tx_t *t)
     t->conn_rate = t->cfg.rate;
     t->frame_len_max = hp_sbc_frame_len(&t->cfg, t->cfg.max_bp);
     t->fpp = hp_tx_fpp(t->audio_mtu, t->frame_len_max);
-    if (t->fpp == 0u) {
+    t->tick_ms_eff = source_tick(t, t->sink->c_rate, t->sink->c_cap, &t->fpp);
+    if (!t->tick_ms_eff) {
         return 0u;
     }
-    t->tick_ms_eff = hp_tx_tick_for_headroom(t->tun.tick_ms, t->tun.max_pkt_per_tick, t->fpp, t->spf, t->conn_rate);
     t->credit_max = hp_tx_credit_max(t->tick_ms_eff, t->tun.credit_ticks, t->conn_rate, t->tun.max_pkt_per_tick,
                                      t->fpp, t->spf) * US_PER_S;
     t->credit = (uint64_t)t->fpp * t->spf * US_PER_S;   /* first packet at once */
@@ -318,6 +344,8 @@ HP_COLD uint32_t hp_tx_start(hp_tx_t *t)
     t->stalled = 0u;
     t->bp_state = HP_BP_NONE;
     t->busy_ticks = 0u;
+    t->prefill_ticks = HP_PREFILL_TICKS;
+    t->short_wait = 0u;
     t->started = 1u;
     publish(t, now, cur);
     return t->tick_ms_eff;
@@ -363,6 +391,13 @@ void hp_tx_set_delay_report(hp_tx_t *t, uint32_t d)
     HP_ST(&t->lat_ms, (d + 5u) / 10u);
 }
 
+/* Round both the timer and its thresholds up to whole SBC frames. At
+ * 44.1 kHz even an eight-second timer ends partway through a frame. */
+static inline uint16_t relief_frames(const hp_tx_t *t, uint32_t seconds)
+{
+    return (uint16_t)((seconds * t->conn_rate + 127u) / 128u);
+}
+
 /* Shorten only the SBC payload. Keep packet cadence, RTP timestamps and the
  * completion-to-frame mapping unchanged. At 48 kHz / 10 frames, joint stereo
  * speech goes from 610 to 490 B. Mono can fall to 410, then 310 B. */
@@ -376,8 +411,10 @@ uint8_t hp_tx_packet_bitpool(const hp_tx_t *t)
     uint32_t left = HP_LD(&t->relief_sbc);
     if (left) {
         uint8_t cap = speech ? 18u : 24u;
-        if (speech && t->sink->c_ch == 1u && left * 128u > HP_RELIEF_SEC * t->conn_rate) {
-            cap = left * 128u > (HP_RELIEF_SEC + HP_SPEECH_EXTRA_SEC) * t->conn_rate ? 9u : 14u;
+        if (left > relief_frames(t, HP_RELIEF_SEC)) {
+            if (!speech) cap = 18u;
+            else if (t->sink->c_ch == 1u)
+                cap = left > relief_frames(t, HP_RELIEF_SEC + HP_SPEECH_EXTRA_SEC) ? 9u : 14u;
         }
         if (cap < bp) bp = cap;
     }
@@ -401,22 +438,8 @@ void hp_tx_tick(hp_tx_t *t)
         el = clamp;   /* elapsed clamp (§4.3 step 1) */
         t->st.tick_late++;
     }
-    t->credit += (uint64_t)el * t->conn_rate;
-    /* Play can refill the ring before the old SUSPEND completes. Process
-     * flushes, completions and the watchdog, but consume no new audio. */
-    if (HP_LD(&t->sink->pause_pending)) t->credit = 0u;
-    uint64_t cmax = t->credit_max;
+    int suspended = HP_LD(&t->sink->pause_pending);
     int muted = HP_LD(&t->sink->mute);
-    int real_waiting = !muted && hp_sink_queued(t->sink) > 0u;
-    int bp_mode = real_waiting && t->bp_state != HP_BP_NONE;
-    if (bp_mode) {
-        uint64_t bp_max = (uint64_t)HP_BP_CREDIT_MS * t->conn_rate * 1000ull;
-        if (bp_max > cmax) {
-            cmax = bp_max;
-        }
-    } else if (t->credit > cmax) {
-        t->credit = cmax;   /* credit clamp (§4.3 step 2; back-pressure mode clamps after draining available room) */
-    }
 
     /* Seek (flush) or end of file (drop) from the app: the ring is already dropped; audio_tx_q too if asked (§4.5). */
     uint32_t fr = HP_LDA(&t->flush_req), dr = HP_LDA(&t->drop_req);
@@ -431,11 +454,6 @@ void hp_tx_tick(hp_tx_t *t)
         }
         t->seen_drop_req = dr;
         t->bp_state = HP_BP_NONE;
-        bp_mode = 0;
-        cmax = t->credit_max;
-        if (t->credit > t->credit_max) {
-            t->credit = t->credit_max;   /* never burst pre-flush back-pressure credit into post-seek audio */
-        }
         if (drop && t->ops.txq_drop) {
             uint32_t d = t->ops.txq_drop(t->ops.ctx);
             t->ts -= d * t->spf;   /* RTP timestamps stay contiguous */
@@ -447,6 +465,34 @@ void hp_tx_tick(hp_tx_t *t)
 
     uint32_t qlen = t->last_st.qlen;
     uint32_t room = qlen >= t->tun.txq_cap ? 0u : t->tun.txq_cap - qlen;
+    int fresh = flushing || cur != HP_LD(&t->pub_epoch);
+    int input_done = HP_LDA(&t->sink->input_done);
+    uint32_t available = muted ? 0u : hp_sink_queued(t->sink);
+    int real_waiting = available != 0u;
+    int bp_mode = real_waiting && !fresh && t->bp_state != HP_BP_NONE;
+    /* A trickle of completions after clipping need not mean the link
+     * cleared. Drain the stack first. BTA can park one last packet. */
+    int draining = bp_mode && t->bp_state == HP_BP_DRAINING;
+    int wait_drain = draining && (qlen || hp_tx_down_sbc(t) > t->fpp);
+    hp_pace_input_t input = {
+        .credit = suspended ? 0u : t->credit, .normal_limit = t->credit_max,
+        .elapsed_us = suspended ? 0u : (uint32_t)el, .tick_ms = t->tick_ms_eff,
+        .link_hz = t->conn_rate, .source_hz = t->sink->c_rate, .packet_link = t->fpp * t->spf,
+        .capacity_src = t->sink->c_cap, .available_src = available, .refill_ms = HP_LD(&t->sink->refill_ms),
+        .room = room, .burst = t->tun.max_pkt_per_tick,
+        .prefill = fresh ? HP_PREFILL_TICKS : t->prefill_ticks, .waited = !fresh && t->short_wait,
+        .recovery = bp_mode, .draining = wait_drain,
+        .independent = draining && HP_LD(&t->sink->independent_dac),
+        .two_banks = t->sink->c_ch == 2u && t->sink->c_cap == t->sink->samples,
+        .input_done = input_done, .fresh = fresh,
+    };
+    hp_pace_plan_t plan = hp_pace_plan(&input);
+    uint64_t cmax = plan.limit, need = plan.cost;
+    t->credit = plan.credit;
+    t->prefill_ticks = plan.prefill;
+    t->short_wait = plan.waited;
+    draining = wait_drain;
+
     /* Count queued and outstanding packets together. A deep downstream queue
      * can absorb >300 ms before audio_tx_q itself backs up. Exclude source
      * PCM and the receiver delay estimate. Ignore brief completion jitter,
@@ -469,8 +515,13 @@ void hp_tx_tick(hp_tx_t *t)
                 /* Dec 18: even 410 B every 26.7 ms could not drain the
                  * queue. Only a saturated speech path takes this step. */
                 if (!room || backlog >= 240u * t->conn_rate) seconds += HP_SPEECH_FULL_SEC;
+            } else if (t->sink->c_rate > 16000u && plan.saturated) {
+                /* The stack is backed up and a full normal credit budget
+                 * is already due. At seven frames per packet, bitpool 24
+                 * still needs 23.8 kB/s. Try 18 (19.3 kB/s) briefly. */
+                seconds += HP_MUSIC_EXTRA_SEC;
             }
-            uint16_t frames = (uint16_t)((seconds * t->conn_rate + 127u) / 128u);
+            uint16_t frames = relief_frames(t, seconds);
             if (frames > HP_LD(&t->relief_sbc)) {
                 HP_ST(&t->relief_sbc, frames);
             }
@@ -478,30 +529,21 @@ void hp_tx_tick(hp_tx_t *t)
     } else {
         t->busy_ticks = 0u;
     }
-    /* Once the full catch-up budget is exhausted, a single completion may just be
-     * a trickle (Dec 14: 660 ms peak gap). Keep PCM and the bounded credit intact
-     * until the stack queue empties and at most one packet remains downstream.
-     * Allow that last packet since BTA can park it until the next send. Pause,
-     * seek and drop cancel recovery via real_waiting / bp_mode above. */
-    int draining = bp_mode && t->bp_state == HP_BP_DRAINING && (qlen || hp_tx_down_sbc(t) > t->fpp);
-    const uint64_t need = (uint64_t)t->fpp * t->spf * US_PER_S;
-    if (draining) {
-        room = 0u;
-    } else if (bp_mode && t->bp_state == HP_BP_DRAINING && t->credit > need &&
-               HP_LD(&t->sink->independent_dac)) {
-        /* Credit already clipped. With independent playback the queued
-         * packets can refill the headset without a second 320 ms burst.
-         * Retire only elapsed time, never PCM. A coupled DAC still needs
-         * the usual catch-up to restart its tap promptly. */
-        t->credit = need;
-    }
     const uint8_t out_ch = hp_sbc_channels(&t->cfg);
-    uint32_t pkt_cap = t->tun.max_pkt_per_tick;
-    if (bp_mode && t->credit > t->credit_max && HP_BP_PKT_PER_TICK > pkt_cap) {
-        pkt_cap = HP_BP_PKT_PER_TICK;   /* refill audio_tx_q + sink jitter buffer rapidly once RF clears */
-    }
     uint32_t n = 0;
-    while (n < pkt_cap && t->credit >= need && room > 0u) {
+    for (;;) {
+        uint32_t queued = real_waiting ? hp_sink_queued(t->sink) : 0u;
+        hp_pace_offer_t offer = hp_pace_offer(&plan, n, queued);
+        /* Dispatch one packet of the grant, then use the real reader
+         * depth again. A transport refusal consumes no credit. */
+        if (offer.reason != HP_PACE_SEND) {
+            /* Retire a whole packet, preserving phase. Pinning the balance
+             * at exactly 320 ms can strand a tail at ten SBC frames/packet. */
+            if (offer.reason == HP_WAIT_RESERVE && t->credit > cmax) cmax = t->credit - need;
+            if (offer.reason == HP_WAIT_PARTIAL) t->short_wait = 1u;
+            break;
+        }
+        t->short_wait = 0u;
         /* rev 3: check and allocate before touching PCM, so a refusal never strands audio */
         if (t->ops.can_send && !t->ops.can_send(t->ops.ctx)) {
             t->st.can_send_no++;
@@ -559,7 +601,6 @@ void hp_tx_tick(hp_tx_t *t)
             freeze(t, 0u, 0u, 0u);   /* playing again after a stop: the live position takes over (live log) */
         }
         n++;
-        room--;
     }
     if (n > t->st.max_burst) {
         t->st.max_burst = n;
@@ -575,6 +616,9 @@ void hp_tx_tick(hp_tx_t *t)
         t->credit = cmax;   /* post-send back-pressure clamp: ticks that drained room never falsely clip credit */
     }
     int blocked = real_waiting && !HP_LD(&t->sink->mute) && hp_sink_queued(t->sink) > 0u && t->credit >= need;
+    /* If the ring really emptied, never spend old credit on a burst of
+     * silence. Keep only the phase of the next packet. */
+    if (bp_mode && !blocked && t->credit >= need) t->credit %= need;
     t->bp_state = !blocked ? HP_BP_NONE : draining ? HP_BP_DRAINING : HP_BP_BLOCKED;
     cur = t->sink->c_seen_gen;
 

@@ -112,6 +112,7 @@ int main(void)
 #else
 #include "hp_sink.h"
 #include "hp_tx.h"
+#include "playback_trace.h"
 
 /* ---- fake stack: every packet completes (NOCP) g_delay_us after it is sent ---- */
 #define DELAY_US 60000
@@ -296,7 +297,15 @@ static void test_routes(void)
     CHECK(q == 64u, "queued = ring before START (%u)", q);
     CHECK(aout_is_busy(), "busy while queued");
     CHECK(aout_has_read_slack(999, 64) && !aout_has_read_slack(1, 65), "BT slack uses PCM ring only");
+    CHECK(!HP_LD(&S.input_done) && aout_drain_busy() && HP_LD(&S.input_done), "publish EOF while queued");
+    CHECK(aout_write(m, 64, 1) == 64 && !HP_LD(&S.input_done), "a new block reopens the input");
+    CHECK(aout_drain_busy(), "drain the new block");
+    aout_report_refill(60000u);
+    CHECK(HP_LD(&S.refill_ms) == 255, "slow refill wrapped");
+    aout_report_refill(96u);
+    CHECK(HP_LD(&S.refill_ms) == 96, "refill not published");
     aout_flush();
+    CHECK(!HP_LD(&S.input_done) && !HP_LD(&S.refill_ms), "flush clears producer state");
     CHECK(aout_queued_frames() == 0u, "flush: 0 at once");
     aout_set_mute(1);
     CHECK(HP_LD(&S.mute) == 1 && D.muted == 0, "mute routed to the sink only");
@@ -771,6 +780,86 @@ static void test_music_refills(void)
     }
 }
 
+/* Four 1,024-frame DAC slots and six packets downstream. Use whole
+ * source blocks, keeping the unfinished part across partial writes. */
+static void trace_feed_music(void)
+{
+    int16_t block[2 * AUDIO_DAC_SLOT_FRAMES];
+    for (;;) {
+        unsigned n = AUDIO_DAC_SLOT_FRAMES - g_src_idx % AUDIO_DAC_SLOT_FRAMES;
+        for (unsigned i = 0; i < n; i++)
+            block[2 * i] = block[2 * i + 1] = (int16_t)((g_src_idx + i) & 0x7fffu);
+        unsigned k = aout_write(block, n, 2);
+        g_src_idx += k;
+        if (k < n) return;
+    }
+}
+
+static void test_output_traces(void)
+{
+    static int16_t extra[8192];
+    static const struct {
+        unsigned banks, hold, read;
+        uint64_t trace;
+    } cases[] = {
+        {0, 0, 60, 0x1df58cdc4e0e6dcfULL}, /* wired alone */
+        {1, 250, 30, 0xd4350ad0c482d423ULL},
+        {2, 320, 30, 0xc9992881a6bbb6a8ULL},
+    };
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        unsigned banks = cases[j].banks;
+        setup_bt_ring(sizeof(extra));
+        hp_sink_init_banks(&S, g_ring, banks == 2 ? extra : NULL, sizeof(extra));
+        hp_sbc_cfg_t cfg = {48000, HP_SBC_JOINT_STEREO, 16, 8, HP_SBC_LOUDNESS, 2, 35};
+        CHECK(!hp_tx_set_cfg(&T, &cfg, 659), "trace SBC config");
+        aout_bt_attach(&T, &S, &k_link, 0);
+        aout_set_mode(banks ? AOUT_MODE_HEADPHONES : AOUT_MODE_SPEAKER);
+        aout_set_jack(1);
+        aout_set_src_channels(2);
+        memset(&D, 0, sizeof(D));
+        D.whole_slots = g_dac_seq_check = g_ready = 1;
+        g_src_idx = g_dac_seq_primed = g_dac_seq_gaps = g_dac_dry_ms = 0;
+        g_down_cap = 6;
+        g_delay_us = 1500;
+        CHECK(aout_start(44100, 20) == 0 && aout_route() == (banks ? AOUT_ROUTE_BOTH : AOUT_ROUTE_DAC),
+              "unexpected trace route");
+        trace_feed_music();
+        if (banks) CHECK(hp_tx_start(&T) == 20 && T.fpp == 7, "trace packet geometry");
+        uint64_t trace = PLAYBACK_TRACE_INIT;
+        for (unsigned ms = 1; ms <= 5000; ms++) {
+            unsigned phase = ms % 2000;
+            g_nocp_hold = ms < 5000 && phase >= 1000 && phase < 1000 + cases[j].hold;
+            g_now += 1000;
+            dac_run_us(1000);
+            if (D.played && !D.n) g_dac_dry_ms++;
+            if (banks) {
+                stack_run();
+                if (!(ms % 20)) hp_tx_tick(&T);
+            }
+            /* A slow card read in the quiet interval and a second one
+             * during recovery, with the DAC and BTC clocks still running. */
+            if (ms - 500u >= cases[j].read && ms - (3040u + cases[j].hold) >= cases[j].read)
+                trace_feed_music();
+            if (!(ms % 20))
+                trace = playback_trace_tick(trace, ms, banks ? &T : NULL, g_qn, g_in,
+                                            audio_dac_queued_frames(), D.played);
+        }
+        printf("  route banks=%u hold=%u read=%u dry=%u skips=%u pad=%u trace %016llx\n",
+               banks, cases[j].hold, cases[j].read, g_dac_dry_ms, g_dac_seq_gaps,
+               T.st.pad_pcm, (unsigned long long)trace);
+        CHECK(trace == cases[j].trace, "wired or shared queue trace changed");
+        CHECK(D.first_set && !D.first_val && D.played > 4u * 44100u && !g_dac_dry_ms && !g_dac_seq_gaps,
+              "wired playback lost continuity");
+        CHECK(!T.st.pad_pcm && !T.st.tx_lost_sbc && !T.st.stalls && !T.clip_pkts,
+              "headset playback lost continuity");
+        aout_stop();
+        if (banks) hp_tx_stop(&T, HP_STOP_SUSPEND);
+    }
+    aout_set_jack(0);
+    g_dac_seq_check = g_nocp_hold = g_down_cap = 0;
+    g_delay_us = DELAY_US;
+}
+
 static void test_jack_share(void)
 {
     static const int pauses[] = { 20, 45, 60 };
@@ -1131,14 +1220,22 @@ static void test_pause_recovery(void)
     CHECK(T.clip_pkts && aout_pause_needs_restart(), "recent clipping missed");
     run_ms(20500, 1);
     CHECK(!aout_pause_needs_restart(), "old glitch still forcing a restart");
+    aout_stats_t before, starved, resumed;
+    aout_get_stats(&before);
+    uint32_t pad0 = T.st.pad_pcm;
     run_ms(700, 0);
     run_ms(100, 1);
-    CHECK(T.st.pad_pcm && aout_pause_needs_restart(), "PCM starvation missed");
+    aout_get_stats(&starved);
+    CHECK(T.st.pad_pcm > pad0 && aout_pause_needs_restart(), "PCM starvation missed");
+    CHECK(starved.live_pad_pcm - before.live_pad_pcm == T.st.pad_pcm - pad0, "live padding miscounted");
+    pad0 = T.st.pad_pcm;
     aout_set_mute(1);
     aout_flush();
     run_ms(500, 0);
     aout_set_mute(0);
     run_ms(500, 1);
+    aout_get_stats(&resumed);
+    CHECK(T.st.pad_pcm > pad0 && resumed.live_pad_pcm == starved.live_pad_pcm, "pause counted as starvation");
     CHECK(!aout_pause_needs_restart(), "intentional silence forced a restart");
     aout_stop();
     hp_tx_stop(&T, HP_STOP_SUSPEND);
@@ -1360,6 +1457,7 @@ int main(void)
     test_rf_jitter_no_flip_or_dry();
     test_pause_recovery();
     test_music_track_change();
+    test_output_traces();
     aout_set_mode(AOUT_MODE_SPEAKER);
     printf("test_audio_out (BT=1): %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

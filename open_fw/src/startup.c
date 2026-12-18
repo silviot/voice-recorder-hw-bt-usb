@@ -620,7 +620,10 @@ void __aeabi_memclr8(void *dst, uint32_t n)
     __aeabi_memset4(dst, n, 0);
 }
 
-/* Bare-metal 64-bit integer division helpers (ARM EABI: q in r0:r1, r in r2:r3) */
+/* Bare-metal 64-bit integer division helpers (ARM EABI: q in r0:r1, r in r2:r3).
+ * The BTC pacer uses unsigned division and the UI uses signed division.
+ * Share a single SRAM loop so neither hot path has to fetch it from XIP. */
+OPENFW_UI_FASTFUNC __attribute__((noinline))
 static uint64_t udivmod64(uint64_t num, uint64_t den, uint64_t *rem_out)
 {
     uint64_t q = 0ull;
@@ -645,7 +648,7 @@ typedef struct {
     uint64_t r;
 } aeabi_uldiv_t;
 
-__attribute__((used))
+OPENFW_UI_FASTFUNC __attribute__((used))
 static void aeabi_uldivmod_c(uint64_t num, uint64_t den, aeabi_uldiv_t *out)
 {
     out->q = udivmod64(num, den, &out->r);
@@ -664,7 +667,7 @@ static void aeabi_ldivmod_c(int64_t num, int64_t den, aeabi_uldiv_t *out)
     out->r = neg_r ? (0ull - r) : r;
 }
 
-__attribute__((naked))
+OPENFW_UI_FASTFUNC __attribute__((naked))
 void __aeabi_uldivmod(void)
 {
     __asm__ volatile (

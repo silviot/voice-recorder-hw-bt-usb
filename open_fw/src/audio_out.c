@@ -703,7 +703,10 @@ int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch)
              * cleared here and this works with logging disabled too. */
             uint32_t pad = HP_LD(&g_ao.tx->st.pad_pcm);
             uint16_t clip = HP_LD(&g_ao.tx->clip_pkts);
-            if (g_ao.bt_primed && (pad != g_ao.last_pad || clip != g_ao.last_clip)) note_gap();
+            if (g_ao.bt_primed && (pad != g_ao.last_pad || clip != g_ao.last_clip)) {
+                g_ao.st.live_pad_pcm += pad - g_ao.last_pad;
+                note_gap();
+            }
             g_ao.last_pad = pad;
             g_ao.last_clip = clip;
             g_ao.bt_primed = 1u;
@@ -723,6 +726,17 @@ int aout_write(const int16_t *pcm, uint32_t n, uint8_t ch)
     default:
         return 0;
     }
+}
+
+void aout_report_refill(uint32_t elapsed_ms)
+{
+    if (aout_is_bt()) HP_ST(&g_ao.sink->refill_ms, elapsed_ms > UINT8_MAX ? UINT8_MAX : elapsed_ms);
+}
+
+int aout_drain_busy(void)
+{
+    if (aout_is_bt()) hp_sink_end_input(g_ao.sink);
+    return aout_is_busy();
 }
 
 int aout_is_busy(void)

@@ -327,7 +327,6 @@ typedef struct {
     exfat_entry_t *ent;
     uint32_t sector_off;
     uint32_t valid;
-    uint8_t sector[512];
 } exfat_cwx_io_t;
 
 static int exfat_cwx_read_cb(void *user, uint32_t offset, void *dst, uint32_t len, uint32_t *out_read)
@@ -336,22 +335,26 @@ static int exfat_cwx_read_cb(void *user, uint32_t offset, void *dst, uint32_t le
     if (!io || !io->vol || !io->ent) {
         return -1;
     }
+    /* The album browser and the player never run together. Use the same
+     * CPU0-only staging area to fetch adjacent sectors in one SD request,
+     * including unaligned word-cache fills and compressed lyric rows. */
+    uint8_t *sectors = cwr_page(CWR_IO);
     *out_read = 0u;
     while (len > 0u && offset < io->ent->size) {
-        uint32_t base = offset & ~511u;
-        if (!io->valid || io->sector_off != base) {
-            if (exfat_read_file(io->vol, io->ent, base, io->sector, sizeof(io->sector),
+        if (offset < io->sector_off || offset - io->sector_off >= io->valid) {
+            io->sector_off = offset & ~511u;
+            if (exfat_read_file(io->vol, io->ent, io->sector_off, sectors, CWR_IO_BYTES,
                                 &io->valid) != 0 || !io->valid) {
+                io->valid = 0u;
                 return -1;
             }
-            io->sector_off = base;
         }
-        uint32_t pos = offset - base;
+        uint32_t pos = offset - io->sector_off;
         if (pos >= io->valid) return -1;
         uint32_t take = io->valid - pos;
         if (take > len) take = len;
         for (uint32_t i = 0; i < take; i++) {
-            ((uint8_t *)dst)[*out_read + i] = io->sector[pos + i];
+            ((uint8_t *)dst)[*out_read + i] = sectors[pos + i];
         }
         *out_read += take;
         offset += take;
@@ -485,23 +488,55 @@ static uint8_t vbat_mv_to_pct(uint32_t mv)
     return (uint8_t)(((mv - 3400u) * 100u) / (4180u - 3400u));
 }
 
-static uint32_t populate_transcript_lines(ui_model_t *m, uint32_t rate,
-                                          uint32_t pos_ms, int paused, uint32_t previous_sig)
+/* CPU0 storage budget. One optional read needs time for a slow card
+ * window plus another decoder block on BT. A checkpoint may write
+ * several sectors. Prefer 128 ms in a two-bank ring, then allow a
+ * 60 ms write plus 20 ms decode in a single bank. The coordinator
+ * enforces the deadline even on a route that never reaches the goal. */
+enum {
+    PLAYER_READ_DAC_MS = 32u, PLAYER_READ_BT_MS = 64u,
+    PLAYER_SAVE_DAC_MS = 64u, PLAYER_SAVE_BT_MS = 128u, PLAYER_SAVE_BT_MIN_MS = 80u,
+    PLAYER_SAVE_RELAX_MS = 500u, PLAYER_SAVE_DEADLINE_MS = 1000u
+};
+
+static int player_storage_ready(const wav_stream_info_t *w, int checkpoint, uint32_t waited_ms)
+{
+    uint32_t dac = w->sample_rate * PLAYER_READ_DAC_MS / 1000u;
+    uint32_t bt_ms = PLAYER_READ_BT_MS;
+    if (checkpoint) {
+        uint32_t slot = w->format_tag == PLAYER_FMT_MP3 ? PLAYER_MP3_TX_FRAMES :
+                        w->format_tag == PLAYER_FMT_M4A && w->channels == 1u ? PLAYER_M4A_TX_FRAMES :
+                        PLAYER_DAC_CHUNK_FRAMES;
+        dac = w->sample_rate * PLAYER_SAVE_DAC_MS / 1000u;
+        if (dac > 3u * slot) dac = 3u * slot;
+        bt_ms = waited_ms < PLAYER_SAVE_RELAX_MS ? PLAYER_SAVE_BT_MS : PLAYER_SAVE_BT_MIN_MS;
+    }
+    (void)bt_ms; /* BT=0 expands aout_has_read_slack to a DAC-only test */
+    return aout_has_read_slack(dac, w->sample_rate * bt_ms / 1000u);
+}
+
+static uint32_t populate_transcript_lines(ui_model_t *m, const wav_stream_info_t *w,
+                                          uint32_t pos_ms, int paused, int idle, uint32_t previous_sig)
 {
     cwx_tr_view_t view;
     cwx_tr_pager_t *pager = &g_tr_pager.native;
+    int slack = idle || player_storage_ready(w, 0, 0u);
     int rc = -1;
     if (g_prepared) {
-        int slack = paused || aout_has_read_slack(rate * 32u / 1000u, rate * 64u / 1000u);
         rc = cwr_update(&g_tr_pager.prepared, pos_ms, paused, slack, &view);
         if (!rc) return previous_sig; /* no new rows to publish while waiting for SD reads */
         if (rc < 0) {
             cwx_stream_t *stream = g_tr_pager.prepared.stream;
             g_prepared = 0;
             cwx_tr_pager_init(pager, stream, CWX_TR_MAX_LINE_W);
+            if (!idle) return previous_sig; /* refill audio before trying the native index */
         }
     }
-    if (!g_prepared) rc = cwx_tr_pager_update(pager, pos_ms, paused, &view);
+    if (!g_prepared) {
+        cwx_tr_io_t io = idle ? CWX_TR_SYNC : slack ? CWX_TR_PACED : CWX_TR_CACHED;
+        rc = cwx_tr_pager_poll(pager, pos_ms, paused, io, &view);
+        if (rc == CWX_TR_WAIT) return previous_sig;
+    }
     m->tr_page = g_prepared ? CWR_PLAYER + 1 : 0;
 
     for (uint32_t i = 0u; i < CWX_TR_VIEW_LINES; i++) {
@@ -2292,8 +2327,7 @@ static int player_mp3_catchup_index(wav_stream_info_t *winfo, ui_model_t *m, uin
              * boundary above is already checkpointed, even when yielding here. */
             if (max_bytes != UINT32_MAX) {
                 if ((uint32_t)(millis() - slice_start_ms) >= 4u ||
-                    !aout_has_read_slack(winfo->sample_rate * 32u / 1000u,
-                                         winfo->sample_rate * 64u / 1000u)) {
+                    !player_storage_ready(winfo, 0, 0u)) {
                     return 0;
                 }
                 PH_INDEX_READ();
@@ -3396,12 +3430,35 @@ static struct {
     scrub_t           *scrub;
     const int         *eof_reached;
     uint32_t           last_cal_sec;
+    uint32_t           save_wait_ms;
+    uint8_t            save_waiting;
     uint8_t            active;
 } s_live_cal;
 
 int openfw_player_audio_started(void)
 {
     return (int)s_player_audio_started;
+}
+
+int openfw_player_save_ready(uint8_t play_state)
+{
+    /* A first successful write can leave just a fraction of a packet in
+     * the ring, especially when starting AAC on an already running link.
+     * Give the decoder time to build a reserve before touching the card.
+     * Small rings, short tracks and a slow producer must still make progress. */
+    if (s_live_cal.active && !play_state) {
+        const wav_stream_info_t *w = s_live_cal.winfo;
+        uint32_t now = millis();
+        if (!s_live_cal.save_waiting) {
+            s_live_cal.save_wait_ms = now;
+            s_live_cal.save_waiting = 1u;
+        }
+        uint32_t elapsed = now - s_live_cal.save_wait_ms;
+        if (elapsed < PLAYER_SAVE_DEADLINE_MS && !player_storage_ready(w, 1, elapsed))
+            return 0;
+    }
+    s_live_cal.save_waiting = 0u;
+    return 1;
 }
 
 int openfw_player_pos_calibrated(void)
@@ -3972,6 +4029,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
     s_live_cal.scrub         = &scrub;
     s_live_cal.eof_reached   = &eof_reached;
     s_live_cal.last_cal_sec  = m->play_pos_sec;
+    s_live_cal.save_waiting  = 0u;
     s_live_cal.active        = 1u;
     uint32_t telemetry_ms    = millis() - 1000u;
     uint32_t last_ui_ms      = 0u;
@@ -4916,9 +4974,14 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             for (unsigned iter = 0; iter < AUDIO_DAC_QUEUE_SLOTS; iter++) {
                 if (buf_pos >= buf_frames) {
                     uint32_t decoded_frames = 0u;
+#if PLAYER_BT
+                    /* Measure production only. Including retries on a full
+                     * ring would misreport a radio stall as a slow card. */
+                    uint32_t refill_start = millis();
+#endif
                     if (winfo.format_tag == PLAYER_FMT_MP3) {
                         if (g_mp3_rt.eof) {
-                            if (aout_is_busy()) break;
+                            if (aout_drain_busy()) break;
                             if (played_frames > 0u &&
                                 (!g_mp3_rt.approx_seek_used || played_frames > winfo.total_samples)) {
                                 if (!g_mp3_rt.approx_seek_used) {
@@ -4942,7 +5005,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         }
                         if (dec_n == 0) {
                             g_mp3_rt.eof = 1u;
-                            if (aout_is_busy()) break;
+                            if (aout_drain_busy()) break;
                             if (played_frames > 0u &&
                                 (!g_mp3_rt.approx_seek_used || played_frames > winfo.total_samples)) {
                                 if (!g_mp3_rt.approx_seek_used) {
@@ -4972,7 +5035,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     } else if (winfo.format_tag == PLAYER_FMT_M4A) {
                         if (g_m4a_rt.eof || played_frames >= winfo.total_samples) {
                             g_m4a_rt.eof = 1u;
-                            if (aout_is_busy()) break;
+                            if (aout_drain_busy()) break;
                             eof_reached = 1;
                             peak_l_pct  = 0u;
                             peak_r_pct  = 0u;
@@ -4986,7 +5049,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         }
                         if (dec_n == 0) {
                             g_m4a_rt.eof = 1u;
-                            if (aout_is_busy()) break;
+                            if (aout_drain_busy()) break;
                             eof_reached = 1;
                             peak_l_pct  = 0u;
                             peak_r_pct  = 0u;
@@ -5002,7 +5065,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         }
                     } else {
                         if (data_off >= winfo.data_bytes || played_frames >= winfo.total_samples) {
-                            if (aout_is_busy()) break;
+                            if (aout_drain_busy()) break;
                             eof_reached = 1;
                             peak_l_pct  = 0u;
                             peak_r_pct  = 0u;
@@ -5013,7 +5076,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                         uint32_t chunk = wav_chunk_size(&winfo, winfo.data_bytes - data_off);
                         if (!chunk) {
                             data_off = winfo.data_bytes;
-                            if (!aout_is_busy()) {
+                            if (!aout_drain_busy()) {
                                 eof_reached = 1;
                                 peak_l_pct  = 0u;
                                 peak_r_pct  = 0u;
@@ -5045,6 +5108,9 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                     }
 
                     player_pcm_peaks(pcm_buf, start_pos, decoded_frames, winfo.channels, &peak_l_pct, &peak_r_pct);
+#if PLAYER_BT
+                    aout_report_refill(millis() - refill_start);
+#endif
                     buf_pos    = start_pos;
                     buf_frames = decoded_frames;
                 }
@@ -5132,7 +5198,10 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             ui_dirty = 1;
         }
 
-        /* Fast zero-I/O transcript word tracking (~33 Hz from RAM pager cache) */
+        /* Cached highlighting can run even when audio is low. Pause,
+         * silent scrubbing and EOF have no output queue to protect. */
+        int tr_paused = paused && !scrub.speed;
+        int tr_idle = tr_paused || eof_reached || scrub_silent(scrub.speed);
         int tr_populated = 0;
         uint32_t tr_pos_ms = 0u;
         if (show_player && has_cwx == 1 && !m->player_hide_cwx && !ui_dirty && text_due &&
@@ -5148,7 +5217,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
             if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                 cwx_ms = g_player_cwx.duration_ms;
             }
-            uint32_t sig = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed, last_tr_sig);
+            uint32_t sig = populate_transcript_lines(m, &winfo, cwx_ms, tr_paused, tr_idle, last_tr_sig);
             tr_populated = 1;
             if (sig != last_tr_sig) {
                 last_tr_sig = sig;
@@ -5218,7 +5287,7 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 if (g_player_cwx.duration_ms > 0u && cwx_ms > g_player_cwx.duration_ms) {
                     cwx_ms = g_player_cwx.duration_ms;
                 }
-                last_tr_sig     = populate_transcript_lines(m, winfo.sample_rate, cwx_ms, paused && !scrub.speed, last_tr_sig);
+                last_tr_sig     = populate_transcript_lines(m, &winfo, cwx_ms, tr_paused, tr_idle, last_tr_sig);
                 last_tr_poll_ms = now;
             }
             if (any_audio_decoded && any_audio_submitted) {

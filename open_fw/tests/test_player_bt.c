@@ -45,6 +45,8 @@ enum { TEST_AAC_AUS = 1024 };
 static uint8_t recording[512u * (TEST_AAC_AUS + 1u)];
 static int aac_dial;
 static unsigned aac_missing, aac_active, aac_speeds;
+static unsigned save_cost_ms, save_at_ms, save_waits, pending_pad;
+static int saw_end_input, saw_refill;
 static void aac_keys(void);
 static unsigned channels, file_size, now_ms, time_limit_ms;
 static int ended, stall_on;
@@ -64,9 +66,21 @@ static unsigned hold_from, hold_until;
 static unsigned book_delay, book_fail, book_reads;
 static uint32_t book_hash;
 
-uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t) { (void)t; return 0u; }
+uint32_t hp_tx_app_downstream_frames(const hp_tx_t *t)
+{
+    /* Exercise the live music tap once the first packets have left the ring. */
+    if (!save_cost_ms) return 0u;
+    unsigned latency = hp_tx_lat_ms(t) * 44100u / 1000u;
+    return src_consumed < latency ? src_consumed : latency;
+}
 uint32_t hp_tx_app_queued_frames(const hp_tx_t *t) { (void)t; return hp_sink_queued(&sink); }
-int hp_tx_app_is_busy(const hp_tx_t *t) { (void)t; return hp_sink_queued(&sink) > 0u; }
+int hp_tx_app_is_busy(const hp_tx_t *t)
+{
+    (void)t;
+    if (HP_LD(&sink.input_done)) saw_end_input = 1;
+    if (HP_LD(&sink.refill_ms) == 16u) saw_refill = 1;
+    return hp_sink_queued(&sink) > 0u;
+}
 void hp_tx_request_flush(hp_tx_t *t) { (void)t; hp_sink_flush(&sink); }
 void hp_tx_request_drop(hp_tx_t *t) { (void)t; hp_sink_flush(&sink); }
 static int bt_ready = 1;                     /* headset connected, stream OPEN / STARTED */
@@ -93,6 +107,15 @@ static void btc_run_ms(void)
             if (aac_dial && now_ms >= 500u && now_ms < 8200u) {
                 aac_missing += 128u - got;
                 for (uint32_t j = 0; j < 2u * got; j++) aac_active += pull_buf[j] != 0;
+            }
+            if (save_cost_ms) {
+                /* Include partial packets, excluding silence before the first
+                 * real sample and after the last one. */
+                if (got) {
+                    if (src_consumed || real) aac_missing += pending_pad;
+                    pending_pad = 0u;
+                }
+                pending_pad += 128u - got;
             }
             real += used;
         }
@@ -386,7 +409,7 @@ int exfat_read_file(const exfat_vol_t *vol, const exfat_entry_t *ent, uint64_t o
     *got = len;
     /* Each synthetic AAC block occupies one sector. Charge a decode to
      * each read, including the frame decoded for pre-roll during a seek. */
-    advance(aac_dial && offset >= 512u ? 16u : 1u);
+    advance((aac_dial || save_cost_ms) && offset >= 512u ? 16u : 1u);
     return 0;
 }
 static int screen_off;   /* pocket lock: the display is off (the player is "blind": VOL and OK act) */
@@ -2103,9 +2126,8 @@ static void aac_keys(void)
     }
 }
 
-static void test_aac_dial(int track_first)
+static int run_aac(ui_model_t *m, aout_mode_t mode, int two_banks)
 {
-    static ui_model_t m;
     static int16_t second[RING_BYTES / 2];
     exfat_vol_t vol = {0};
     s_cur_rate = 44100u;
@@ -2114,23 +2136,66 @@ static void test_aac_dial(int track_first)
     s_skip_sample_check = 1;
     s_bt_test_path = "/music/song.m4a";
     channels = 2;
-    memset(&m, 0, sizeof(m));
-    m.cfg.spk_vol = 10u;
-    m.player_track_first = track_first;
+    m->cfg.spk_vol = 10u;
     bt_reset_dev_keys();
     bt_ready = 1;
     screen_off = ended = stall_on = jack_raw = 0;
     bt_tick_hook = NULL;
-    time_limit_ms = 15000;
+    time_limit_ms = 30000;
     pkts = src_consumed = pkt_credit = now_ms = 0;
     dac_head = dac_count = dac_next = dac_starved_ms = 0;
-    hp_sink_init_banks(&sink, ring, second, sizeof(ring));
+    dac_submitted = dac_consumed = 0;
+    hp_sink_init_banks(&sink, ring, two_banks ? second : NULL, sizeof(ring));
     hp_sink_set_out_rate(&sink, CONN_RATE);
     aout_bt_attach(&fake_tx, &sink, &k_link, 0);
-    aout_set_mode(AOUT_MODE_BOTH);
+    aout_set_mode(mode);
     aac_missing = aac_active = aac_speeds = 0;
+    return openfw_play_file_ui(&vol, "/music", "song.m4a", m);
+}
+
+static void slow_first_save(uint32_t now)
+{
+    if (save_at_ms || !openfw_player_audio_started()) return;
+    if (!openfw_player_save_ready(0u)) {
+        save_waits++;
+        return;
+    }
+    save_at_ms = now;
+    advance(save_cost_ms);
+}
+
+static void test_aac_save(void)
+{
+    for (int mode = AOUT_MODE_SPEAKER; mode <= AOUT_MODE_BOTH; mode++) {
+        for (int banks = 1; banks <= 2; banks++) {
+            if (mode == AOUT_MODE_SPEAKER && banks == 2) continue;
+            static ui_model_t m;
+            memset(&m, 0, sizeof(m));
+            m.play_tick_cb = slow_first_save;
+            save_cost_ms = 60u;
+            save_at_ms = save_waits = pending_pad = 0;
+            saw_end_input = saw_refill = 0;
+            assert(run_aac(&m, (aout_mode_t)mode, banks == 2) == 2);
+            printf("    AAC route %d, banks %d, save at %u ms, missing %u, DAC dry %u ms\n",
+                   mode, banks, save_at_ms, aac_missing, dac_starved_ms);
+            assert(save_waits && save_at_ms && save_at_ms < 1200u);
+            assert(!aac_missing && !dac_starved_ms);
+            assert(saw_end_input == (mode != AOUT_MODE_SPEAKER));
+            assert(saw_refill == (mode != AOUT_MODE_SPEAKER));
+            if (mode != AOUT_MODE_SPEAKER) assert(src_consumed == s_cur_frames);
+            if (mode != AOUT_MODE_HEADPHONES) assert(dac_consumed == s_cur_frames);
+        }
+    }
+    save_cost_ms = 0u;
+}
+
+static void test_aac_dial(int track_first)
+{
+    static ui_model_t m;
+    memset(&m, 0, sizeof(m));
+    m.player_track_first = track_first;
     aac_dial = track_first ? 2 : 1;
-    assert(openfw_play_file_ui(&vol, "/music", "song.m4a", &m) == 0);
+    assert(run_aac(&m, AOUT_MODE_BOTH, 1) == 0);
     aac_dial = 0;
     printf("AAC %s 1x -> 2x -> 4x -> 1x at %u ms: pos %u ms, padded %u, nonzero %u\n",
            track_first ? "Music" : "Jump", now_ms, m.play_pos_ms, aac_missing, aac_active);
@@ -2803,6 +2868,7 @@ int main(void)
         aout_set_src_channels(2u);
         puts("[OK] Disconnected headset refuses in-file M4B chapter NEXT/PREV skips and stays paused");
     }
+    test_aac_save();
     test_aac_dial(0);
     test_aac_dial(1);
     /* every play / pause the player made reached the HH log hook (main.c bt_hp_health) */
