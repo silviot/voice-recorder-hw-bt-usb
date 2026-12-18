@@ -1213,6 +1213,9 @@ static void sweep_settings(uint8_t lang)
     m.hsp_plug = 0;
     m.hp_plugged = 0;
     show(UI_SCR_HSPROBE, &m, "hsprobe_press");
+    m.debug_adc = 1980;
+    m.debug_key = KEY_VOL_DOWN;
+    show(UI_SCR_DEBUG, &m, "debug");
 #endif
 }
 

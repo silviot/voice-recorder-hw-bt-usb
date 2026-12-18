@@ -604,6 +604,9 @@ static void capture_snap(const char *tag, uint32_t now_ms)
         s->file_sel        = m->file_sel;
         s->file_scroll     = m->file_scroll;
         snprintf(s->files_title, sizeof(s->files_title), "%s", m->files_title);
+#if OPENFW_LOGS
+        if (s->scr == UI_SCR_DEBUG) s->debug_adc = m->debug_adc;
+#endif
         s->play_pos_sec     = m->play_pos_sec;
         s->play_state       = m->play_state;
         s->play_scrub_speed = m->play_scrub_speed;

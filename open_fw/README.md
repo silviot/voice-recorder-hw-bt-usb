@@ -155,6 +155,14 @@ at a time. Switching disconnects the active headset first. The last successful
 connection becomes the automatic choice. Use **Search** to pair another headset
 and **Settings → Audio output** to select Headphones or Both.
 
+### Live button readings
+
+On diagnostic builds, **Settings → Debug** shows the key on PD0, its raw 12-bit
+ADC count and voltage as a percentage of the ADC reference, updated every 50 ms.
+The board's reference voltage has not been calibrated. VBAT is the separate battery
+reading in millivolts. Hold BACK to inspect that button and release it to return
+to Settings. The REC switch continues to start recording.
+
 ### Sharing a WAV with wired and Bluetooth listeners
 
 At normal speed, a plugged jack and headset start together as closely as the

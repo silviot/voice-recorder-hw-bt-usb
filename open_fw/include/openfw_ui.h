@@ -112,6 +112,9 @@ typedef enum {
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
     UI_SCR_LIST,            /* BT=1: generic list on the Settings layout (Bluetooth mode choice, headphones) */
 #endif
+#if OPENFW_LOGS
+    UI_SCR_DEBUG,           /* live key ladder on the About layout */
+#endif
 } ui_screen_id_t;
 
 /* Settings rows 0..8 are fixed (sound .. USB disk; mic gain is automatic); then BT=1 (not HCI_PROBE) adds
@@ -124,7 +127,8 @@ typedef enum {
 #define UI_SET_ROW_ABOUT     12
 #if OPENFW_LOGS
 #define UI_SET_HSPROBE       13
-#define UI_SET_COUNT         14
+#define UI_SET_DEBUG         14
+#define UI_SET_COUNT         15
 #else
 #define UI_SET_COUNT         13
 #endif
@@ -132,7 +136,8 @@ typedef enum {
 #define UI_SET_ROW_ABOUT  9
 #if OPENFW_LOGS
 #define UI_SET_HSPROBE    10
-#define UI_SET_COUNT      11
+#define UI_SET_DEBUG      11
+#define UI_SET_COUNT      12
 #else
 #define UI_SET_COUNT      10
 #endif
@@ -449,11 +454,18 @@ typedef struct {
                                         * cpu1_ui_slot_t has no room for a longer one */
     uint16_t       toast_col;       /* UI_COL_AMBER / UI_COL_TEXT / UI_COL_GREEN */
 
-    /* Headset button probe (Settings > Headset button test) */
-    uint8_t        hsp_secs_left;
-    uint8_t        hsp_phase;       /* 1..3 */
-    uint8_t        hsp_prompt;      /* 0 or 1..5 while "press now" is shown */
-    int8_t         hsp_plug;        /* 1 plugged, 0 not, -1 unknown (PB11 analog) */
+    /* The two diagnostic screens are mutually exclusive. Keep the CPU1
+     * snapshot size unchanged. */
+    union {
+        struct {
+            uint8_t hsp_secs_left, hsp_phase, hsp_prompt;
+            int8_t  hsp_plug;
+        };
+        struct {
+            uint16_t debug_adc;
+            uint8_t  debug_key;
+        };
+    };
 } ui_model_t;
 
 /* CPU0 calls this on its copy of the model between begin_write and publish.

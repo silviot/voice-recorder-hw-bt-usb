@@ -2735,6 +2735,7 @@ static void format_setting_val(const ui_model_t *m, int idx, char *val, int vcap
         break;
 #endif
 #ifdef UI_SET_HSPROBE
+    case UI_SET_DEBUG:
     case UI_SET_HSPROBE: lv_snprintf(val, (size_t)vcap, "%s", "OK"); *adj = 0; break; /* the key's name */
 #endif
     default: lv_snprintf(val, (size_t)vcap, "%s", BOARD_FW_VERSION_STR); *adj = 0; break;
@@ -2750,7 +2751,7 @@ static void bind_settings(const ui_model_t *m)
         UI_STR_SET_BRIGHTNESS, UI_STR_SET_SCREEN_OFF, UI_STR_SET_CLOCK,
         UI_STR_SET_SKIP, UI_STR_SET_LANGUAGE, UI_STR_SET_USB_DISK, UI_STR_SET_ABOUT
 #ifdef UI_SET_HSPROBE
-        , UI_STR_SET_HSPROBE
+        , UI_STR_SET_HSPROBE, UI_STR_SET_DEBUG
 #endif
     };
 #ifdef UI_SET_ROW_AOUT
@@ -2865,6 +2866,7 @@ static void bind_settings(const ui_model_t *m)
         case UI_SET_ROW_AUTO_OFF: desc = ui_tr_bt_lang(lang, UI_BT_STR_DESC_AUTO_OFF); break;
 #endif
 #ifdef UI_SET_HSPROBE
+        case UI_SET_DEBUG: desc = "PD0 · ADC · VBAT"; break;
         case UI_SET_HSPROBE: desc = ui_tr_lang(lang, UI_STR_DESC_HSPROBE); break;
 #endif
         default: break;
@@ -2962,6 +2964,33 @@ static void bind_about(const ui_model_t *m)
 }
 
 #if OPENFW_LOGS
+/* CPU0 supplies a single coherent sample. Vref is board-dependent, so
+ * report the measured fraction rather than assuming a supply voltage. */
+static void bind_debug(const ui_model_t *m)
+{
+    static const char *const keys[] = {
+        [KEY_NONE] = "-", [KEY_LEFT] = "PREV", [KEY_RIGHT] = "NEXT",
+        [KEY_VOL_UP] = "VOL+", [KEY_VOL_DOWN] = "VOL-", [KEY_BACK] = "BACK",
+        [KEY_ENTER] = "OK", [KEY_UNKNOWN] = "?"
+    };
+    bind_status_bar(objects.about_bar, objects.about_bar_ic, objects.about_bar_l, objects.about_bar_sub,
+                    objects.about_bar_r, objects.about_bar_hp, objects.about_batt,
+                    objects.about_batt_fill, objects.about_batt_nub, m, UI_COL_BAR, UI_COL_TEXT,
+                    UI_ICON_NONE, UI_COL_TEXT, ui_tr_lang(m->cfg.lang, UI_STR_SET_DEBUG), "PD0", NULL, 0);
+    unsigned adc = m->debug_adc;
+    unsigned pct10 = (adc * 1000u + 2047u) / 4095u;
+    char line[40];
+    lv_snprintf(line, sizeof(line), "%s   %u / 4095", keys[m->debug_key <= KEY_UNKNOWN ? m->debug_key : KEY_UNKNOWN], adc);
+    set_changed_text(objects.about_title, line);
+    set_changed_text_color(objects.about_title, lv_color_hex(m->debug_key ? UI_HEX_AMBER : UI_HEX_TEXT));
+    lv_snprintf(line, sizeof(line), "ADC   %u.%u%% Vref", pct10 / 10u, pct10 % 10u);
+    set_changed_text(objects.about_storage, line);
+    lv_snprintf(line, sizeof(line), "VBAT   %u mV", (unsigned)m->batt_mv);
+    set_changed_text(objects.about_batt_lbl, line);
+    lv_snprintf(line, sizeof(line), "BACK · %s", ui_tr_lang(m->cfg.lang, UI_STR_SETTINGS));
+    set_changed_text(objects.about_footer, line);
+}
+
 /* Headset button probe: reuses the About screen objects (title, 2 text rows, footer). */
 static void bind_hsprobe(const ui_model_t *m)
 {
@@ -3195,6 +3224,7 @@ static enum ScreensEnum map_eez_screen(ui_screen_id_t scr, const ui_model_t *m)
     case UI_SCR_CHARGE:   return SCREEN_ID_CHARGE;
     case UI_SCR_POWER:    return SCREEN_ID_POWER;
 #if OPENFW_LOGS
+    case UI_SCR_DEBUG:
     case UI_SCR_HSPROBE:  return SCREEN_ID_ABOUT;
 #endif
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
@@ -3314,7 +3344,8 @@ void ui_render_screen_sync(ui_screen_id_t scr, const ui_model_t *m)
 #endif
     case SCREEN_ID_ABOUT:
 #if OPENFW_LOGS
-        if (scr == UI_SCR_HSPROBE) bind_hsprobe(m);
+        if (scr == UI_SCR_DEBUG) bind_debug(m);
+        else if (scr == UI_SCR_HSPROBE) bind_hsprobe(m);
         else
 #endif
         bind_about(m);

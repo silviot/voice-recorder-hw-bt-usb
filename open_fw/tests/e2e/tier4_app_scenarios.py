@@ -1417,6 +1417,25 @@ def t4_32(w: Path) -> Tuple[bool, str]:
     return ok, f"off then enabled={off['bt_pokes']} enabled from boot={on['bt_pokes']} home={snaps['home']['home_d1']}"
 
 
+def t4_33(w: Path) -> Tuple[bool, str]:
+    """Debug samples PD0 on both builds, including BACK until release."""
+    img = w / "debug.img"
+    b = ec.ExfatImageBuilder(img, size_mb=8)
+    b.write_bytes("/cassini", "settings.bin", _settings_screen_never())
+    for bt in (False, True):
+        events = _press_seq("RIGHT", 2400) + _press_seq("ENTER", 2700)
+        for row in range(14 if bt else 11):
+            events += _press_seq("RIGHT", 3000 + row * 180)
+        events += _press_seq("ENTER", 5700) + ["snap:idle@6000"]
+        events += _press_seq("VOL_DOWN", 6200, 400) + ["snap:volume@6450"]
+        events += _press_seq("BACK", 6800, 400) + ["snap:back@7050", "snap:done@7450"]
+        result = ec.run_fw_sim(img, events=events, end_ms=7600, bt=bt)
+        samples = [s["debug_adc"] for s in result["snaps"]]
+        if samples != [4095, 2000, 2368, 0] or result["snaps"][-1]["scr"] != 6:
+            return False, f"BT={bt} adc={samples} screens={[s['scr'] for s in result['snaps']]}"
+    return True, "Live ADC and BACK release verified"
+
+
 TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-01", "Workflow", t4_01), ("T4-02", "Workflow", t4_02), ("T4-03", "Workflow", t4_03),
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
@@ -1427,5 +1446,5 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
     ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27), ("T4-28", "PhoneLink", t4_28),
     ("T4-29", "PhoneLink", t4_29), ("T4-30", "PhoneLink", t4_30), ("T4-31", "PhoneLink", t4_31),
-    ("T4-32", "PhoneLink", t4_32),
+    ("T4-32", "PhoneLink", t4_32), ("T4-33", "Workflow", t4_33),
 ]

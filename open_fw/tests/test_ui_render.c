@@ -2455,6 +2455,18 @@ int main(int argc, char **argv)
         m.hsp_prompt = 0; m.hsp_phase = 3; m.hsp_plug = -1;
         ui_render_screen(UI_SCR_HSPROBE, &m);
         sample_heap("hsprobe");
+        m.debug_adc = 2048u;
+        m.debug_key = KEY_VOL_DOWN;
+        ui_render_screen(UI_SCR_DEBUG, &m);
+        assert(strstr(lv_label_get_text(objects.about_title), "VOL-") != NULL);
+        assert(strstr(lv_label_get_text(objects.about_title), "2048") != NULL);
+        assert(strstr(lv_label_get_text(objects.about_storage), "50.0% Vref") != NULL);
+        assert(strstr(lv_label_get_text(objects.about_batt_lbl), "mV") != NULL);
+        m.debug_adc = 4095u;
+        m.debug_key = KEY_NONE;
+        ui_render_screen(UI_SCR_DEBUG, &m);
+        assert(strstr(lv_label_get_text(objects.about_storage), "100.0% Vref") != NULL);
+        sample_heap("debug");
         ui_render_screen(UI_SCR_ABOUT, &m);
         capture_shot(0);
         assert(memcmp(g_fb, about_ref, sizeof(about_ref)) == 0);

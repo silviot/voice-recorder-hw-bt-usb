@@ -298,6 +298,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "No Bluetooth in this build",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Debug",
         [UI_STR_SET_HSPROBE]       = "Headset test",
         [UI_STR_DESC_HSPROBE]      = "Diagnostic · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Plug headset, press button",
@@ -459,6 +460,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Versione senza Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostica",
         [UI_STR_SET_HSPROBE]       = "Test cuffie",
         [UI_STR_DESC_HSPROBE]      = "Diagnostica · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Collega cuffie, premi il tasto",
@@ -620,6 +622,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Version sans Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostic",
         [UI_STR_SET_HSPROBE]       = "Test casque",
         [UI_STR_DESC_HSPROBE]      = "Diagnostic · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Branchez le casque, appuyez",
@@ -781,6 +784,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Versión sin Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnóstico",
         [UI_STR_SET_HSPROBE]       = "Test auric.",
         [UI_STR_DESC_HSPROBE]      = "Diagnóstico · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Conecta auriculares y pulsa",
@@ -942,6 +946,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Version ohne Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnose",
         [UI_STR_SET_HSPROBE]       = "Headset-Test",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Einstecken, Taste drücken",
@@ -1103,6 +1108,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Versie zonder Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnose",
         [UI_STR_SET_HSPROBE]       = "Headsettest",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Headset erin, druk op knop",
@@ -1264,6 +1270,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Version uden Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnose",
         [UI_STR_SET_HSPROBE]       = "Headsettest",
         [UI_STR_DESC_HSPROBE]      = "Diagnose · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Sæt headset i, tryk på knap",
@@ -1425,6 +1432,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Wersja bez Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostyka",
         [UI_STR_SET_HSPROBE]       = "Słuchawki",
         [UI_STR_DESC_HSPROBE]      = "Diagnostyka · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Podłącz i naciśnij przycisk",
@@ -1586,6 +1594,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Verzia bez Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostika",
         [UI_STR_SET_HSPROBE]       = "Test slúch.",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Zapoj slúchadlá, stlač tlačidlo",
@@ -1747,6 +1756,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Različica brez Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostika",
         [UI_STR_SET_HSPROBE]       = "Test slušalk",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Vstavi slušalke, pritisni gumb",
@@ -1908,6 +1918,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Version utan Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostik",
         [UI_STR_SET_HSPROBE]       = "Headsettest",
         [UI_STR_DESC_HSPROBE]      = "Diagnostik · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Headset i, tryck på knappen",
@@ -2069,6 +2080,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Versiossa ei Bluetoothia",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostiikka",
         [UI_STR_SET_HSPROBE]       = "Kuuloketesti",
         [UI_STR_DESC_HSPROBE]      = "Diagnostiikka · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Liitä kuulokkeet ja paina",
@@ -2230,6 +2242,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Verze bez Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostika",
         [UI_STR_SET_HSPROBE]       = "Sluchátka",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Připoj a stiskni tlačítko",
@@ -2391,6 +2404,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Bluetoothita versioon",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostika",
         [UI_STR_SET_HSPROBE]       = "Klapitest",
         [UI_STR_DESC_HSPROBE]      = "Diagnostika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Ühenda klapid, vajuta nuppu",
@@ -2552,6 +2566,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Bluetooth nélküli verzió",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnosztika",
         [UI_STR_SET_HSPROBE]       = "Headsetteszt",
         [UI_STR_DESC_HSPROBE]      = "Diagnosztika · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Dugd be, nyomd a gombot",
@@ -2713,6 +2728,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Версия без Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Диагностика",
         [UI_STR_SET_HSPROBE]       = "Тест слуш.",
         [UI_STR_DESC_HSPROBE]      = "Диагностика · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Включи и натисни бутона",
@@ -2874,6 +2890,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Versiune fără Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Diagnostic",
         [UI_STR_SET_HSPROBE]       = "Test căști",
         [UI_STR_DESC_HSPROBE]      = "Diagnostic · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Conectează căștile și apasă",
@@ -3035,6 +3052,7 @@ static const char *const k_strings[UI_LANG_COUNT][UI_STR_COUNT] = {
         [UI_STR_TOAST_NO_BT]       = "Версия без Bluetooth",
 
 #if OPENFW_LOGS
+        [UI_STR_SET_DEBUG]         = "Диагностика",
         [UI_STR_SET_HSPROBE]       = "Тест наушн.",
         [UI_STR_DESC_HSPROBE]      = "Диагностика · HSPROBE.LOG",
         [UI_STR_HSP_HINT]          = "Вставьте, нажмите кнопку",

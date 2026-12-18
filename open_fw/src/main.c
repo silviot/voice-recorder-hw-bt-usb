@@ -7156,6 +7156,9 @@ int openfw_main(void)
     uint32_t usb_probe_deadline      = 0u;
     uint32_t last_sd_probe           = millis();
     int      prev_sd_init            = g_sd_card.initialized;
+#if OPENFW_LOGS
+    uint32_t debug_next_ms = 0u;
+#endif
     uint32_t last_slow_ms            = 0u;
     uint32_t last_spec_ms            = 0u;
     uint32_t rec_clip_l_until_ms     = 0u;
@@ -8326,6 +8329,11 @@ int openfw_main(void)
                                         modal_done  = 1;
                                     }
 #ifdef UI_SET_HSPROBE
+                                } else if (g_ui.set_sel == UI_SET_DEBUG) {
+                                    scr = UI_SCR_DEBUG;
+                                    g_ui_screen = (uint32_t)scr;
+                                    debug_next_ms = t;
+                                    dirty = 1;
                                 } else if (g_ui.set_sel == UI_SET_HSPROBE) {
                                     run_headset_probe(t);
                                     g_ui_screen = (uint32_t)scr;
@@ -8347,6 +8355,16 @@ int openfw_main(void)
                     }
                     break;
 
+#if OPENFW_LOGS
+                case UI_SCR_DEBUG:
+                    /* Show the BACK key voltage for as long as it is held. */
+                    if (have && !kev.pressed && kev.key == KEY_BACK) {
+                        scr = UI_SCR_SETTINGS;
+                        g_ui_screen = (uint32_t)scr;
+                        dirty = 1;
+                    }
+                    break;
+#endif
                 case UI_SCR_ABOUT:
                     if (key == KEY_NONE) {
                         about_armed    = 1;
@@ -8517,6 +8535,14 @@ int openfw_main(void)
             }
         }
 
+#if OPENFW_LOGS
+        if (scr == UI_SCR_DEBUG && !g_screen_off && (dirty || (int32_t)(now_ms - debug_next_ms) >= 0)) {
+            g_ui.debug_adc = keys_read_adc();
+            g_ui.debug_key = (uint8_t)keys_decode(g_ui.debug_adc);
+            debug_next_ms = now_ms + 50u;
+            dirty = 1;
+        }
+#endif
         backlight_update();
 
         if (dirty && !g_screen_off) {
