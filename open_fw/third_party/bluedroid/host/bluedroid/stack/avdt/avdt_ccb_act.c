@@ -398,6 +398,15 @@ void avdt_ccb_hdl_suspend_rsp(tAVDT_CCB *p_ccb, tAVDT_CCB_EVT *p_data)
     /* little trick here; length of current command equals number of streams */
     for (i = 0; i < p_ccb->p_curr_cmd->len; i++) {
         if ((p_scb = avdt_scb_by_hdl(p[i])) != NULL) {
+#if defined(OPENFW_BLUEDROID) && OPENFW_BLUEDROID
+            /* open_fw patch 0053. bta_av_suspend_cfm accepts BAD_STATE as
+             * already suspended. Take the matching STREAM -> OPEN transition
+             * so the next START is sent. Keep the error for the callback. */
+            if (p_scb->state == AVDT_SCB_STREAM_ST && p_data->msg.hdr.err_code == AVDT_ERR_BAD_STATE) {
+                avdt_scb_event(p_scb, AVDT_SCB_MSG_SUSPEND_RSP_EVT, (tAVDT_SCB_EVT *) &p_data->msg);
+                continue;
+            }
+#endif
             avdt_scb_event(p_scb, event, (tAVDT_SCB_EVT *) &p_data->msg);
         }
     }
