@@ -3672,7 +3672,7 @@ static void run_headset_probe(uint32_t now_ms)
  * Text from include/openfw_i18n_bt.h (18 languages). The screens reuse the Settings layout through UI_SCR_LIST. The
  * headphones session keeps running in the background when the screen is left (the player streams to it); the
  * home loop and the player poll it. */
-enum { HPR_POWER = 0, HPR_STATUS, HPR_DISCONNECT, HPR_SEARCH, HPR_FORGET, HPR_DEV };
+enum { HPR_POWER = 0, HPR_STATUS, HPR_DISCONNECT, HPR_SEARCH, HPR_FORGET, HPR_DEV, HPR_PAIRED };
 
 static uint8_t g_hp_row_kind[UI_LIST_ROWS];
 static uint8_t g_hp_row_arg[UI_LIST_ROWS];
@@ -3730,7 +3730,7 @@ static const char *hp_msg_text(uint8_t msg)
 }
 
 /* Fill the list model from the session; keeps the selection on the same kind of row. */
-static void hp_build(const bt_hp_ui_t *u)
+static void hp_build(const bt_hp_ui_t *u, unsigned paired)
 {
     uint8_t sel_kind = g_ui.list_sel < g_ui.list_n ? g_hp_row_kind[g_ui.list_sel] : HPR_POWER;
     uint8_t sel_arg = g_ui.list_sel < g_ui.list_n ? g_hp_row_arg[g_ui.list_sel] : 0u;
@@ -3781,8 +3781,13 @@ static void hp_build(const bt_hp_ui_t *u)
         hp_u32_text(val, &p, (int)sizeof(val), u->reconnect_s);
         append_str(val, &p, (int)sizeof(val), " s");
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_RECONNECTING), val, 3);
-    } else if (active) {
+    } else if (active && !u->n_found) {
         HP_ROW(HPR_STATUS, 0, ui_tr_bt_lang(lang, UI_BT_STR_NOT_CONNECTED), "", 0);
+    }
+    if (paired && u->state == BT_HP_ST_READY) {
+        p = 0;
+        hp_u32_text(val, &p, (int)sizeof(val), paired);
+        HP_ROW(HPR_PAIRED, 0, ui_tr_bt_lang(lang, UI_BT_STR_BONDED), val, 1);
     }
     int can_pick = u->state == BT_HP_ST_READY && u->link == BT_HP_LINK_NONE;
     if (can_pick || (u->state == BT_HP_ST_READY && u->link == BT_HP_LINK_OPEN)) {
@@ -3936,6 +3941,29 @@ static void hp_act(uint8_t kind, uint8_t arg)
     }
 }
 
+/* A snapshot keeps a moving discovery list or a reconnect from changing the
+ * address under the cursor. The stack revalidates the bond on selection. */
+static void hp_build_paired(const bt_hp_ui_t *u, const bt_hp_saved_t *peers, unsigned count)
+{
+    uint8_t lang = g_ui.cfg.lang;
+    copy_cstr(g_ui.list_title, sizeof(g_ui.list_title), ui_tr_bt_lang(lang, UI_BT_STR_BONDED));
+    copy_cstr(g_ui.list_foot, sizeof(g_ui.list_foot), ui_tr_bt_lang(lang, UI_BT_STR_HP_FOOT));
+    g_ui.list_sub[0] = 0;
+    g_ui.list_n = (uint8_t)count;
+    for (unsigned i = 0; i < count; ++i) {
+        char addr[20];
+        hp_addr_text(addr, sizeof(addr), peers[i].bda);
+        int connected = u->target_valid && (u->link == BT_HP_LINK_OPEN || u->link == BT_HP_LINK_STARTED) &&
+                        !__builtin_memcmp(u->target, peers[i].bda, 6u);
+        copy_cstr(g_ui.list_lbl[i], sizeof(g_ui.list_lbl[i]), peers[i].name[0] ? peers[i].name : addr);
+        int p = 0;
+        g_ui.list_val[i][0] = 0;
+        if (connected) append_str(g_ui.list_val[i], &p, sizeof(g_ui.list_val[i]), "✓ ");
+        if (peers[i].name[0]) append_str(g_ui.list_val[i], &p, sizeof(g_ui.list_val[i]), addr + 12);
+        g_ui.list_val_col[i] = connected ? 2u : 0u;
+    }
+}
+
 /* The headphones screen. bench != 0: SD:/BTBENCH.RUN mode=hp (bt_bench_hp_tick drives the session). */
 static void run_bt_hp_screen(int bench)
 {
@@ -3956,7 +3984,10 @@ static void run_bt_hp_screen(int bench)
 #endif
     bt_hp_ui_t u;
     bt_hp_get_ui(&u);
-    hp_build(&u);
+    bt_hp_saved_t peers[BT_HP_SAVED_MAX];
+    unsigned paired = bt_hp_saved_list(peers);
+    int picking = 0;
+    hp_build(&u, paired);
     g_hp_msg_seen = u.msg_seq;
     uint32_t last_ui = 0u;
     for (;;) {
@@ -3993,7 +4024,17 @@ static void run_bt_hp_screen(int bench)
                 continue;
             }
             backlight_wake(kev.t_ms);
-            if (kev.key == KEY_BACK) {
+            if (picking && (kev.key == KEY_BACK || kev.key == KEY_ENTER)) {
+                if (kev.key == KEY_ENTER && g_ui.list_sel < paired &&
+                    bt_hp_select_saved(peers[g_ui.list_sel].bda) != 0) {
+                    ui_show_toast(ui_tr_bt_lang(g_ui.cfg.lang, UI_BT_STR_CONNECT_FAILED), UI_COL_AMBER, now, 1500u);
+                }
+                picking = 0;
+                g_ui.list_n = g_ui.list_sel = g_ui.list_scroll = 0;
+                ui_model_nav(&g_ui, UI_NAV_BACK);
+                last_ui = 0;
+                break;
+            } else if (kev.key == KEY_BACK) {
                 leave = 1;
                 break;
             } else if (kev.key == KEY_LEFT && g_ui.list_sel > 0u) {
@@ -4001,6 +4042,13 @@ static void run_bt_hp_screen(int bench)
             } else if (kev.key == KEY_RIGHT && g_ui.list_sel + 1u < g_ui.list_n) {
                 g_ui.list_sel++;
             } else if (kev.key == KEY_ENTER && g_ui.list_sel < g_ui.list_n) {
+                if (g_hp_row_kind[g_ui.list_sel] == HPR_PAIRED && paired) {
+                    picking = 1;
+                    g_ui.list_sel = g_ui.list_scroll = 0;
+                    ui_model_nav(&g_ui, UI_NAV_FORWARD);
+                    last_ui = 0;
+                    break;
+                }
                 hp_act(g_hp_row_kind[g_ui.list_sel], g_hp_row_arg[g_ui.list_sel]);
             }
             if (g_ui.list_sel < g_ui.list_scroll) {
@@ -4093,9 +4141,17 @@ static void run_bt_hp_screen(int bench)
         if ((uint32_t)(now - last_ui) >= 200u || last_ui == 0u) {
             last_ui = now;
             pmu_poll_charge_manage();
+            uint8_t previous_state = u.state;
             bt_hp_get_ui(&u);
             hp_out_mode_sync();          /* a pairing selects the headset as the output, Forget the speaker */
-            hp_build(&u);
+            if (picking && u.state == BT_HP_ST_READY) {
+                hp_build_paired(&u, peers, paired);
+            } else {
+                if (picking || previous_state != u.state || u.msg_seq != g_hp_msg_seen || !g_ui.list_n)
+                    paired = bt_hp_saved_list(peers);
+                picking = 0;
+                hp_build(&u, paired);
+            }
             if (u.msg_seq != g_hp_msg_seen) {
                 g_hp_msg_seen = u.msg_seq;
                 const char *t = hp_msg_text(u.msg);

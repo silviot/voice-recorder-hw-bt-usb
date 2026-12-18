@@ -331,6 +331,7 @@ int main(int argc, char **argv)
                (unsigned)s->sync_pip_vis, s->sync_pip_x, s->sync_pip_y, s->sync_pip_w, s->sync_pip_h,
                (unsigned)s->sync_pip_col, s->sync_pip_fb_px);
         print_json_str(s->last_fn);
+        printf(",\"hp_link\":%u", (unsigned)s->hp_link);
         printf(",\"hp_on\":%u,\"phone_on\":%u", (unsigned)s->hp_on, (unsigned)s->phone_on);
         printf(",\"title\":"); print_json_str(s->files_title);
         printf(",\"cover_crc32\":%u", (unsigned)s->cover_crc32);

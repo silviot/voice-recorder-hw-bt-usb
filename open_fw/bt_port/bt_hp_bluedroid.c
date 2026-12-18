@@ -111,7 +111,7 @@ typedef struct {
     uint8_t  scanning, scan_cancel;
     uint32_t scan_until;
     uint32_t scan_cancel_until;        /* a cancel whose "discovery stopped" never came is cleared then (STEP10 C16) */
-    uint8_t  pick_pending, pick_pair;
+    uint8_t  pick_pending, pick_pair, switch_pending;
     uint8_t  pick_bda[6];
     /* name requests (user report 2026-11-25: a headset whose name the inquiry's name pass missed stayed a MAC for
      * ever in the list, the Forget row and bt_hp_cfg.bin): one esp_bt_gap_read_remote_name at a time */
@@ -182,7 +182,10 @@ typedef struct {
     uint8_t  last[6];
     char     last_name[BT_HP_NAME_MAX];
     uint8_t  pad;
+    /* v2 adds display names only. Keys and the authoritative list stay in Bluedroid. */
+    bt_hp_saved_t older[BT_HP_SAVED_MAX - 1u];
 } hp_cfg_t;
+_Static_assert(__builtin_offsetof(hp_cfg_t, older) == 40u, "BHP1 v1 layout");
 
 static hp_t *g HP_HI;
 #if !defined(OPENFW_BT_HOST_HARNESS) && !defined(BT_HP_HOST)
@@ -406,7 +409,7 @@ static void cfg_defaults(void)
 {
     memset(&s_cfg, 0, sizeof(s_cfg));
     s_cfg.magic = HP_CFG_MAGIC;
-    s_cfg.version = 1u;
+    s_cfg.version = 2u;
     s_cfg.out_mode = BT_HP_OUT_SPEAKER;
     s_cfg.bt_vol = BT_HP_VOL_DEF;
     s_cfg_dirty = 0u;
@@ -419,11 +422,15 @@ static void cfg_load(void)
     }
     s_cfg_loaded = 1u;
     cfg_defaults();
-    hp_cfg_t c;
+    hp_cfg_t c = {0};
     uint32_t n = 0u;
-    if (bt_hp_plat_cfg_load((uint8_t *)&c, sizeof(c), &n) == 0 && n == sizeof(c) && c.magic == HP_CFG_MAGIC &&
-        c.version == 1u && c.out_mode <= BT_HP_OUT_BOTH && c.bt_vol <= 127u) {
+    if (bt_hp_plat_cfg_load((uint8_t *)&c, sizeof(c), &n) == 0 && c.magic == HP_CFG_MAGIC &&
+        ((c.version == 1u && n == __builtin_offsetof(hp_cfg_t, older)) ||
+         (c.version == 2u && n == sizeof(c))) && c.last_valid <= 1u && c.out_mode <= BT_HP_OUT_BOTH && c.bt_vol <= 127u) {
         c.last_name[BT_HP_NAME_MAX - 1u] = '\0';
+        c.version = 2u;
+        for (unsigned i = 0; i < BT_HP_SAVED_MAX - 1u; ++i)
+            c.older[i].name[BT_HP_NAME_MAX - 1u] = 0;
         s_cfg = c;
     }
     s_cfg_dirty = 0u;
@@ -964,11 +971,31 @@ static void set_scan(bool connectable)
     }
 }
 
+static const char *saved_name(const uint8_t bda[6])
+{
+    if (s_cfg.last_valid && bda_eq(s_cfg.last, bda)) return s_cfg.last_name;
+    for (unsigned i = 0; i < BT_HP_SAVED_MAX - 1u; ++i) {
+        if (bda_eq(s_cfg.older[i].bda, bda)) return s_cfg.older[i].name;
+    }
+    return "";
+}
+
 static void save_last(const uint8_t bda[6], const char *name)
 {
     cfg_load();
     if (s_cfg.last_valid && bda_eq(s_cfg.last, bda) && strncmp(s_cfg.last_name, name, BT_HP_NAME_MAX) == 0) {
         return;
+    }
+    if (s_cfg.last_valid && !bda_eq(s_cfg.last, bda)) {
+        /* Move the previous choice to the front, reusing the new choice's slot. */
+        unsigned slot = 0;
+        while (slot < BT_HP_SAVED_MAX - 2u && !bda_eq(s_cfg.older[slot].bda, bda)) ++slot;
+        while (slot > 0) {
+            s_cfg.older[slot] = s_cfg.older[slot - 1u];
+            --slot;
+        }
+        memcpy(s_cfg.older[0].bda, s_cfg.last, 6u);
+        memcpy(s_cfg.older[0].name, s_cfg.last_name, BT_HP_NAME_MAX);
     }
     s_cfg.last_valid = 1u;
     memcpy(s_cfg.last, bda, 6u);
@@ -1272,6 +1299,25 @@ static void connect_now(const uint8_t bda[6])
 }
 
 /* Is there a stored link key for bda (bt_hp_bonds.bin, loaded into Bluedroid's config)? */
+unsigned bt_hp_saved_list(bt_hp_saved_t out[BT_HP_SAVED_MAX])
+{
+    if (!out || !g || s_state != BT_HP_ST_READY) return 0;
+    int n = esp_bt_gap_get_bond_device_num();
+    esp_bd_addr_t peers[HP_BOND_LIST_MAX];
+    if (n <= 0 || n > (int)HP_BOND_LIST_MAX ||
+        esp_bt_gap_get_bond_device_list(&n, peers) != ESP_OK) return 0;
+    unsigned count = 0;
+    for (int i = 0; i < n && count < BT_HP_SAVED_MAX; ++i) {
+        if (g->forgot_valid && bda_eq(g->forgot, peers[i])) continue;
+        memcpy(out[count].bda, peers[i], 6u);
+        const char *name = saved_name(peers[i]);
+        if (name[0]) memcpy(out[count].name, name, BT_HP_NAME_MAX);
+        else out[count].name[0] = 0;
+        ++count;
+    }
+    return count;
+}
+
 static bool bonded(const uint8_t bda[6])
 {
     int n = esp_bt_gap_get_bond_device_num();
@@ -1452,8 +1498,8 @@ static void on_a2d_conn(const ev_t *e)
         g->last_real_t = bt_xrec_plat_now_ms();
         char nm[BT_HP_NAME_MAX];
         found_name(e->bda, nm);
-        if (nm[0] == '\0' && s_cfg.last_valid && bda_eq(s_cfg.last, e->bda)) {
-            memcpy(nm, s_cfg.last_name, sizeof(nm));
+        if (nm[0] == '\0' && saved_name(e->bda)[0]) {
+            memcpy(nm, saved_name(e->bda), sizeof(nm));
         }
         if (nm[0] != '\0') {
             memcpy(g->target_name, nm, sizeof(nm));
@@ -2692,6 +2738,19 @@ static void ready_poll(uint32_t now)
         g->scan_cancel = 0u;
         set_msg(BT_HP_MSG_SCAN_DONE);
     }
+    /* Keep the old target until its DISCONNECTED event has been consumed.
+     * Only then let the ordinary pick path page the chosen, still-bonded peer. */
+    if (g->switch_pending) {
+        if (time_reached(now, g->pick_since + BT_HP_CONNECT_TO_MS)) {
+            g->switch_pending = 0u;
+            set_msg(BT_HP_MSG_CONNECT_FAIL);
+        } else if (g->link == BT_HP_LINK_NONE) {
+            uint8_t next[6];
+            memcpy(next, g->pick_bda, sizeof(next));
+            g->switch_pending = 0u;
+            (void)bt_hp_connect_addr(next, 0);
+        }
+    }
     /* a pick waits for the discovery to stop (design §6.2), then for bt_ctrl's inquiry flag, at most 1 s more.
      * For the same peer, let an explicit pick/play supersede a timed-out/cancelled connect after 1.5 s settle. */
     if (g->pick_pending && !g->scanning) {
@@ -3034,6 +3093,7 @@ int bt_hp_connect_addr(const uint8_t bda[6], int pair)
     }
     memcpy(g->pick_bda, bda, 6u);
     g->pick_pair = pair ? 1u : 0u;
+    g->switch_pending = 0u;
     g->pick_pending = 1u;
     g->pick_since = bt_xrec_plat_now_ms();
     g->user_disc = 0u;
@@ -3079,6 +3139,7 @@ int bt_hp_disconnect(void)
     }
     g->user_disc = 1u;
     g->rc_active = 0u;
+    g->switch_pending = 0u;
     g->pick_pending = 0u;
     if (g->link == BT_HP_LINK_NONE) {
         return 0;
@@ -3101,6 +3162,23 @@ int bt_hp_disconnect(void)
     return r == ESP_OK ? 0 : -1;
 }
 
+int bt_hp_select_saved(const uint8_t bda[6])
+{
+    if (!bda || !g || s_state != BT_HP_ST_READY) return -1;
+    bt_hp_saved_t saved[BT_HP_SAVED_MAX];
+    unsigned n = bt_hp_saved_list(saved);
+    unsigned i = 0;
+    while (i < n && !bda_eq(saved[i].bda, bda)) ++i;
+    if (i == n) return -1;  /* never drop a working link for a stale selection */
+    if (g->link == BT_HP_LINK_NONE) return bt_hp_connect_addr(bda, 0);
+    if (g->target_valid && bda_eq(g->target, bda)) return 0;
+    if (bt_hp_disconnect() != 0) return -1;
+    memcpy(g->pick_bda, bda, 6u);
+    g->pick_since = bt_xrec_plat_now_ms();
+    g->switch_pending = 1u;
+    return 0;
+}
+
 int bt_hp_forget(void)
 {
     cfg_load();
@@ -3117,6 +3195,7 @@ int bt_hp_forget(void)
     }
     g->user_disc = 1u;
     g->rc_active = 0u;
+    g->switch_pending = 0u;
     g->pick_pending = 0u;
     bt_xrec_plat_bond_purge(bda);
     esp_err_t r = esp_bt_gap_remove_bond_device(bda);   /* also takes the link down (bta_dm_remove_device) */
@@ -3134,6 +3213,9 @@ int bt_hp_forget(void)
     g->rn_want = 0u;
     g->pair_again = 0u;
     s_rc_auth_fails = 0u;
+    for (unsigned i = 0; i < BT_HP_SAVED_MAX - 1u; ++i) {
+        if (bda_eq(s_cfg.older[i].bda, bda)) memset(&s_cfg.older[i], 0, sizeof(s_cfg.older[i]));
+    }
     s_cfg.last_valid = 0u;
     memset(s_cfg.last, 0, sizeof(s_cfg.last));
     memset(s_cfg.last_name, 0, sizeof(s_cfg.last_name));
@@ -3226,6 +3308,7 @@ void bt_hp_suspend(void)
         return;
     }
     g->rc_active = 0u;
+    g->switch_pending = 0u;
     g->pick_pending = 0u;
     bt_hp_scan_cancel();
     if (s_state == BT_HP_ST_READY && g->link == BT_HP_LINK_STARTED) {

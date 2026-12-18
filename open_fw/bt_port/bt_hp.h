@@ -134,6 +134,15 @@ void bt_hp_scan_cancel(void);
 int  bt_hp_pick(uint8_t idx, int pair);
 int  bt_hp_connect_addr(const uint8_t bda[6], int pair);
 int  bt_hp_disconnect(void);          /* drop the headset (AVDTP close; no reconnect until the next start / pick) */
+/* READY only. Snapshot the headphones stack's actual bonds (never phone bonds).
+ * The menu passes the displayed address back, not an index into a changing list. */
+#define BT_HP_SAVED_MAX 4u
+typedef struct {
+    uint8_t bda[6];
+    char name[BT_HP_NAME_MAX];
+} bt_hp_saved_t;
+unsigned bt_hp_saved_list(bt_hp_saved_t out[BT_HP_SAVED_MAX]);
+int bt_hp_select_saved(const uint8_t bda[6]);
 int  bt_hp_forget(void);              /* remove the last headset's bond and forget it */
 void bt_hp_get_ui(bt_hp_ui_t *out);
 void bt_hp_get_debug(bt_hp_debug_t *out);

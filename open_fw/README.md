@@ -144,6 +144,17 @@ measurement interval.
   gives available tap frames and a zero target for independent playback, or
   virtual trail and target delay for a coupled DAC.
 
+### Choosing a headset
+
+Open **Bluetooth → Headphones**, turn headphones on and choose **Paired**.
+Use PREV or NEXT to highlight a headset, then OK to connect. A check mark identifies
+the active headset. The address suffix distinguishes headsets with the same name.
+Older pairings may show the full address until the recorder learns their names.
+The recorder supports four saved headset bonds and plays to one Bluetooth headset
+at a time. Switching disconnects the active headset first. The last successful
+connection becomes the automatic choice. Use **Search** to pair another headset
+and **Settings → Audio output** to select Headphones or Both.
+
 ### Sharing a WAV with wired and Bluetooth listeners
 
 At normal speed, a plugged jack and headset start together as closely as the

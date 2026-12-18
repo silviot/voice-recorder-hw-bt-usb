@@ -123,7 +123,7 @@ static uint8_t s_hp_bda[6], s_hp2_bda[6];
 
 /* ============================================ platform seam for bt_hp (host) ================================== */
 #define CFG_FILE "bt_hp_cfg.bin"
-static uint8_t s_cfg_blob[64];
+static uint8_t s_cfg_blob[160];
 static uint32_t s_cfg_len, s_cfg_saves;
 static volatile int s_cfg_fail_once;
 static volatile void *s_att_tx, *s_att_sink;
@@ -1358,6 +1358,27 @@ static uint32_t bts1_value_len(const uint8_t *img, uint32_t n, const char *key)
     return 0u;
 }
 
+static int fn_pick_first_saved(uint32_t unused)
+{
+    (void)unused;
+    return bt_hp_select_saved(s_hp_bda);
+}
+
+static int fn_check_picker(uint32_t unused)
+{
+    (void)unused;
+    bt_hp_saved_t peers[BT_HP_SAVED_MAX];
+    unsigned n = bt_hp_saved_list(peers);
+    int seen = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (!memcmp(peers[i].bda, s_hp_bda, 6)) seen |= 1;
+        if (!memcmp(peers[i].bda, s_hp2_bda, 6)) seen |= 2;
+    }
+    const uint8_t stale[6] = {0};
+    if (bt_hp_select_saved(stale) == 0 || bt_hp_select_saved(s_hp2_bda) != 0) return -1;
+    return seen;
+}
+
 static int fn_bond_num(uint32_t a)
 {
     (void)a;
@@ -1384,6 +1405,14 @@ int bth_headphones_scenario(const char *img_path)
     bthx_set_app_hook(app_hook);
     vTaskDelay(pdMS_TO_TICKS(20));
 
+    /* Old BHP1 settings remain readable and migrate on the first change. */
+    memcpy(s_cfg_blob, "BHP1", 4);
+    s_cfg_len = 40;
+    s_cfg_blob[4] = 1u;
+    s_cfg_blob[5] = BT_HP_OUT_HEADPHONES;
+    s_cfg_blob[6] = 82u;
+    SCHECK(bt_hp_out_mode() == BT_HP_OUT_HEADPHONES, "S1: v1 settings lost");
+
     /* ---- S1 ---- */
     bth_log("[S1] start -> READY, stop (warm-up and baseline) (heap seq %u)\n", (unsigned)bth_heap_seq());
     sbase_t base0 = ssnap();
@@ -1408,7 +1437,7 @@ int bth_headphones_scenario(const char *img_path)
          * and version), only when it changes, and survives the session */
         uint32_t saves = s_cfg_saves;
         SCHECK(bthx_call_fn(fn_set_out, BT_HP_OUT_BOTH, 1000u) == (int)BT_HP_OUT_BOTH, "out mode Both not taken");
-        SCHECK(s_cfg_saves == saves + 1u && s_cfg_len >= 6u && s_cfg_blob[5] == BT_HP_OUT_BOTH,
+        SCHECK(s_cfg_saves == saves + 1u && s_cfg_len == 136u && s_cfg_blob[4] == 2u && s_cfg_blob[5] == BT_HP_OUT_BOTH,
                "out mode Both not saved (saves %u -> %u, byte %u)", saves, s_cfg_saves, s_cfg_blob[5]);
         SCHECK(bthx_call_fn(fn_set_out, BT_HP_OUT_BOTH, 1000u) == (int)BT_HP_OUT_BOTH && s_cfg_saves == saves + 1u,
                "unchanged out mode saved again");
@@ -2350,6 +2379,17 @@ int bth_headphones_scenario(const char *img_path)
                "S11 A3: stored MITM bond lost or replaced (open %d pairings %u key %s)", open, fake_peer.pairings,
                memcmp(fake_peer.host_key, k2, 16u) == 0 ? "same" : "different");
         s12_bonds = bthx_call_fn(fn_bond_num, 0u, 2000u);   /* S12c expects these back (S3's headset, HP-Disp) */
+        SCHECK(bthx_call_fn(fn_check_picker, 0, 2000u) == 3 && UI().link == BT_HP_LINK_OPEN,
+               "S11: saved picker lost a headset or disturbed the active connection");
+        /* Only the second peer is in range. The first must be paged after
+         * disconnect, without opening pairing or changing the saved default. */
+        bt_hp_get_debug(&d0);
+        SCHECK(bthx_call_fn(fn_pick_first_saved, 0, 2000u) == 0, "S11: switch rejected");
+        SCHECK(WAIT((bt_hp_get_debug(&d1), d1.connect_fail > d0.connect_fail), 15000),
+               "S11: switch never paged the absent headset");
+        bt_hp_ui_t switched = UI();
+        SCHECK(!switched.pairing && !memcmp(switched.last, s_hp2_bda, 6u) &&
+               d1.disconnects > d0.disconnects, "S11: failed switch changed the default or opened pairing");
         stop_session("S11 stop (A3 reconnect)");
     }
     if (s_fail) {

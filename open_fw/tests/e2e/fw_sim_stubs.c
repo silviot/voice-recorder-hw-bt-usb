@@ -613,6 +613,7 @@ static void capture_snap(const char *tag, uint32_t now_ms)
         s->play_is_shuffle  = m->play_is_shuffle;
 #if defined(OPENFW_BT_BLUEDROID) && OPENFW_BT_BLUEDROID
         s->hp_on = bt_hp_active();
+        s->hp_link = bt_hp_stream_ready();
         s->phone_on = g_fw_sim.bt_sim_active;
         s->bt_bg_state       = m->bt_bg_state;
         s->bt_xfer_up        = m->bt_xfer_up;
@@ -1852,6 +1853,18 @@ int  bt_hp_pick(uint8_t idx, int pair) { (void)idx; (void)pair; return -1; }
 int  bt_hp_connect_addr(const uint8_t bda[6], int pair) { (void)bda; (void)pair; return -1; }
 int  bt_hp_disconnect(void) { return 0; }
 int  bt_hp_forget(void) { return 0; }
+unsigned bt_hp_saved_list(bt_hp_saved_t peers[BT_HP_SAVED_MAX])
+{
+    if (!sim_hp_active || !sim_hp_out) return 0;
+    peers[0] = (bt_hp_saved_t){ .bda = {1,2,3,4,5,6}, .name = "Studio" };
+    peers[1] = (bt_hp_saved_t){ .bda = {1,2,3,4,5,7}, .name = "Travel" };
+    return 2;
+}
+int bt_hp_select_saved(const uint8_t bda[6])
+{
+    sim_hp_connected = bda[5] == 7;
+    return sim_hp_connected ? 0 : -1;
+}
 void bt_hp_get_ui(bt_hp_ui_t *out)
 {
     memset(out, 0, sizeof(*out));

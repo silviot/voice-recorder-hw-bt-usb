@@ -12,7 +12,7 @@ work: fold it into the design's live log section** (the design file lives in the
 |---|---|---|
 | Session | `bt_port/bt_hp.h`, `bt_port/bt_hp_bluedroid.c` | Design §6: states OFF/UP/CONFIG/READY/FAULTED, link NONE/CONNECTING/OPEN/STARTED/STALLED. Config per §5.4 (GAP, AVRC CT+TG with the passthrough filter, A2DP source init, SEPs after PROF_STATE). Discovery with the CoD audio filter and names; pick → pairing window (120 s, that address only) → connect; Just Works through patch 0036; AUTH check; A2DP connect; transmit path wired in BTC context; media control one-at-a-time with one START retry; demand start; idle suspend 20 s; remote SUSPEND / unasked START; reconnect backoff 0/3/10/30/60 s then every 60 s; credit stall → 0406 → reconnect, escalation after 8 s (stop + restart of headphones mode, which reconnects); AVRCP keys and absolute volume (capabilities, register, re-register after CHANGED, SetAbsoluteVolume); teardown. |
 | Shared platform | `bt_port/bt_xrec_bluedroid.h` (`bt_xrec_plat_set_mode`), `bt_xrec_fw.c`, `bt_store.c` (`bt_store_reset`) | Both modes use phone mode's platform seam: bring-up/teardown jobs, the 2 s hard-stop deadline, hard path, entropy + ROM key staging, controller notes, bond store. The mode picks `bt_bonds.bin` or `bt_hp_bonds.bin`, resets the RAM store on a mode change (§6.4), and adds the profile teardown (AVRC + A2DP deinit, ≤ 600 ms) to the down job. `bt_shutdown()` stops either mode; each mode refuses to start while the other runs. |
-| Settings file | `bt_xrec_fw.c` (`bt_hp_plat_cfg_*`) | `SD:/bt_hp_cfg.bin` (64 B): output mode, `bt_vol`, last headset address + name. |
+| Settings file | `bt_xrec_fw.c` (`bt_hp_plat_cfg_*`) | `SD:/bt_hp_cfg.bin` (136 B in v2, reads 40 B v1): output mode, `bt_vol`, last headset and up to three older display names keyed by address. |
 | Bluedroid patches | 0036-0039 (`third_party/bluedroid_patches/README.md`) | 0036 Just Works hook (design patch D); 0037/0038 event/message copy sizes (ASan over-reads found by scenario S); 0039 local AV close on deregister (design patch E). |
 | Transmit path | `hp_tx.c` (`nocp_gap_max_ms`), `hp_tx_bd.c` (`hp_tx_bd_close_acl`) | Stats for the bench; the stall's 0406. |
 | Output / player | `src/audio_out.c`, `src/player.c` | Detach while a file plays drops the headset route; player: PA off on the headset route, AVRCP keys past the screen-off gate, headset events pause with the snapshot rewind, `bt_vol` volume (gain unity with absolute volume), toasts. Since 2026-12-02 the output follows the headset (fallback on a play press, move to the headset, Both keeps the speaker): "Output follows the headset" below. Since 2026-12-03 a wired jack plays beside the headset in output `Headphones`: "The wired jack in output Headphones" below. |
@@ -63,6 +63,9 @@ leave 1 block / 32 B (btc's resident profile queue, allocated once), bound 1 blo
    at most 1 s more, then connects.
 6. **Settings in their own file** (`bt_hp_cfg.bin`) rather than keys in `bt_hp_bonds.bin`: that file is Bluedroid's
    BTS1 store image, only loaded while the stack runs; the settings screen needs the output mode with BT off.
+   The Paired menu lists only current headset bonds. The name cache cannot authorize a connection.
+   Selecting a row checks the displayed address against the bond list again. A switch waits for link
+   teardown before paging the new address with pairing disabled. Only CONNECTED replaces the default.
 7. **PCM ring from the heap (16 KiB) first**, the DAC slot buffer only if that fails: with the ring in the DAC's buffer,
    output mode Both cannot run the DAC.
 8. **Numeric comparison** (a headset with a display): accepted automatically for the picked device inside its window;

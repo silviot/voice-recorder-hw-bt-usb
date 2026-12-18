@@ -838,6 +838,14 @@ def t4_13(w: Path) -> Tuple[bool, str]:
         + ["snap:menu@4250"] + _press_seq("RIGHT", 4300) + _press_seq("ENTER", 4500) + ["snap:on@4850"]
         + _press_seq("BACK", 5000)
     )
+    # Open Headphones, power it on, choose Paired and select the second
+    # address. The simulator connects only for that address.
+    pick = (["bt:hp_out:1@1"] + open_headphones[:-2]
+            + _press_seq("RIGHT", 5100) + _press_seq("RIGHT", 5300) + _press_seq("ENTER", 5500)
+            + _press_seq("RIGHT", 5800) + _press_seq("ENTER", 6000) + ["snap:picked@6350"])
+    chosen = ec.run_fw_sim(img, events=pick, end_ms=6500, bt=True)["snaps"][-1]
+    if not chosen["hp_link"]:
+        return False, f"Paired did not select the second headset: {chosen['scr']}/{chosen['hp_on']}"
     events = (
         open_headphones + ["snap:waiting@12000"]
         + _press_seq("LEFT", 12200) + _press_seq("LEFT", 12400)  # Sync -> Setup -> Files
