@@ -162,6 +162,15 @@ LVGL_SRCS := \
 	$(wildcard $(LVGL_DIR)/src/widgets/image/*.c) \
 	$(wildcard $(LVGL_DIR)/src/widgets/label/*.c)
 
+# LVGL 9.2.2 casts incompatible mask callbacks. Keep the fetched tree's
+# original source intact and use the same fix for ARM, host, E2E and WASM.
+LVGL_MASK_ORIG := $(LVGL_DIR)/src/draw/sw/lv_draw_sw_mask.c
+LVGL_MASK_SRC := $(LVGL_DIR)/src/draw/openfw/lv_draw_sw_mask.c
+LVGL_SRCS := $(subst $(LVGL_MASK_ORIG),$(LVGL_MASK_SRC),$(LVGL_SRCS))
+
+$(LVGL_MASK_SRC): $(LVGL_MASK_ORIG) tools/lvgl_mask.py
+	@python3 tools/lvgl_mask.py $< $@
+
 LVGL_OBJS      := $(patsubst $(LVGL_DIR)/%.c,$(BUILD_DIR)/lvgl_arm/%.o,$(LVGL_SRCS))
 LVGL_HOST_OBJS := $(patsubst $(LVGL_DIR)/%.c,$(BUILD_DIR)/lvgl_host/%.o,$(LVGL_SRCS))
 
@@ -192,7 +201,7 @@ endif
 print-sim-sources:
 	@printf '%s\n' $(filter-out src/startup.c,$(CORE_SRCS))
 
-print-lvgl-sources:
+print-lvgl-sources: $(LVGL_MASK_SRC)
 	@printf '%s\n' $(LVGL_SRCS)
 
 print-player-sources:
@@ -361,7 +370,7 @@ LVGL_OS_OBJS := $(addprefix $(BUILD_DIR)/lvgl_arm/,\
 	src/draw/lv_draw.o src/draw/lv_draw_buf.o src/draw/lv_draw_image.o src/draw/lv_draw_label.o \
 	src/draw/lv_draw_mask.o src/draw/lv_draw_rect.o src/draw/lv_image_decoder.o \
 	src/draw/sw/lv_draw_sw.o src/draw/sw/lv_draw_sw_gradient.o src/draw/sw/lv_draw_sw_img.o \
-	src/draw/sw/lv_draw_sw_mask.o src/draw/sw/lv_draw_sw_mask_rect.o src/draw/sw/lv_draw_sw_transform.o \
+	src/draw/openfw/lv_draw_sw_mask.o src/draw/sw/lv_draw_sw_mask_rect.o src/draw/sw/lv_draw_sw_transform.o \
 	src/font/lv_font.o src/font/lv_font_fmt_txt.o \
 	src/indev/lv_indev.o \
 	src/layouts/lv_layout.o \
