@@ -421,19 +421,15 @@ static const ui_file_entry_t k_recs_long[3] = {
       .has_transcript = 1, .channels = 2, .in_record_dir = 1 },
     { .filename = "Field notes", .is_dir = 1, .duration_sec = 12, .in_record_dir = 1 },
 };
-static const ui_file_entry_t k_books_root[6] = {
-    { .filename = "R. L. Stevenson", .is_header = 1 },
-    { .filename = "Jekyll and Hyde", .is_dir = 1, .duration_sec = 10, .resume_sec = 3, .mark = UI_MARK_PLAY },
-    { .filename = "Treasure_Island", .is_dir = 1, .duration_sec = 34, .mark = UI_MARK_DONE },
-    { .filename = "Italo Calvino", .is_header = 1 },
-    { .filename = "Il barone rampante", .is_dir = 1, .duration_sec = 30, .parent_hdr_idx = 3 },
-    { .filename = "Other", .is_header = 1, .loose_root = 1 },
+static const ui_file_entry_t k_authors[] = {
+    { .filename = "Geronimo EN", .is_dir = 1, .duration_sec = 100 },
+    { .filename = "Geronimo IT", .is_dir = 1, .duration_sec = 57 },
+    { .filename = "Other", .is_dir = 1, .loose_root = 1, .duration_sec = 1 },
 };
-static const ui_file_entry_t k_books_root_long[3] = {
-    { .filename = "Robert Louis Balfour Stevenson", .is_header = 1 },
+static const ui_file_entry_t k_works[] = {
     { .filename = "Strange Case of Dr Jekyll and Mr Hyde", .is_dir = 1, .duration_sec = 10, .resume_sec = 3,
       .mark = UI_MARK_PLAY },
-    { .filename = "Strange Case of Dr Jekyll - radio play", .is_dir = 1, .duration_sec = 4 },
+    { .filename = "Treasure_Island", .is_dir = 1, .duration_sec = 34, .mark = UI_MARK_DONE },
 };
 static const ui_file_entry_t k_chapters[4] = {
     { .filename = "01 Story of the Door.wav", .duration_sec = 1310, .mark = UI_MARK_DONE, .title_off = 3, .channels = 1 },
@@ -773,31 +769,32 @@ static void sweep_files(uint8_t lang)
     m = fresh(lang);
     m.file_count = 0;
     show(UI_SCR_FILES, &m, "files_empty");
-    for (int s = 1; s < 5; s++) {
-        if (s == 3) continue;
-        m = fresh(lang);
-        m.files = k_books_root;
-        m.file_count = 6;
-        m.files_is_grouped = 1;
-        m.files_lib = OPENFW_LIB_BOOKS;
-        snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
+    m = fresh(lang);
+    m.files = k_authors;
+    m.file_count = m.file_sel_total = 3;
+    m.files_is_grouped = 1;
+    m.files_lib = OPENFW_LIB_BOOKS;
+    m.books_level = BOOKS_AUTHORS;
+    snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
+    for (int s = 0; s < 3; s++) {
         m.file_sel = s;
-        m.file_scroll = s > 2 ? s - 2 : 0;
-        m.file_sel_ord = (uint16_t)(s >= 4 ? 3 : s);
-        m.file_sel_total = 3;
+        m.file_sel_ord = s + 1;
         snprintf(tag, sizeof(tag), "books_root_s%d", s);
         show(UI_SCR_FILES, &m, tag);
     }
-    m = fresh(lang);
-    m.files = k_books_root_long;
-    m.file_count = 3;
-    m.files_is_grouped = 1;
-    m.files_lib = OPENFW_LIB_BOOKS;
-    snprintf(m.files_title, sizeof(m.files_title), "%s", ui_tr_lang(lang, UI_STR_TILE_BOOKS));
-    m.file_sel = 1;
+    m.cover_page = UI_COVER_NOTE;
+    show(UI_SCR_FILES, &m, "books_other");
+    m.file_sel = 0;
     m.file_sel_ord = 1;
-    m.file_sel_total = 2;
-    show(UI_SCR_FILES, &m, "books_root_long");
+    show(UI_SCR_FILES, &m, "books_series");
+    m.cover_page = 0;
+    m.files = k_works;
+    m.books_level = BOOKS_WORKS;
+    m.file_count = m.file_sel_total = 2;
+    m.file_sel = 0;
+    m.file_sel_ord = 1;
+    strcpy(m.files_title, "R. L. Stevenson");
+    show(UI_SCR_FILES, &m, "books_works_long");
     for (int s = 0; s < 4; s++) {
         m = fresh(lang);
         m.files = k_chapters;
@@ -868,6 +865,7 @@ static void sweep_files(uint8_t lang)
     m.file_sel_ord = 2;
     m.file_sel_total = 12;
     m.files_is_grouped = 1;
+    m.books_level = BOOKS_WORKS;
     m.files = &book;
     m.files_lib = OPENFW_LIB_BOOKS;
     strcpy(m.files_title, "Jane Austen");

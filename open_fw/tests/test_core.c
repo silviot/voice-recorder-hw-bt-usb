@@ -8929,8 +8929,16 @@ static void test_browse_root_navigation(void)
     cursor = browse_open_root(&nav, OPENFW_LIB_BOOKS);
     assert(cursor.selected == 0 && cursor.scroll == 0);
     browse_remember_root(&nav, 5, 3);
+    ui_file_entry_t author = { .filename = "Austen", .is_dir = 1 };
+    cursor = browse_enter_author(&nav, 5, 3, &author);
+    assert(nav.books_level == BOOKS_WORKS && !strcmp(nav.dir, "/audiobooks/Austen"));
+    browse_remember_root(&nav, 99, 97);
+    nav.books_level = BOOKS_NONE;
     strcpy(nav.dir, "/audiobooks/Austen/Emma");
     browse_remember_root(&nav, 22, 20); /* chapter, not a root */
+    assert(browse_back(&nav, &cursor));
+    assert(nav.books_level == BOOKS_WORKS && !strcmp(nav.dir, "/audiobooks/Austen"));
+    assert(cursor.selected == 99 && cursor.scroll == 97);
     assert(browse_back(&nav, &cursor));
     assert(browse_at_root(&nav, OPENFW_LIB_BOOKS) && cursor.selected == 5 && cursor.scroll == 3);
     assert(!browse_back(&nav, &cursor)); /* exit to Home */

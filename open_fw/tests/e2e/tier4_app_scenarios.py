@@ -128,10 +128,10 @@ def t4_02(w: Path) -> Tuple[bool, str]:
     b = ec.ExfatImageBuilder(img, size_mb=16)
     _populate_from_dir(b, dest)
     ec.PROBES.get_m2_struct_probe()
-    # Boot -> Home -> enter Books -> enter Jekyll Hyde -> play ch1 (1s) to EOF -> advances to ch2 (1s) -> EOF -> BACK
+    # Boot -> Home -> enter Books -> Stevenson -> enter Jekyll Hyde -> play ch1 (1s) to EOF -> advances to ch2 (1s) -> EOF -> BACK
     evs = (
         ["snap:home@2300"]
-        + _press_seq("RIGHT", 2400) + _press_seq("ENTER", 2600)
+        + _press_seq("RIGHT", 2400) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700)
         + _press_seq("ENTER", 2800) + _press_seq("ENTER", 3000)
         + _press_seq("BACK", 5600)
     )
@@ -150,7 +150,7 @@ def t4_02(w: Path) -> Tuple[bool, str]:
     out_replay = w / "t4_02_replay.img"
     ec.run_fw_sim(
         out_img,
-        events=_press_seq("RIGHT", 2300) + _press_seq("RIGHT", 2450) + _press_seq("ENTER", 2650)
+        events=_press_seq("RIGHT", 2300) + _press_seq("RIGHT", 2450) + _press_seq("ENTER", 2650) + _press_seq("ENTER", 2750)
         + _press_seq("ENTER", 2850) + _press_seq("LEFT", 3050) + _press_seq("ENTER", 3200)
         + _press_seq("BACK", 4600),
         end_ms=4900,
@@ -169,7 +169,7 @@ def t4_02(w: Path) -> Tuple[bool, str]:
     img_per = w / "t4_02_per.img"
     ec.run_fw_sim(
         long_img,
-        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900),
+        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900),
         end_ms=19200,
         vbat_mv=3460,
         out_img=img_per,
@@ -181,7 +181,7 @@ def t4_02(w: Path) -> Tuple[bool, str]:
     img_pau = w / "t4_02_pau.img"
     ec.run_fw_sim(
         long_img,
-        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
+        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         + _press_seq("ENTER", 6200),
         end_ms=6600,
         out_img=img_pau,
@@ -196,7 +196,7 @@ def t4_02(w: Path) -> Tuple[bool, str]:
     img_sw = w / "t4_02_sw.img"
     ec.run_fw_sim(
         sw_src_img,
-        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
+        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         + _press_seq("RIGHT", 5800),
         end_ms=6500,
         out_img=img_sw,
@@ -246,14 +246,14 @@ def t4_03(w: Path) -> Tuple[bool, str]:
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:open@2700"]
         + _press_seq("VOL_UP", 2800) + ["snap:mel@2950"]
         + _press_seq("VOL_UP", 3050) + ["snap:aus@3200"]
-        + _press_seq("ENTER", 3300) + _press_seq("ENTER", 3500) + ["snap:play_emma@3700"]
+        + _press_seq("ENTER", 3300) + _press_seq("ENTER", 3400) + _press_seq("ENTER", 3500) + ["snap:play_emma@3700"]
     )
     sim = ec.run_fw_sim(img, events=evs, end_ms=3850)
     sn = {s["tag"]: s for s in sim["snaps"]}
     ok = (
-        "STEVENSON" in sn["open"]["rows"][0]["n"]
-        and "MELVILLE" in sn["mel"]["rows"][0]["n"]
-        and "AUSTEN" in sn["aus"]["rows"][0]["n"]
+        sn["open"]["sel"] == 2 and "Stevenson" in sn["open"]["rows"][2]["n"]
+        and sn["mel"]["sel"] == 1 and "Melville" in sn["mel"]["rows"][1]["n"]
+        and sn["aus"]["sel"] == 0 and "Austen" in sn["aus"]["rows"][0]["n"]
         and sn["play_emma"]["scr"] == 4
         and sn["play_emma"]["pos"] == 0
     )
@@ -264,7 +264,7 @@ def t4_03(w: Path) -> Tuple[bool, str]:
     # recording in the Recordings list; in Books a long press used to be swallowed and did nothing.
     evs_hold = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"]
-        + _hold_seq("ENTER", 2800, 700) + ["snap:book@3700"]
+        + _press_seq("ENTER", 2750) + _hold_seq("ENTER", 2900, 700) + ["snap:book@3700"]
         + _hold_seq("ENTER", 3800, 700) + ["snap:play@4700"]
     )
     sim_h = ec.run_fw_sim(img, events=evs_hold, end_ms=4850)
@@ -445,7 +445,7 @@ def t4_06(w: Path) -> Tuple[bool, str]:
     ec.PROBES.get_m2_struct_probe()
     ec.PROBES.get_player_m4_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         + ["snap:cwx0@3100"]
         + _hold_seq("ENTER", 3200, 550) + ["snap:std@3850"]
         + _hold_seq("ENTER", 4000, 550) + ["snap:cwx1@4650"]
@@ -482,7 +482,7 @@ def t4_07(w: Path) -> Tuple[bool, str]:
     authors = [e["name"] for e in ec.run_json_cmd([str(p_ex), "list", str(img), "/audiobooks"])]
     sim = ec.run_fw_sim(
         img,
-        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("VOL_DOWN", 2900) + ["snap:ch@3100"],
+        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("VOL_DOWN", 2900) + ["snap:ch@3100"],
         end_ms=3250,
     )
     s_ch = sim["snaps"][0]
@@ -600,7 +600,7 @@ def t4_09(w: Path) -> Tuple[bool, str]:
         + _press_seq("BACK", 3750)
         + _press_seq("RIGHT", 3950)
         + _press_seq("ENTER", 4150)
-        + _press_seq("ENTER", 4350)
+        + _press_seq("ENTER", 4250) + _press_seq("ENTER", 4350)
         + _press_seq("ENTER", 4550)
         + _press_seq("ENTER", 7750)
         + _press_seq("BACK", 7950)
@@ -688,14 +688,14 @@ def t4_11(w: Path) -> Tuple[bool, str]:
     evs = (
         ["snap:home@2300"]
         + _press_seq("RIGHT", 2400) + _press_seq("ENTER", 2600) + ["snap:books@2800"]
-        + _press_seq("ENTER", 2950) + _press_seq("ENTER", 3150) + _press_seq("BACK", 3400)
+        + _press_seq("ENTER", 2900) + ["snap:flat@3020"] + _press_seq("ENTER", 3040) + _press_seq("ENTER", 3150) + _press_seq("BACK", 3400)
     )
     sim = ec.run_fw_sim(img, events=evs, end_ms=3700, out_img=out_img)
     ec.run_json_cmd([str(ec.PROBES.get_exfat_probe()), "read", str(out_img), "/cassini/last_loc.bin", str(w / "loc.bin")], check=False)
     raw = (w / "loc.bin").read_bytes() if (w / "loc.bin").exists() else b""
     ofl2 = ec.parse_ofl2(raw) if len(raw) == 720 else {}
     sb = sim["snaps"][1]
-    ok = "other" in sb["rows"][0]["n"].lower() and "Jekyll Hyde" in sb["rows"][1]["n"] and ofl2.get("version") == 2 and ofl2.get("crc_ok") is True
+    ok = "other" in sb["rows"][0]["n"].lower() and "Jekyll Hyde" in sim["snaps"][2]["rows"][0]["n"] and ofl2.get("version") == 2 and ofl2.get("crc_ok") is True
     return ok, f"books_rows={sb['rows']}, ofl2_ver={ofl2.get('version')}"
 
 
@@ -1287,29 +1287,117 @@ def t4_15(w: Path) -> Tuple[bool, str]:
     for book in ("Austen/Emma", "Austen/Persuasion", "Dracula"):
         card.write_bytes(f"/audiobooks/{book}", "01.wav", wav)
     red, green = b"\x00\xf8", b"\xe0\x07"
+    card.write_bytes("/book-art/Austen/Persuasion", "cover.rgb", b"short")
     card.write_bytes("/book-art/Austen/Emma", "cover.rgb", red * 6400)
     card.write_bytes("/book-art/Dracula", "cover.rgb", green * 6400)
     card.write_bytes("/art/Austen/Persuasion", "cover.rgb", red * 6400)
     events = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:first@2900"]
-        + _press_seq("RIGHT", 2950) + ["snap:missing@3350"]
-        + _press_seq("RIGHT", 3400) + ["snap:flat@3800"]
-        + _press_seq("ENTER", 3850) + ["snap:chapters@4150"]
-        + _press_seq("BACK", 4200) + ["snap:return@4650"]
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:author@2950"]
+        + _press_seq("ENTER", 3000) + ["snap:first@3450"]
+        + _press_seq("RIGHT", 3500) + ["snap:missing@3950"]
+        + _press_seq("BACK", 4000) + ["snap:authors@4450"]
+        + _press_seq("RIGHT", 4500) + ["snap:other@4900"]
+        + _press_seq("ENTER", 4950) + ["snap:flat@5400"]
+        + _press_seq("ENTER", 5450) + ["snap:chapters@5750"]
+        + _press_seq("BACK", 5800) + ["snap:return@6250"]
+        + _press_seq("BACK", 6300) + ["snap:root@6650"]
     )
-    sim = ec.run_fw_sim(img, events=events, end_ms=4800)
+    sim = ec.run_fw_sim(img, events=events, end_ms=6800)
     sn = {s["tag"]: s for s in sim["snaps"]}
     crcs = {k: v["cover_crc32"] for k, v in sn.items() if v["cover_crc32"]}
+    expected = {k: zlib.crc32(red * 1600) for k in ("author", "authors", "first")}
+    expected.update({k: zlib.crc32(green * 1600) for k in ("flat", "return")})
     ok = (
-        crcs == {"first": zlib.crc32(red * 1600), "flat": zlib.crc32(green * 1600),
-                 "return": zlib.crc32(green * 1600)}
-        and sn["first"]["bar_l"] == "Austen" and sn["first"]["bar_sub"] == "1/3"
+        crcs == expected
+        and sn["author"]["rows"][0]["n"] == "Austen" and "2 books" in sn["author"]["footer"]
+        and sn["first"]["bar_l"] == "Austen" and sn["first"]["bar_sub"] == "1/2"
         and "1 chapter" in sn["first"]["footer"]
         and sn["missing"]["rows"][0]["n"] == "Persuasion"
         and sn["flat"]["rows"][0]["n"] == sn["chapters"]["bar_l"] == "Dracula"
+        and sn["other"]["rows"][0]["n"] == sn["root"]["rows"][0]["n"] == "Other"
+        and sn["root"]["sel"] == 1
     )
     return ok, str([(k, v["cover_crc32"], v["bar_l"], v["bar_sub"], v["rows"][0]["n"],
                      v["footer"]) for k, v in sn.items()])
+
+
+def t4_16(w: Path) -> Tuple[bool, str]:
+    """Two independent hundred-book lists, natural order, cursor and scroll on both BACKs."""
+    img = w / "series.img"
+    card = ec.ExfatImageBuilder(img, size_mb=8)
+    wav = ec.build_pcm_wav(0.1)
+    for author in ("A", "B", "C", "D"):
+        card.write_bytes(f"/audiobooks/{author}/Solo", "01.wav", wav)
+    for series in ("Series EN", "Series IT"):
+        for i in range(100, 0, -1):
+            card.write_bytes(f"/audiobooks/{series}/Book {i}", "01.wav", wav)
+    events = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
+    for i in range(5):
+        events += _press_seq("RIGHT", 2700 + 150*i)
+    events += ["snap:author@3500"] + _press_seq("ENTER", 3600) + ["snap:books@3900"]
+    for i in range(20):
+        events += _press_seq("VOL_DOWN", 4000 + 150*i)
+    events += (
+        ["snap:last@7100"] + _press_seq("ENTER", 7200) + ["snap:chapters@7500"]
+        + _press_seq("BACK", 7600) + ["snap:back_book@7900"]
+        + _press_seq("BACK", 8000) + ["snap:back_author@8300"]
+        + _press_seq("ENTER", 8400) + ["snap:again@8700"]
+        + _press_seq("BACK", 8800) + _press_seq("LEFT", 9100)
+        + _press_seq("ENTER", 9400) + ["snap:second@9700"]
+    )
+    sim = ec.run_fw_sim(img, events=events, end_ms=9900, bt=True)
+    sn = {s["tag"]: s for s in sim["snaps"]}
+    positions = {k: (v["fc"], v["sel"], v["scroll"]) for k, v in sn.items()}
+    ok = (
+        sim["books_count"] == 204
+        and positions["author"] == positions["back_author"] == (6, 5, 3)
+        and "100 books" in sn["author"]["footer"]
+        and positions["books"] == positions["second"] == (100, 0, 0)
+        and sn["books"]["bar_l"] == "Series IT" and sn["second"]["bar_l"] == "Series EN"
+        and positions["last"] == positions["back_book"] == positions["again"] == (100, 99, 97)
+        and sn["chapters"]["bar_l"] == "Book 100" and positions["chapters"] == (1, 0, 0)
+    )
+    return ok, str([(k, positions[k], v["bar_l"], v["footer"]) for k, v in sn.items()])
+
+
+def t4_17(w: Path) -> Tuple[bool, str]:
+    """Cold resume selects the matching series, book and chapter before opening CWX."""
+    img = w / "resume.img"
+    card = ec.ExfatImageBuilder(img, size_mb=8)
+    short = ec.build_pcm_wav(1.0)
+    book = "/audiobooks/Geronimo IT/Volume 2"
+    for folder in ("Geronimo EN/Volume 2", "Geronimo IT/Volume 1", "Geronimo IT/Volume 2"):
+        card.write_bytes("/audiobooks/" + folder, "01.wav", short)
+    wav = ec.build_pcm_wav(30.0)
+    card.write_bytes(book, "02.wav", wav)
+    card.write_bytes(book, "02.cwx", ec.build_cwx1([(5000, 9000, 0, 1, "Secondo")], duration_ms=30000))
+    card.write_bytes("/book-art/Geronimo EN/Volume 2", "cover.rgb", b"\xe0\x07" * 6400)
+    card.write_bytes("/book-art/Geronimo IT/Volume 2", "cover.rgb", b"\x00\xf8" * 6400)
+    empty = ("", "", 0, 0, 0, 0, 0)
+    card.write_bytes("/cassini", "last_loc.bin", ec.build_ofl2(1, [empty, (book, "02.wav", 5, 2, 2, 1, 0), empty]))
+    ap = str(ec.PROBES.get_apmem_probe())
+    ec.run_json_cmd([ap, "save_load_pos", str(img), book, "02.wav", str(len(wav)), "5"])
+    ec.run_json_cmd([ap, "save_summary", str(img), book, "2", "1", "2"])
+    events = (
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:series@3000"]
+        + _press_seq("ENTER", 3100) + ["snap:book@3600"]
+        + _press_seq("ENTER", 3700) + ["snap:chapter@4000"]
+        + _press_seq("ENTER", 4100) + ["snap:player@4500"]
+        + _press_seq("BACK", 4600) + ["snap:back@4900"]
+        + _press_seq("BACK", 5000) + ["snap:cover@5500"]
+    )
+    sim = ec.run_fw_sim(img, events=events, end_ms=5700)
+    sn = {s["tag"]: s for s in sim["snaps"]}
+    last = ec.run_fw_sim(img, events=_press_seq("LEFT", 2300) + _press_seq("ENTER", 2500)
+                         + ["snap:last@2900"], end_ms=3000)["snaps"][0]
+    ok = (
+        all(sn[k]["sel"] == 1 for k in ("series", "book", "chapter", "back", "cover"))
+        and all(sn[k]["cover_crc32"] == zlib.crc32(b"\x00\xf8" * 1600) for k in ("series", "book", "cover"))
+        and "ch 2 of 2" in sn["book"]["footer"]
+        and all(v["scr"] == 4 and v["is_tr_screen"] and v["pos"] == 5 for v in (last, sn["player"]))
+    )
+    return ok, str([(v["tag"], v["sel"], v["cover_crc32"], v["footer"], v["scr"],
+                     v["is_tr_screen"], v["pos"]) for v in [*sn.values(), last]])
 
 
 def t4_29(w: Path) -> Tuple[bool, str]:
@@ -1475,6 +1563,7 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
     ("T4-13", "Workflow", t4_13), ("T4-14", "Workflow", t4_14), ("T4-15", "Workflow", t4_15),
+    ("T4-16", "Workflow", t4_16), ("T4-17", "Workflow", t4_17),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
     ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27), ("T4-28", "PhoneLink", t4_28),

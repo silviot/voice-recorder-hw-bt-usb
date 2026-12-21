@@ -86,7 +86,7 @@ def t3_02(w: Path) -> Tuple[bool, str]:
     ec.run_json_cmd([str(ap), "save_load_pos", str(img), "/audiobooks/Stevenson/Jekyll", "02.wav", str(len(wav2)), "928"])
     ec.run_json_cmd([str(ap), "save_summary", str(img), "/audiobooks/Stevenson/Jekyll", "3", "1", "2"])
     ec.PROBES.get_m2_struct_probe()
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"] + _press_seq("ENTER", 2850) + ["snap:ch@3050"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + ["snap:root@2700"] + _press_seq("ENTER", 2850) + ["snap:ch@3050"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3200)
     s_root, s_ch = sim["snaps"]
     ok = "ch 2 of 3" in s_root["footer"].lower() and s_ch["sel"] == 1 and "15:28" in s_ch["footer"]
@@ -145,10 +145,10 @@ def t3_04(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/FlatBook", "01.wav", ec.build_pcm_wav(2.0))
     b.write_bytes("/cassini", "last_loc.bin", ec.build_ofl1(1, 30, "01.wav", "/audiobooks/FlatBook"))
     ec.PROBES.get_m2_struct_probe()
-    evs = ["snap:home@2300"] + _press_seq("RIGHT", 2400) + _press_seq("ENTER", 2600) + ["snap:books@2800"]
+    evs = ["snap:home@2300"] + _press_seq("RIGHT", 2400) + _press_seq("ENTER", 2600) + ["snap:books@2730"] + _press_seq("ENTER", 2750) + ["snap:flat@2900"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=2950)
-    sh, sb = sim["snaps"]
-    ok = sh["vis_n"] == 5 and "other" in sb["rows"][0]["n"].lower() and "FlatBook" in sb["rows"][1]["n"]
+    sh, sb, flat = sim["snaps"]
+    ok = sh["vis_n"] == 5 and "other" in sb["rows"][0]["n"].lower() and "FlatBook" in flat["rows"][0]["n"]
     return ok, f"home_vis={sh['vis_n']}, books_rows={sb['rows']}"
 
 
@@ -266,7 +266,7 @@ def t3_09(w: Path) -> Tuple[bool, str]:
     ec.PROBES.get_m2_struct_probe()
     ec.PROBES.get_player_m4_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         + ["snap:cwx1@3100"]
         + _hold_seq("ENTER", 3200, 550) + ["snap:std@3850"]
         + _hold_seq("ENTER", 4000, 550) + ["snap:cwx2@4650"]
@@ -291,7 +291,7 @@ def t3_10(w: Path) -> Tuple[bool, str]:
         b.write_bytes("/audiobooks/Tolstoy/War and Peace", f"{i:03d}.wav", wav)
     ec.PROBES.get_m2_struct_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700)
         + _press_seq("VOL_DOWN", 2900) + _press_seq("VOL_DOWN", 3050) + _press_seq("VOL_DOWN", 3200)
         + ["snap:v15@3350", "key:RIGHT@3450", "mark_reads:r0@3900", "key:NONE@4300", "mark_reads:r1@4310", "mark_reads:r2@4450", "snap:done@4460"]
     )
@@ -311,7 +311,7 @@ def t3_10(w: Path) -> Tuple[bool, str]:
 
 
 def t3_11(w: Path) -> Tuple[bool, str]:
-    """#12 + #15 + #7: Books root 4 authors -> VOL-/VOL+ steps cleanly through all groups framing headers."""
+    """#12 + #15 + #7: Books root 4 authors -> VOL-/VOL+ steps cleanly through all groups preserving scroll."""
     img = w / "t3_11.img"
     b = ec.ExfatImageBuilder(img, size_mb=8)
     wav = ec.build_pcm_wav(1.0)
@@ -329,7 +329,7 @@ def t3_11(w: Path) -> Tuple[bool, str]:
     sim = ec.run_fw_sim(img, events=evs, end_ms=3750)
     sels = [s["sel"] for s in sim["snaps"]]
     scrolls = [s["scroll"] for s in sim["snaps"]]
-    ok = sels == [1, 3, 5, 7, 5] and scrolls == [0, 2, 4, 6, 4]
+    ok = sels == [0, 1, 2, 3, 2] and scrolls == [0, 0, 0, 1, 1]
     return ok, f"sels={sels}, scrolls={scrolls}"
 
 
@@ -438,7 +438,7 @@ def t3_16(w: Path) -> Tuple[bool, str]:
     # then play 3.3s into the tail (>= 110s) before BACK@6200.
     ec.run_json_cmd([str(ap), "save_load_pos", str(img), "/audiobooks/Author/Book", "01.wav", str(len(wav)), "108"])
     ec.PROBES.get_m2_struct_probe()
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900) + _press_seq("BACK", 6200)
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900) + _press_seq("BACK", 6200)
     ec.run_fw_sim(img, events=evs, end_ms=6500, out_img=out_img)
     pos_after = ec.run_json_cmd([str(ap), "load_pos", str(out_img), "/audiobooks/Author/Book", "01.wav", str(len(wav))])
     sum_after = ec.run_json_cmd([str(ap), "load_summary", str(out_img), "/audiobooks/Author/Book"])
@@ -491,7 +491,7 @@ def t3_19(w: Path) -> Tuple[bool, str]:
     ec.run_json_cmd([str(ec.PROBES.get_apmem_probe()), "save_summary", str(img), "/audiobooks/A/B", "1", "0", "1"])
     rc_f, _, _ = ec.fsck_exfat(img)
     ec.PROBES.get_m2_struct_probe()
-    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + ["snap:b@2900"], end_ms=3050)
+    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + ["snap:b@2900"], end_ms=3050)
     ok = rc_f == 0 and sim["rec_count"] == 0 and [f["fn"] for f in sim["files"]] == ["01.wav"]
     return ok, f"fsck={rc_f}, rec={sim['rec_count']}, files={[f['fn'] for f in sim['files']]}"
 
@@ -635,13 +635,13 @@ def t3_23(w: Path) -> Tuple[bool, str]:
     wav = ec.build_pcm_wav(2.0)
     ec.PROBES.get_m2_struct_probe()
 
-    # Sub-case A: /record/REC_0001.wav + /record/REC_0002.wav under UI_SKIP_TRACK + Books sel=2 restore
+    # Sub-case A: /record/REC_0001.wav + /record/REC_0002.wav under UI_SKIP_TRACK + Books sel=1 restore
     img_a = w / "t3_23a.img"
     ba = ec.ExfatImageBuilder(img_a, size_mb=8)
     ba.write_bytes("/record", "REC_0001.wav", wav, _dos_ts(2026, 11, 20))
     ba.write_bytes("/record", "REC_0002.wav", wav, _dos_ts(2026, 11, 19))
     ba.write_bytes("/audiobooks/Auth/Book1", "01.wav", wav)
-    ba.write_bytes("/audiobooks/Auth/Book2", "01.wav", wav)
+    ba.write_bytes("/audiobooks/Second/Book2", "01.wav", wav)
     ba.write_bytes("/cassini", "settings.bin", _build_settings_bin(skip_mode=2))
     ofl2_a = ec.build_ofl2(
         0,
@@ -684,14 +684,14 @@ def t3_23(w: Path) -> Tuple[bool, str]:
 
     ok = (
         sna.get("books", {}).get("scr") == 3
-        and sna.get("books", {}).get("sel") == 2
+        and sna.get("books", {}).get("sel") == 1
         and sna.get("rec1", {}).get("scr") == 4
         and "20 Nov" in sna.get("rec1", {}).get("player_date", "")
         and sna.get("rec2", {}).get("scr") == 4
         and "19 Nov" in sna.get("rec2", {}).get("player_date", "")
         and sim_a.get("last_fn") == "REC_0002.wav"
         and sna.get("books_restored", {}).get("scr") == 3
-        and sna.get("books_restored", {}).get("sel") == 2
+        and sna.get("books_restored", {}).get("sel") == 1
         and snb.get("books", {}).get("scr") == 3
         and snb.get("rec1", {}).get("scr") == 4
         and "19 Nov" in snb.get("rec1", {}).get("player_date", "")
@@ -743,7 +743,7 @@ def t3_24(w: Path) -> Tuple[bool, str]:
     ec.run_json_cmd([str(ap), "save_load_pos", str(img_b), "/audiobooks/Auth/Book", "02_bad.wav", str(len(bad_ch)), "77"])
     evs_b = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
-        + _press_seq("ENTER", 2700) + _press_seq("LEFT", 2820) + _press_seq("ENTER", 2950)
+        + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("LEFT", 2820) + _press_seq("ENTER", 2950)
         + ["snap:after_b@3750"]
     )
     sim_b = ec.run_fw_sim(img_b, events=evs_b, end_ms=3900, out_img=out_b)
@@ -763,7 +763,7 @@ def t3_24(w: Path) -> Tuple[bool, str]:
     ec.run_json_cmd([str(ap), "save_load_pos", str(img_c), "/audiobooks/Auth/Book", "02_trunc44.wav", str(len(trunc44)), "88"])
     evs_c = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
-        + _press_seq("ENTER", 2700) + _press_seq("LEFT", 2820) + _press_seq("ENTER", 2950)
+        + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("LEFT", 2820) + _press_seq("ENTER", 2950)
         + ["snap:after_c@3750"]
     )
     sim_c = ec.run_fw_sim(img_c, events=evs_c, end_ms=3900, out_img=out_c)
@@ -895,7 +895,7 @@ def t3_25(w: Path) -> Tuple[bool, str]:
     tag = str(len(wav))
     seed = ec.run_json_cmd([probe, "save_load_pos", str(img), book, name, tag, "108"])
     assert seed["rc_save"] == 0
-    events = (_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700)
+    events = (_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700)
               + _press_seq("ENTER", 2900) + ["rec:1@6200", "snap:recording@7100"])
 
     # Inspect the actual slot and header, not just the model. Start both runs on
@@ -944,7 +944,7 @@ def t3_26(w: Path) -> Tuple[bool, str]:
     ec.run_json_cmd([ap, "save_load_pos", str(img_b), book_b, "01.wav", str(len(wav_b)), str(ec.APMEM_POS_DONE)])
     ec.run_json_cmd([ap, "save_summary", str(img_b), book_b, "1", "1", "1"])
     evs_b = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         + _press_seq("ENTER", 3150) + ["snap:paused0@3350"]
     )

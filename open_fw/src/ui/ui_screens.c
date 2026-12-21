@@ -1546,7 +1546,7 @@ static const ui_file_entry_t *focused_cover(const ui_model_t *m)
     int rel = m->file_sel - m->files_offset;
     if (rel < 0 || (m->files_cap > 0 && rel >= m->files_cap)) return NULL;
     const ui_file_entry_t *e = &m->files[rel];
-    return e->is_dir && !e->loose_root && !e->is_header && e->mark != UI_MARK_SHUFFLE ? e : NULL;
+    return e->is_dir && (!e->loose_root || m->books_level == BOOKS_AUTHORS) && !e->is_header && e->mark != UI_MARK_SHUFFLE ? e : NULL;
 }
 
 static void bind_cover(uint8_t page)
@@ -1640,6 +1640,14 @@ static void format_folder_footer(char *foot, size_t cap, uint8_t lang, uint8_t l
     }
 }
 
+static void format_author_footer(char *foot, size_t cap, uint8_t lang, uint32_t books)
+{
+    char count[32];
+    format_count(count, sizeof(count), lang, UI_NOUN_BOOK, books);
+    lv_snprintf(foot, cap, "OK %s · %s", ui_tr_lang(lang, UI_STR_OPEN), count);
+    if (text_w(foot, &ui_font_sm) > 152) lv_snprintf(foot, cap, "OK · %s", count);
+}
+
 static void bind_album(const ui_model_t *m)
 {
     const ui_file_entry_t *e = focused_cover(m);
@@ -1659,12 +1667,14 @@ static void bind_album(const ui_model_t *m)
     set_changed_bg_color(objects.album_note, ui_color_from_rgb565(style.bg));
     bind_cover(m->cover_page);
     bool book = m->files_lib == OPENFW_LIB_BOOKS;
-    const char *name = book ? e->filename : openfw_album_title(e->filename);
+    const char *name = m->books_level == BOOKS_AUTHORS && e->loose_root ? ui_tr_lang(lang, UI_STR_OTHER_GROUP) :
+                       book ? e->filename : openfw_album_title(e->filename);
     clean_copy_name(title, sizeof(title), name, (int)lv_strlen(name));
     bind_album_title(title[0] ? title : name);
 
     if (book) {
-        format_folder_footer(foot, sizeof(foot), lang, m->files_lib, e);
+        if (m->books_level == BOOKS_AUTHORS) format_author_footer(foot, sizeof(foot), lang, e->duration_sec);
+        else format_folder_footer(foot, sizeof(foot), lang, m->files_lib, e);
         set_changed_text(objects.album_footer, foot);
         return;
     }
@@ -1786,6 +1796,8 @@ static void bind_files(const ui_model_t *m)
                 } else {
                     lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
                 }
+            } else if (m->books_level == BOOKS_AUTHORS) {
+                format_author_footer(foot, sizeof(foot), lang, sf->duration_sec);
             } else if (sf->is_dir) {
                 format_folder_footer(foot, sizeof(foot), lang, m->files_lib, sf);
             } else {
@@ -1899,6 +1911,21 @@ static void bind_files(const ui_model_t *m)
                 set_changed_text_color(marks[r], sel ? lv_color_hex(UI_HEX_BLACK) : ui_color_from_rgb565(style.ink));
             }
 
+            if (m->books_level == BOOKS_AUTHORS) {
+                char count[12];
+                lv_snprintf(count, sizeof(count), "%u", (unsigned)f->duration_sec);
+                int width = text_w(count, &ui_font_sm) + 2;
+                set_hidden(durs[r], false);
+                set_changed_x(durs[r], 149 - width);
+                set_changed_width(durs[r], width);
+                set_changed_text(durs[r], count);
+                set_changed_text_color(durs[r], sel ? lv_color_hex(UI_HEX_BLACK) : ui_color_from_rgb565(style.ink));
+                set_changed_x(names[r], 5);
+                set_changed_width(names[r], 140 - width);
+                set_changed_text(names[r], f->loose_root ? ui_tr_lang(lang, UI_STR_OTHER_GROUP) : dt_lbl);
+                set_changed_text_color(names[r], lv_color_hex(sel ? UI_HEX_BLACK : UI_HEX_TEXT));
+                continue;
+            }
             bool wide = music && f->mark == UI_MARK_NONE;
             set_changed_x(names[r], wide ? 5 : 12);
             set_changed_width(names[r], wide ? 143 : 134);

@@ -624,15 +624,12 @@ static int openfw_collect_root_loose_cb(const exfat_entry_t *entry, void *user)
     return 0;
 }
 
-int openfw_scan_library_root(const exfat_vol_t *vol,
-                             const char *root_dir,
-                             int is_music,
-                             ui_file_entry_t *items,
-                             openfw_wav_loc_t *locs,
-                             int max_items,
-                             uint16_t music_total_tracks,
-                             openfw_book_summary_fn_t book_sum_fn,
-                             openfw_browse_wdt_fn_t wdt_fn)
+/* Books projects a single level into the bounded table. The legacy grouped
+ * scan remains available to the Music browser and host library probes. */
+static int scan_library(uint8_t level, const exfat_vol_t *vol, const char *root_dir, int is_music,
+                        ui_file_entry_t *items, openfw_wav_loc_t *locs, int max_items,
+                        uint16_t music_total_tracks, openfw_book_summary_fn_t book_sum_fn,
+                        openfw_browse_wdt_fn_t wdt_fn)
 {
     if (!vol || !root_dir || !items || max_items <= 0) return 0;
     exfat_entry_t root_ent;
@@ -640,6 +637,10 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
         return 0;
     }
 
+    /* A zero-capacity batch still counts direct files and detects .autoplay.state.
+     * Within an author (or Other), skip descendants of each book folder. */
+    int direct_only = level == BOOKS_WORKS || level == BOOKS_OTHER;
+    uint32_t other_books = 0;
     int start_idx = (is_music && max_items > 1) ? 1 : 0;
     int count     = start_idx;
     int root_len  = (int)openfw_browse_strlen(root_dir);
@@ -675,6 +676,7 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
             uint32_t d1_direct = 0u;
             uint32_t d1_mp3s   = 0u;
             uint8_t  d1_apmem  = 0u;
+            uint32_t children = 0;
             int      hdr_idx   = -1;
 
             exfat_dir_pos_t pos2;
@@ -684,7 +686,7 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
                 openfw_dir_batch_ctx_t ctx2 = {
                     .batch        = b2,
                     .cnt          = 0,
-                    .cap          = 8,
+                    .cap          = direct_only ? 0 : 8,
                     .next_pos     = pos2,
                     .direct_wavs  = 0u,
                     .has_apmem    = 0u,
@@ -708,6 +710,10 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
                     lc.wavs = openfw_dedup_mixed_audio_count(vol, &d2_ent, lc.wavs, lc.mp3s, wdt_fn);
                     if (lc.wavs == 0u) continue;
 
+                    if (level == BOOKS_AUTHORS) {
+                        children++;
+                        continue;
+                    }
                     if (hdr_idx < 0) {
                         if (count + 1 >= max_items) continue;
                         hdr_idx = count++;
@@ -795,6 +801,17 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
             }
 
             d1_direct = openfw_dedup_mixed_audio_count(vol, &d1_ent, d1_direct, d1_mp3s, wdt_fn);
+            if (level == BOOKS_AUTHORS) {
+                if (d1_direct) other_books++;
+                if (children && count < max_items) {
+                    ui_file_entry_t *row = &items[count];
+                    *row = (ui_file_entry_t){ .is_dir = 1, .duration_sec = children, .parent_hdr_idx = 0xFE };
+                    __builtin_memcpy(row->filename, b1[i].name, openfw_browse_strlen(b1[i].name) + 1);
+                    if (locs) locs[count] = (openfw_wav_loc_t){0};
+                    count++;
+                }
+                continue;
+            }
             if (d1_direct > 0u && count < max_items) {
                 int idx = count++;
                 ui_file_entry_t *dst = &items[idx];
@@ -841,7 +858,8 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
     }
 
     loose_wavs = openfw_dedup_mixed_audio_count(vol, &root_ent, loose_wavs, loose_mp3s, wdt_fn);
-    if (loose_wavs > 0u && count < max_items) {
+    if (level == BOOKS_AUTHORS) other_books += loose_wavs;
+    if (loose_wavs > 0u && count < max_items && level != BOOKS_AUTHORS && level != BOOKS_WORKS) {
         if (is_music) {
             int idx = count++;
             ui_file_entry_t *dst = &items[idx];
@@ -875,6 +893,12 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
         }
     }
 
+    if (other_books && count < max_items) {
+        items[count] = (ui_file_entry_t){ .filename = "Other", .is_dir = 1, .loose_root = 1,
+                                           .duration_sec = other_books, .parent_hdr_idx = 0xFE };
+        if (locs) locs[count] = (openfw_wav_loc_t){0};
+        count++;
+    }
     if (count <= start_idx) {
         return 0;
     }
@@ -946,6 +970,7 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
         for (int i = other_start; i < count; i++) {
             items[i].parent_hdr_idx = 0xFFu;
         }
+        if (level != BOOKS_NONE) return count;
         if (count < max_items) {
             for (int i = count; i > other_start; i--) {
                 items[i] = items[i - 1];
@@ -998,6 +1023,22 @@ int openfw_scan_library_root(const exfat_vol_t *vol,
     }
 
     return count;
+}
+
+int openfw_scan_books(const exfat_vol_t *vol, const char *dir, uint8_t level,
+                      ui_file_entry_t *items, openfw_wav_loc_t *locs, int max_items,
+                      openfw_book_summary_fn_t book_sum_fn, openfw_browse_wdt_fn_t wdt_fn)
+{
+    return scan_library(level, vol, dir, 0, items, locs, max_items, 0, book_sum_fn, wdt_fn);
+}
+
+int openfw_scan_library_root(const exfat_vol_t *vol, const char *root_dir, int is_music,
+                             ui_file_entry_t *items, openfw_wav_loc_t *locs, int max_items,
+                             uint16_t music_total_tracks, openfw_book_summary_fn_t book_sum_fn,
+                             openfw_browse_wdt_fn_t wdt_fn)
+{
+    return scan_library(BOOKS_NONE, vol, root_dir, is_music, items, locs, max_items,
+                        music_total_tracks, book_sum_fn, wdt_fn);
 }
 
 static void openfw_shuffle_copy_str(char *dst, int cap, const char *src)

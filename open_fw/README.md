@@ -49,7 +49,7 @@ open_fw/
 
 | Question | Start here |
 | --- | --- |
-| Which tracks can I browse? | CPU0 owns the mounted volume. The [scan API](include/openfw_browse_scan.h) builds grouped Books/Music roots (`browse_library.c`), lists one folder or shuffle window (`browse_folder.c`), and merges Recordings (`browse_recordings.c`). `browse_lookup.c` recovers the directory for an old bookmark or indexed album. |
+| Which tracks can I browse? | CPU0 owns the mounted volume. The [scan API](include/openfw_browse_scan.h) builds separate author and book lists for Books and a grouped Music root (`browse_library.c`), lists one folder or shuffle window (`browse_folder.c`), and merges Recordings (`browse_recordings.c`). `browse_lookup.c` recovers the directory for an old bookmark or indexed album. |
 | Where does a row go on screen? | The [list API](include/openfw_browse_list.h) works on rows without file I/O. `browse_nav.c` remembers each tile’s selection and scroll in RAM; `cpu1_ui.c` passes the model to the renderer. CPU1 never opens the file. |
 | Can the selected file actually play? | `media_probe.c` checks individual files; `player.c` decodes and feeds the output. A displayed duration does not establish that playback started. |
 | When is my place saved? | [`playback_checkpoint.c`](src/playback_checkpoint.c) decides when a **verified** live position is due. `main.c` also handles track/mode exits, recording deferral and power-off. `apmem.c` owns the chapter slots; `persist.c` owns the Home bookmark. |
@@ -334,10 +334,22 @@ the unsynced count when both labels fit. Pairing again leaves the recorder setti
 ### File Browser Rules
 - **Dedicated Home libraries (`Recordings`, `Books` & `Music`):** Disk root `/` is ignored. The **Recordings** Home tile opens **Files**, merging `/record/` and `/record-ns/` (`.wav`, `.mp3`, `.m4a`, `.m4b`, deduplicating matching `<stem>.wav` + `<stem>.mp3` companion pairs in favor of `.wav`, sorted newest-first; `.m4a`/`.m4b` tracks are never collapsed as companions of `.wav`/`.mp3`, and folder scans skip `.mp3` files with a `.wav` sibling before bounded top-N admission so `.mp3` sort order cannot evict unrelated tracks). The **Books** (`/audiobooks/`) and **Music** (`/music/`) Home tiles appear automatically whenever at least one listable WAV, MP3, M4A or M4B exists in that library; **Last** resumes whichever recording, audiobook chapter, or music track/shuffle was played most recently, seamlessly migrating saved resume offsets and timestamps when a lossless `<stem>.wav` recording is replaced by a compressed `<stem>.mp3`.
 - **Transitive empty- & system-folder filtering:** Any directory tree with zero listable audio files (for example folders holding only `.db`/`.txt` files or empty nested subdirectories such as stock `/DBROOT/ebook/`), as well as `DBROOT`, `LOST.DIR`, `System Volume Information`, `$RECYCLE.BIN`, and dotfiles/folders starting with `.`, is excluded from both **Recordings** and **Books**.
-- **Inside a folder (`OK` to enter, `BACK` to step up):** Within a book or album, the list shows its direct audio tracks in natural filename order (`2` before `10`). Back returns to the library list. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
+- **Inside a folder (`OK` to enter, `BACK` to step up):** Within a book or album, the list shows its direct audio tracks in natural filename order (`2` before `10`). BACK returns to the books of the selected author or to the Music library. With the *Skip: Track* setting, prev/next in the player navigates only within audio files and skips folder rows.
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).
 - **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as a matching audio track is automatically matched and displayed as live karaoke captions during playback.
 - **Hidden files:** Names starting with `.` (the `.autoplay` marker, the `.autoplay.state` memory file, macOS `._*` AppleDouble twins) are never listed as tracks, counted as chapters, or returned by `+XREC:LS`; dot-directories are never listed as folders or counted as subfolders either.
+
+### Browsing Books
+
+Choose **Books** on Home to see authors and series with their book counts. OK opens
+the selected author, then a book, then a chapter. BACK returns one level at a time
+and restores the selection and scroll position. PREV and NEXT stay within the current
+list. VOL+ and VOL− step between authors or jump five books or chapters at a time.
+
+**Other** contains book folders without an author and individual audio files at the
+root of `/audiobooks/`. It is a virtual group. The browser reuses its 160 rows at
+each level, so each author can have up to 160 visible books. A bookmark opens
+the corresponding author and book when you enter each level.
 
 ### Optional book covers
 
@@ -350,9 +362,10 @@ Use the same [80 × 80 RGB565 format as album covers](#optional-album-covers).
 For portrait artwork, resize to 80 pixels high and pad both sides to make a square.
 The recorder displays the result at 40 × 40 pixels.
 
-The browser shows the author when available, the title and the usual chapter count,
+An author shows the first usable cover in its mirrored artwork directory in card order.
+**Other** uses the book icon. Inside an author the browser shows the title and chapter count,
 progress or completion status. A book icon appears while loading or if artwork is missing
-or unreadable. OK opens the chapter list. Remove `/book-art/` to restore the grouped list.
+or unreadable. OK opens the chapter list. Without `/book-art/` both levels use three-row lists.
 Music and Books each use their own artwork folder.
 
 ### Optional album covers

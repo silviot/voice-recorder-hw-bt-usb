@@ -249,7 +249,7 @@ def t2_f04_01(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Author/BookA", "01.wav", ec.build_pcm_wav(1.0))
     b.write_bytes("/audiobooks/Author/BookA", ".autoplay.state", b"\x00" * 16384)
     res = ec.run_json_cmd([str(ec.PROBES.get_apmem_probe(san=True)), "load_summary", str(img), "/audiobooks/Author/BookA"])
-    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"], end_ms=2800)
+    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + ["snap:root@2700"], end_ms=2800)
     ok = res.get("rc_load") == -1 and sim["books_count"] == 1 and sim["snaps"][0]["scr"] == 3 and "finished" not in sim["snaps"][0]["footer"].lower()
     return ok, f"res={res}, scr={sim['snaps'][0]['scr']}, footer={sim['snaps'][0]['footer']!r}"
 
@@ -275,7 +275,7 @@ def t2_f04_04(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Author/BookZ", "01.wav", ec.build_pcm_wav(1.0))
     ec.run_json_cmd([str(ec.PROBES.get_apmem_probe()), "save_summary", str(img), "/audiobooks/Author/BookZ", "0", "0", "0"])
     ec.PROBES.get_m2_struct_probe()
-    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"], end_ms=2800)
+    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + ["snap:root@2700"], end_ms=2800)
     ft = sim["snaps"][0]["footer"].lower()
     ok = sim["snaps"][0]["scr"] == 3 and "finished" not in ft
     return ok, f"scr={sim['snaps'][0]['scr']}, footer={ft!r}"
@@ -375,7 +375,7 @@ def t2_f06_01(w: Path) -> Tuple[bool, str]:
     fresh_out = w / "t2_f06_01_fresh_out.img"
     ec.PROBES.get_m2_struct_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700)
         + ["snap:ch@2950"]
         + _press_seq("ENTER", 3100) + _press_seq("BACK", 4600)
     )
@@ -526,7 +526,7 @@ def t2_f08_01(w: Path) -> Tuple[bool, str]:
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=2800)
     names = [f["fn"] for f in sim["files"]]
-    ok = len(names) >= 6 and "Other" in names[-2] and "FlatBook" in names[-1]
+    ok = names == ["other_user", "Zola", "Other"]
     return ok, f"names={names}"
 
 
@@ -538,7 +538,7 @@ def t2_f08_02(w: Path) -> Tuple[bool, str]:
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=2800)
     names = [f["fn"] for f in sim["files"]]
-    ok = sim["books_count"] == 1 and len(names) == 2 and "Other" in names[0] and "FlatBook" in names[1]
+    ok = sim["books_count"] == 1 and names == ["Other"]
     return ok, f"books={sim['books_count']}, names={names}"
 
 
@@ -588,7 +588,7 @@ def t2_f08_05(w: Path) -> Tuple[bool, str]:
     bl.write_bytes("/audiobooks", "B.wav", w_long)
     evs_lb = (
         _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
-        + _press_seq("ENTER", 2800)
+        + _press_seq("ENTER", 2650) + _press_seq("ENTER", 2800)
         + ["snap:play_a@6200"]
         + _press_seq("BACK", 6300)
         + _press_seq("RIGHT", 6500) + _press_seq("ENTER", 6700)
@@ -732,7 +732,7 @@ def t2_f09_05(w: Path) -> Tuple[bool, str]:
 # =============================================================================
 
 def _open_book_disp(img: Path, n_items: int) -> Tuple[List[str], List[str]]:
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + ["snap:r0@2900"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + ["snap:r0@2900"]
     t = 3050
     for i in range(1, n_items):
         evs += _press_seq("RIGHT", t) + [f"snap:r{i}@{t + 120}"]
@@ -951,7 +951,7 @@ def t2_f12_01(w: Path) -> Tuple[bool, str]:
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("VOL_UP", 2700) + ["snap:top@2900"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3000)
     s = sim["snaps"][0]
-    ok = s["sel"] == 1 and s["scroll"] == 0
+    ok = s["sel"] == 0 and s["scroll"] == 0
     return ok, f"sel={s['sel']}, scroll={s['scroll']}"
 
 
@@ -965,7 +965,7 @@ def t2_f12_02(w: Path) -> Tuple[bool, str]:
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("VOL_DOWN", 2700) + _press_seq("VOL_DOWN", 2900) + ["snap:bot@3100"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3200)
     s = sim["snaps"][0]
-    ok = s["sel"] == 3 and "Pinocchio" in sim["files"][3]["fn"]
+    ok = s["sel"] == 1 and sim["files"][1]["fn"] == "Other"
     return ok, f"sel={s['sel']}, files={[f['fn'] for f in sim['files']]}"
 
 
@@ -989,10 +989,11 @@ def t2_f12_04(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Stevenson/Jekyll", "01.wav", wav)
     b.write_bytes("/audiobooks/Stevenson/Treasure", "01.wav", wav)
     ec.PROBES.get_m2_struct_probe()
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("VOL_DOWN", 2700) + ["snap:stev@2900"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("VOL_DOWN", 2700) + ["snap:author@2810"] + _press_seq("ENTER", 2840) + ["snap:books@2980"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3000)
-    s = sim["snaps"][0]
-    ok = s["scroll"] == 2 and s["sel"] == 3 and "STEVENSON" in s["rows"][0]["n"] and "Jekyll" in s["rows"][1]["n"] and "Treasure" in s["rows"][2]["n"]
+    root, s = sim["snaps"]
+    ok = (root["sel"] == 1 and "Stevenson" in root["rows"][root["sel"]]["n"]
+          and s["fc"] == 2 and s["sel"] == 0 and "Jekyll" in s["rows"][0]["n"] and "Treasure" in s["rows"][1]["n"])
     return ok, f"scroll={s['scroll']}, sel={s['sel']}, rows={s['rows']}"
 
 
@@ -1209,7 +1210,7 @@ def t2_f15_05(w: Path) -> Tuple[bool, str]:
     for i in range(1, 161):
         b.write_bytes("/audiobooks/Author/BigBook", f"{i:03d}.wav", wav)
     ec.PROBES.get_m2_struct_probe()
-    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + ["snap:s@2950"], end_ms=3050, san=True)
+    sim = ec.run_fw_sim(img, events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + ["snap:s@2950"], end_ms=3050, san=True)
     s = sim["snaps"][0]
     abs_y = s["track_y"] + s["scroll_y"]
     ok = s["scr"] == 3 and s["fc"] == 160 and (6 <= s["scroll_h"] <= 50) and (15 <= abs_y <= 65 - s["scroll_h"])
@@ -1245,7 +1246,7 @@ def t2_f16_02(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Author/Book", "01.wav", ec.build_pcm_wav(20.0))
     ec.PROBES.get_m2_struct_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         # hold RIGHT into the dial (2x), one tap (4x), then VOL+: the volume overlay for 1.5 s, then the speed pill
         + _hold_seq("RIGHT", 3050, 420) + _press_seq("RIGHT", 3520)
         + _press_seq("VOL_UP", 3650) + ["snap:vol@3800"] + ["snap:after@5500"]
@@ -1295,7 +1296,7 @@ def t2_f16_05(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Author/Book", "01.cwx", ec.build_cwx1([], speakers=[], duration_ms=4000))
     ec.PROBES.get_m2_struct_probe()
     ec.PROBES.get_player_m4_probe()
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900) + ["snap:cwx@3100"] + _hold_seq("ENTER", 3200, 550) + ["snap:std@3850"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900) + ["snap:cwx@3100"] + _hold_seq("ENTER", 3200, 550) + ["snap:std@3850"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=4000)
     if len(sim["snaps"]) != 2:
         return False, f"expected 2 snaps, got {len(sim['snaps'])}"

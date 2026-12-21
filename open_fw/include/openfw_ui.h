@@ -221,6 +221,9 @@ typedef struct {
     uint8_t spk_vol;        /* 0..31 (default 18); the player moves it on the ui_vol_step() grid */
 } ui_settings_t;
 
+/* Zero for chapters and for the other libraries. Other shares the physical root. */
+enum { BOOKS_NONE, BOOKS_AUTHORS, BOOKS_WORKS, BOOKS_OTHER };
+
 #define UI_MARK_NONE    0u
 #define UI_MARK_PLAY    1u
 #define UI_MARK_DONE    2u
@@ -343,7 +346,8 @@ typedef struct {
      * ui_model_nav() and the next render pushes the page in nav_dir. */
     uint8_t        nav_seq;
     uint8_t        nav_dir;         /* UI_NAV_FORWARD / UI_NAV_BACK */
-    uint8_t        files_is_grouped;/* 1 at Books/Music grouped roots */
+    uint8_t        books_level : 2;
+    uint8_t        files_is_grouped : 1;/* Books author/book lists or Music root */
 
     /* Player */
     uint8_t        play_lib;        /* OPENFW_LIB_* of the playing path, including Shuffle */

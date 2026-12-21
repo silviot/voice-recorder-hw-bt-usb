@@ -257,7 +257,7 @@ def t1_f03_04(w: Path) -> Tuple[bool, str]:
     # Drive fw_sim: Home -> RIGHT to Books -> ENTER -> ENTER (book) -> ENTER (ch01)
     evs = (
         _press_seq("RIGHT", 2300)
-        + _press_seq("ENTER", 2500)
+        + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + _press_seq("ENTER", 2700)
         + _press_seq("ENTER", 2900)
         + ["snap:play@3150"]
@@ -330,7 +330,7 @@ def t1_f04_03(w: Path) -> Tuple[bool, str]:
     evs = (
         _press_seq("RIGHT", 2300)
         + ["mark_reads:pre_open@2480"]
-        + _press_seq("ENTER", 2500)
+        + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + ["mark_reads:after_open@2700", "snap:b0@2710"]
         + _press_seq("RIGHT", 2800)
         + ["mark_reads:after_nav@3000", "snap:b1@3010"]
@@ -364,7 +364,7 @@ def t1_f04_04(w: Path) -> Tuple[bool, str]:
     evs = (
         _press_seq("RIGHT", 2300)
         + ["mark_reads:pre_open@2480"]
-        + _press_seq("ENTER", 2500)
+        + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + ["mark_reads:after_open@2740", "snap:root@2750"]
         + _press_seq("LEFT", 2820)
         + ["mark_reads:after_nav@3000"]
@@ -403,7 +403,7 @@ def t1_f04_05(w: Path) -> Tuple[bool, str]:
     # Open Books -> enter BookC -> select ch3 -> press OK -> let 1s play to EOF & advance to ch4
     evs = (
         _press_seq("RIGHT", 2300)
-        + _press_seq("ENTER", 2500)
+        + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + _press_seq("ENTER", 2700)
         + _press_seq("RIGHT", 2900)
         + _press_seq("RIGHT", 3100)
@@ -541,7 +541,7 @@ def t1_f06_03(w: Path) -> Tuple[bool, str]:
     wav = ec.build_pcm_wav(1.0)
     for i in range(1, 136):
         b.write_bytes("/audiobooks/Tolstoy/War and Peace", f"{i:03d}.wav", wav)
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + ["snap:ch@2950"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + ["snap:ch@2950"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=3050)
     snap = sim["snaps"][0]
     ok = snap["fc"] == 135
@@ -557,16 +557,16 @@ def t1_f06_04(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Melville/Moby Dick", "01.wav", wav)
     b.write_bytes("/audiobooks/Pinocchio", "01.wav", wav)
     ec.PROBES.get_m2_struct_probe()
-    # Open Books -> enter Emma (index 1) -> BACK -> VOL_DOWN to Other/Pinocchio -> enter Pinocchio
+    # Open Books -> Austen -> Emma -> BACK twice -> VOL_DOWN to Other/Pinocchio -> enter Pinocchio
     evs = (
         _press_seq("RIGHT", 2300)
-        + _press_seq("ENTER", 2500)
+        + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + _press_seq("ENTER", 2700)
         + ["snap:emma@2900"]
-        + _press_seq("BACK", 3000)
+        + _press_seq("BACK", 3000) + _press_seq("BACK", 3100)
         + _press_seq("VOL_DOWN", 3200)
         + _press_seq("VOL_DOWN", 3400)
-        + _press_seq("ENTER", 3600)
+        + _press_seq("ENTER", 3500) + _press_seq("ENTER", 3650)
         + ["snap:pino@3800"]
     )
     sim = ec.run_fw_sim(img, events=evs, end_ms=3950)
@@ -698,7 +698,7 @@ def t1_f08_01(w: Path) -> Tuple[bool, str]:
     evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=2850)
     names = [f["fn"] for f in sim["files"]]
-    ok = len(names) == 4 and "Austen" in names[0] and "Emma" in names[1] and "Other" in names[2] and "Pinocchio" in names[3]
+    ok = names == ["Austen", "Other"] and sim["snaps"][0]["fc"] == 2
     return ok, f"names={names}"
 
 
@@ -709,10 +709,10 @@ def t1_f08_02(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Austen/Emma", "01.wav", wav)
     b.write_bytes("/audiobooks", "ShortStory.wav", wav)
     ec.PROBES.get_m2_struct_probe()
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:root@2700"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("RIGHT", 2620) + _press_seq("ENTER", 2740)
     sim = ec.run_fw_sim(img, events=evs, end_ms=2850)
     names = [f["fn"] for f in sim["files"]]
-    ok = any("ShortStory" in n for n in names) and "Other" in " ".join(names)
+    ok = names == ["ShortStory.wav"]
     return ok, f"names={names}"
 
 
@@ -850,7 +850,7 @@ def t1_f09_05(w: Path) -> Tuple[bool, str]:
 # =============================================================================
 
 def _open_book_and_collect_rows(img: Path, n_items: int) -> Tuple[List[str], List[str]]:
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + ["snap:r0@2900"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + ["snap:r0@2900"]
     t = 3050
     for idx in range(1, n_items):
         evs += _press_seq("RIGHT", t) + [f"snap:r{idx}@{t + 120}"]
@@ -1068,16 +1068,16 @@ def t1_f12_01(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Austen/Persuasion", "01.wav", wav)
     b.write_bytes("/audiobooks/Melville/Moby Dick", "01.wav", wav)
     ec.PROBES.get_m2_struct_probe()
-    # Root: [HDR:Austen(0), Emma(1), Persuasion(2), HDR:Melville(3), Moby Dick(4)]
+    # NEXT stops at the last book of the selected author.
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + _press_seq("RIGHT", 2700) + ["snap:at_pers@2900"]
-        + _press_seq("RIGHT", 3000) + ["snap:at_moby@3200"]
-        + _press_seq("LEFT", 3300) + ["snap:back_pers@3500"]
+        + _press_seq("RIGHT", 3000) + ["snap:at_end@3200"]
+        + _press_seq("LEFT", 3300) + ["snap:back_emma@3500"]
     )
     sim = ec.run_fw_sim(img, events=evs, end_ms=3650)
     s0, s1, s2 = sim["snaps"]
-    ok = s0["sel"] == 2 and s1["sel"] == 4 and s2["sel"] == 2
+    ok = [s0["sel"], s1["sel"], s2["sel"]] == [1, 1, 0] and s1["fc"] == 2
     return ok, f"sels={[s0['sel'], s1['sel'], s2['sel']]}"
 
 
@@ -1096,7 +1096,7 @@ def t1_f12_02(w: Path) -> Tuple[bool, str]:
     )
     sim = ec.run_fw_sim(img, events=evs, end_ms=3350)
     s_mel, s_aus = sim["snaps"]
-    ok = s_mel["scroll"] == 3 and s_mel["sel"] == 4 and s_aus["scroll"] == 0 and s_aus["sel"] == 1
+    ok = s_mel["scroll"] == 0 and s_mel["sel"] == 1 and s_aus["scroll"] == 0 and s_aus["sel"] == 0
     return ok, f"mel=({s_mel['scroll']},{s_mel['sel']}), aus=({s_aus['scroll']},{s_aus['sel']})"
 
 
@@ -1108,7 +1108,7 @@ def t1_f12_03(w: Path) -> Tuple[bool, str]:
         b.write_bytes("/audiobooks/Author/Book", f"{i:02d}.wav", wav)
     ec.PROBES.get_m2_struct_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700)
         + _press_seq("RIGHT", 2900) + _press_seq("RIGHT", 3100) + ["snap:s2@3250"]
         + _press_seq("VOL_DOWN", 3350) + ["snap:s7@3500"]
         + _press_seq("VOL_DOWN", 3600) + ["snap:s12@3750"]
@@ -1165,7 +1165,7 @@ def t1_f12_05(w: Path) -> Tuple[bool, str]:
     # Books chapter: Hold OK >= 600ms -> stays UI_SCR_FILES (3)
     sim_b = ec.run_fw_sim(
         img,
-        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2700) + _hold_seq("ENTER", 2900, 750) + ["snap:nodel@3700"],
+        events=_press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600) + _press_seq("ENTER", 2700) + _hold_seq("ENTER", 2900, 750) + ["snap:nodel@3700"],
         end_ms=3800,
     )
     ok = sim_f["snaps"][0]["scr"] == 5 and sim_b["snaps"][0]["scr"] == 3
@@ -1393,10 +1393,11 @@ def t1_f15_02(w: Path) -> Tuple[bool, str]:
         [("", "", 0, 0, 0, 0, 0), ("/audiobooks/Stevenson/Jekyll Hyde", "01.wav", 10, 1, 1, 1, 0), ("", "", 0, 0, 0, 0, 0)],
     )
     b.write_bytes("/cassini", "last_loc.bin", ofl2)
-    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:framed@2750"]
+    evs = _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:author@2640"] + _press_seq("ENTER", 2700) + ["snap:books@2820"]
     sim = ec.run_fw_sim(img, events=evs, end_ms=2850)
-    s = sim["snaps"][0]
-    ok = s["scroll"] == 5 and "STEVENSON" in s["rows"][0]["n"] and "Jekyll" in s["rows"][1]["n"] and "Treasure" in s["rows"][2]["n"]
+    root, s = sim["snaps"]
+    ok = (root["sel"] == 2 and "Stevenson" in root["rows"][root["sel"]]["n"]
+          and s["fc"] == 2 and s["sel"] == 0 and "Jekyll" in s["rows"][0]["n"] and "Treasure" in s["rows"][1]["n"])
     return ok, f"scroll={s['scroll']}, rows={s['rows']}"
 
 
@@ -1505,7 +1506,7 @@ def t1_f16_05(w: Path) -> Tuple[bool, str]:
     b.write_bytes("/audiobooks/Author/Book", "01.wav", ec.build_pcm_wav(2.0))
     ec.PROBES.get_m2_struct_probe()
     evs = (
-        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500)
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + _press_seq("ENTER", 2600)
         + _press_seq("ENTER", 2700) + _press_seq("ENTER", 2900)
         + _press_seq("RIGHT", 3050, 420) + _press_seq("RIGHT", 3520)
         + ["snap:fast@3640", "snap:end@4500"]

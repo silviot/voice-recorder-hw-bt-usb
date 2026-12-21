@@ -19,11 +19,12 @@ typedef struct {
     uint32_t        deadline;
     uint16_t        offset;
     int16_t         selected;
-    uint8_t         phase, library;
+    uint8_t         phase, library, missing_author;
 } openfw_cover_t;
 _Static_assert(sizeof(openfw_cover_t) <= 52u, "keep cover state small in .bss_hi");
 
 void openfw_cover_reset(openfw_cover_t *c, const exfat_vol_t *vol, uint8_t library);
+void openfw_cover_author(openfw_cover_t *c, const exfat_vol_t *vol, const char *author);
 int openfw_cover_focus(openfw_cover_t *c, ui_model_t *m, int browsing, uint32_t now);
 int openfw_cover_step(openfw_cover_t *c, const exfat_vol_t *vol, ui_model_t *m, uint32_t now);
 static inline int openfw_cover_due(const openfw_cover_t *c, uint32_t now)
@@ -98,6 +99,9 @@ int openfw_scan_library_stats(const exfat_vol_t *vol,
                               uint16_t album_cap,
                               uint16_t *out_album_cnt,
                               openfw_browse_wdt_fn_t wdt_fn);
+int openfw_scan_books(const exfat_vol_t *vol, const char *dir, uint8_t level,
+                      ui_file_entry_t *items, openfw_wav_loc_t *locs, int max_items,
+                      openfw_book_summary_fn_t book_sum_fn, openfw_browse_wdt_fn_t wdt_fn);
 int openfw_scan_library_root(const exfat_vol_t *vol,
                              const char *root_dir,
                              int is_music,
