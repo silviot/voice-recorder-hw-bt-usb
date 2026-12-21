@@ -1279,6 +1279,39 @@ def t4_14(w: Path) -> Tuple[bool, str]:
                      v["player_date"], v["footer"]) for k, v in snaps.items()])
 
 
+def t4_15(w: Path) -> Tuple[bool, str]:
+    """Book artwork mirrors author and flat folders independently of Music."""
+    img = w / "books.img"
+    card = ec.ExfatImageBuilder(img, size_mb=8)
+    wav = ec.build_pcm_wav(2.0)
+    for book in ("Austen/Emma", "Austen/Persuasion", "Dracula"):
+        card.write_bytes(f"/audiobooks/{book}", "01.wav", wav)
+    red, green = b"\x00\xf8", b"\xe0\x07"
+    card.write_bytes("/book-art/Austen/Emma", "cover.rgb", red * 6400)
+    card.write_bytes("/book-art/Dracula", "cover.rgb", green * 6400)
+    card.write_bytes("/art/Austen/Persuasion", "cover.rgb", red * 6400)
+    events = (
+        _press_seq("RIGHT", 2300) + _press_seq("ENTER", 2500) + ["snap:first@2900"]
+        + _press_seq("RIGHT", 2950) + ["snap:missing@3350"]
+        + _press_seq("RIGHT", 3400) + ["snap:flat@3800"]
+        + _press_seq("ENTER", 3850) + ["snap:chapters@4150"]
+        + _press_seq("BACK", 4200) + ["snap:return@4650"]
+    )
+    sim = ec.run_fw_sim(img, events=events, end_ms=4800)
+    sn = {s["tag"]: s for s in sim["snaps"]}
+    crcs = {k: v["cover_crc32"] for k, v in sn.items() if v["cover_crc32"]}
+    ok = (
+        crcs == {"first": zlib.crc32(red * 1600), "flat": zlib.crc32(green * 1600),
+                 "return": zlib.crc32(green * 1600)}
+        and sn["first"]["bar_l"] == "Austen" and sn["first"]["bar_sub"] == "1/3"
+        and "1 chapter" in sn["first"]["footer"]
+        and sn["missing"]["rows"][0]["n"] == "Persuasion"
+        and sn["flat"]["rows"][0]["n"] == sn["chapters"]["bar_l"] == "Dracula"
+    )
+    return ok, str([(k, v["cover_crc32"], v["bar_l"], v["bar_sub"], v["rows"][0]["n"],
+                     v["footer"]) for k, v in sn.items()])
+
+
 def t4_29(w: Path) -> Tuple[bool, str]:
     """A phone that reported pending work loses the link partway through a download."""
     img = w / "t4_29.img"
@@ -1441,7 +1474,7 @@ TIER4_CASES: List[Tuple[str, str, Callable[[Path], Tuple[bool, str]]]] = [
     ("T4-04", "Workflow", t4_04), ("T4-05", "Workflow", t4_05), ("T4-06", "Workflow", t4_06),
     ("T4-07", "Workflow", t4_07), ("T4-08", "Workflow", t4_08), ("T4-09", "Workflow", t4_09),
     ("T4-10", "Workflow", t4_10), ("T4-11", "Workflow", t4_11), ("T4-12", "Workflow", t4_12),
-    ("T4-13", "Workflow", t4_13), ("T4-14", "Workflow", t4_14),
+    ("T4-13", "Workflow", t4_13), ("T4-14", "Workflow", t4_14), ("T4-15", "Workflow", t4_15),
     ("T4-21", "PhoneLink", t4_21), ("T4-22", "PhoneLink", t4_22), ("T4-23", "PhoneLink", t4_23),
     ("T4-24", "PhoneLink", t4_24), ("T4-25", "PhoneLink", t4_25),
     ("T4-26", "PhoneLink", t4_26), ("T4-27", "PhoneLink", t4_27), ("T4-28", "PhoneLink", t4_28),

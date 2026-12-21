@@ -21,7 +21,7 @@
 #define UI_H            80
 #define UI_BAR_H        14
 
-/* Music album snapshots share the prepared transcript pages. A placeholder
+/* Book and album snapshots share the prepared transcript pages. A placeholder
  * reserves the cover's space while the selection settles or if a file is bad. */
 #define UI_COVER_SIDE   40u
 #define UI_COVER_BYTES  (UI_COVER_SIDE * UI_COVER_SIDE * 2u)
@@ -338,7 +338,7 @@ typedef struct {
     int            file_count;
     int            file_sel;
     int            file_scroll;
-    char           files_title[24]; /* library, opened folder, or focused album's artist */
+    char           files_title[24]; /* library, opened folder, or focused author or artist */
     /* In-screen navigation (e.g. folder enter/leave): bump nav_seq via
      * ui_model_nav() and the next render pushes the page in nav_dir. */
     uint8_t        nav_seq;

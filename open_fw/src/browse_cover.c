@@ -1,4 +1,4 @@
-/* CPU0-only, incremental /art/<artist>/<album>/cover.rgb reader.
+/* CPU0-only, incremental book and album cover.rgb reader.
  * SPDX-License-Identifier: MIT
  */
 #include "openfw_browse_scan.h"
@@ -10,20 +10,21 @@ _Static_assert(UI_COVER_BYTES + COVER_ROW_PAIR <= CWR_PAGE_BYTES, "cover and row
 _Static_assert(COVER_FILE_BYTES < UINT16_MAX, "cover file offset");
 _Static_assert(CWR_IO_BYTES % 512u == 0u, "whole-sector cover reads");
 
-enum { IDLE, FIND_ARTIST, FIND_ALBUM, FIND_FILE, READ_PIXELS, READY };
+enum { IDLE, FIND_PARENT, FIND_FOLDER, FIND_FILE, READ_PIXELS, READY };
 
-void openfw_cover_reset(openfw_cover_t *c, const exfat_vol_t *vol)
+void openfw_cover_reset(openfw_cover_t *c, const exfat_vol_t *vol, uint8_t library)
 {
-    *c = (openfw_cover_t){ .selected = -1 };
-    /* One lookup per Music root scan. Cards without /art keep the list. */
+    *c = (openfw_cover_t){ .selected = -1, .library = library };
+    if (!vol || (library != OPENFW_LIB_MUSIC && library != OPENFW_LIB_BOOKS)) return;
+    const char *path = library == OPENFW_LIB_BOOKS ? "/book-art" : "/art";
     exfat_entry_t root;
-    if (vol && !exfat_find_path(vol, "/art", &root) && root.is_dir && openfw_wav_loc_can_pack(&root))
+    if (!exfat_find_path(vol, path, &root) && root.is_dir && openfw_wav_loc_can_pack(&root))
         openfw_wav_loc_pack(&c->root, &root);
 }
 
-static const ui_file_entry_t *selected_album(const ui_model_t *m)
+static const ui_file_entry_t *selected_folder(const openfw_cover_t *c, const ui_model_t *m)
 {
-    if (!m->files_is_grouped || m->files_lib != OPENFW_LIB_MUSIC || !m->files ||
+    if (!m->files_is_grouped || m->files_lib != c->library || !m->files ||
         m->files_offset || m->file_sel < 0 || m->file_sel >= m->file_count ||
         (m->files_cap > 0 && m->file_sel >= m->files_cap)) return NULL;
     const ui_file_entry_t *e = &m->files[m->file_sel];
@@ -37,7 +38,7 @@ static const ui_file_entry_t *selected_album(const ui_model_t *m)
  * header indices belong to the full CPU0 table, not the four-row IPC window. */
 int openfw_cover_focus(openfw_cover_t *c, ui_model_t *m, int browsing, uint32_t now)
 {
-    const ui_file_entry_t *e = browsing && c->root.cluster_and_flags ? selected_album(m) : NULL;
+    const ui_file_entry_t *e = browsing && c->root.cluster_and_flags ? selected_folder(c, m) : NULL;
     int sel = e ? m->file_sel : -1;
     if (c->selected == sel) return 0;
     c->selected = (int16_t)sel;
@@ -49,7 +50,7 @@ int openfw_cover_focus(openfw_cover_t *c, ui_model_t *m, int browsing, uint32_t 
         c->entry = c->root;
         c->pos = (exfat_dir_pos_t){0};
         c->offset = 0;
-        c->phase = e->parent_hdr_idx == 0xFFu ? FIND_ALBUM : FIND_ARTIST;
+        c->phase = e->parent_hdr_idx == 0xFFu ? FIND_FOLDER : FIND_PARENT;
     }
     return 1;
 }
@@ -85,9 +86,9 @@ static void downsample_pair(const uint8_t *src, uint8_t *dst)
 int openfw_cover_step(openfw_cover_t *c, const exfat_vol_t *vol, ui_model_t *m, uint32_t now)
 {
     if (!openfw_cover_due(c, now)) return 0;
-    const ui_file_entry_t *e = selected_album(m);
+    const ui_file_entry_t *e = selected_folder(c, m);
     if (!vol || !e || c->selected != m->file_sel || m->cover_page != UI_COVER_NOTE ||
-        (c->phase == FIND_ARTIST && e->parent_hdr_idx == 0xFFu)) {
+        (c->phase == FIND_PARENT && e->parent_hdr_idx == 0xFFu)) {
         c->phase = IDLE;
         return 0;
     }
@@ -100,8 +101,8 @@ int openfw_cover_step(openfw_cover_t *c, const exfat_vol_t *vol, ui_model_t *m, 
     openfw_wav_loc_to_exfat(&c->entry, &entry);
     if (c->phase != READ_PIXELS) {
         entry.is_dir = 1u;
-        const char *name = c->phase == FIND_ARTIST ? m->files[e->parent_hdr_idx].filename :
-                           c->phase == FIND_ALBUM ? e->filename : "cover.rgb";
+        const char *name = c->phase == FIND_PARENT ? m->files[e->parent_hdr_idx].filename :
+                           c->phase == FIND_FOLDER ? e->filename : "cover.rgb";
         exfat_entry_t next;
         int rc = exfat_find_in_dir_resume(vol, &entry, name, &c->pos, yield_after_sector, NULL, &next);
         if (rc == 2) return 0;

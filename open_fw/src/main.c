@@ -2020,7 +2020,7 @@ static uint8_t home_find_tile_index(const ui_model_t *m, uint8_t tile_id)
 static void sync_files_sel_counts(void)
 {
     int ord = 0, tot = 0;
-    /* A cover shows the album position, matching the count on Home. The
+    /* A cover shows the book or album position, matching the count on Home. The
      * grouped list still includes Shuffle and loose tracks in its position. */
     if (g_cover.root.cluster_and_flags && g_ui.files_is_grouped &&
         g_ui.file_sel >= 0 && g_ui.file_sel < g_ui.file_count &&
@@ -2084,7 +2084,7 @@ static void handle_sd_unmounted_state(uint8_t focused_tile_id)
     g_ui.files_is_grouped   = 0u;
     g_ui.files_lib          = OPENFW_LIB_FILES;
     g_ui.cover_page         = 0u;
-    openfw_cover_reset(&g_cover, NULL);
+    openfw_cover_reset(&g_cover, NULL, OPENFW_LIB_FILES);
     g_wav_probe_pending     = 0u;
 #if OPENFW_BT_HP
     g_record_unsynced_count = 0u;
@@ -2146,7 +2146,8 @@ static void reload_files_and_sd_stats(void)
     int is_music_root = (openfw_browse_eq_ci(g_browse.dir, "/music") && !g_browse.loose_only) ? 1 : 0;
 
     g_ui.files_lib = g_browse.library;
-    openfw_cover_reset(&g_cover, is_music_root && !recorder_is_active() ? &g_exfat_vol : NULL);
+    openfw_cover_reset(&g_cover, (is_books_root || is_music_root) && !recorder_is_active() ?
+                       &g_exfat_vol : NULL, g_ui.files_lib);
     if (is_books_root || is_music_root) {
         g_ui.files_is_grouped = 1u;
         copy_cstr(g_ui.files_title, (int)sizeof(g_ui.files_title),
@@ -8467,12 +8468,13 @@ int openfw_main(void)
         int browsing = scr == UI_SCR_FILES && g_sd_mounted && !g_bg_fs_dirty &&
                        !rec_active && !recorder_is_active();
         if (openfw_cover_focus(&g_cover, &g_ui, browsing, now_ms)) {
-            if (g_ui.files_is_grouped && g_ui.files_lib == OPENFW_LIB_MUSIC) {
-                /* The artist header can be far outside CPU1's row window. */
+            if (g_ui.files_is_grouped) {
+                /* The author or artist can be outside CPU1's row window. */
                 int hdr = g_ui.cover_page ? g_files[g_ui.file_sel].parent_hdr_idx : 0xFF;
-                const char *artist = hdr == 0xFF ? ui_tr_lang(g_ui.cfg.lang, UI_STR_TILE_MUSIC)
-                                                 : g_files[hdr].filename;
-                openfw_format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), artist);
+                const char *title = hdr != 0xFF ? g_files[hdr].filename :
+                    ui_tr_lang(g_ui.cfg.lang, g_ui.files_lib == OPENFW_LIB_BOOKS ?
+                               UI_STR_AUDIOBOOKS : UI_STR_TILE_MUSIC);
+                openfw_format_browse_title(g_ui.files_title, (int)sizeof(g_ui.files_title), title);
             }
             dirty = 1;
         }

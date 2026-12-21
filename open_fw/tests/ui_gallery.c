@@ -861,6 +861,34 @@ static void sweep_files(uint8_t lang)
     m.file_sel_total = 160;
     strcpy(m.files_title, "A long artist name");
     show(UI_SCR_FILES, &m, "album_long");
+
+    ui_file_entry_t book = { .filename = "Pride and Prejudice", .is_dir = 1, .duration_sec = 61 };
+    m = fresh(lang);
+    m.file_count = m.files_cap = 1;
+    m.file_sel_ord = 2;
+    m.file_sel_total = 12;
+    m.files_is_grouped = 1;
+    m.files = &book;
+    m.files_lib = OPENFW_LIB_BOOKS;
+    strcpy(m.files_title, "Jane Austen");
+    m.cover_page = UI_COVER_NOTE;
+    show(UI_SCR_FILES, &m, "book_placeholder");
+    /* A portrait jacket with padding on either side. */
+    cover = cwr_page(CWR_PLAYER);
+    for (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++) {
+        uint16_t color = x < 6 || x >= 34 ? UI_COL_BG :
+                         x < 9 || y == 3 || y == 36 ? UI_COL_BOOKS :
+                         y >= 9 && y <= 17 ? UI_COL_TEXT : UI_COL_BOOKS_BG;
+        *cover++ = (uint8_t)color;
+        *cover++ = (uint8_t)(color >> 8);
+    }
+    m.cover_page = CWR_PLAYER + 1;
+    book.mark = UI_MARK_PLAY;
+    book.resume_sec = 32;
+    show(UI_SCR_FILES, &m, "book_progress");
+    book.mark = UI_MARK_DONE;
+    show(UI_SCR_FILES, &m, "book_finished");
+
     static const ui_file_entry_t songs[] = {
         { .filename = "01 - First light.mp3", .title_off = 5, .duration_sec = 238 },
         { .filename = "02 - Night train.m4a", .title_off = 5, .duration_sec = 189, .mark = UI_MARK_PLAY },

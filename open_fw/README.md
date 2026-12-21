@@ -301,6 +301,7 @@ The recorder uses a single exFAT partition on the microSD card with the followin
 │       ├── .autoplay.state     # Firmware-written chapter memory; books need no .autoplay marker
 │       ├── 01_Cap1.wav         # Chapters listed in natural filename order
 │       └── 01_Cap1.cwx         # Optional synced transcript with the same stem
+├── book-art/                   # Optional cover.rgb files mirroring audiobooks/ book directories
 ├── music/                      # Albums and loose tracks (Home -> Music)
 ├── art/                        # Optional cover.rgb files mirroring music/ album directories
 ├── cassini/                    # Firmware state & metadata
@@ -337,6 +338,22 @@ the unsynced count when both labels fit. Pairing again leaves the recorder setti
 - **Display titles:** Generic recorder names (`REC_*` or `YYYY*` timestamps) render as friendly dates (`Today 14:32`); custom names (folders and audiobook chapters) strip `.wav` and replace `_` with spaces (e.g., `Jekyll_Hyde` → `Jekyll Hyde`, `JH_01a_Cap1.wav` → `JH 01a Cap1`).
 - **Transcripts (`.cwx`):** Any `<stem>.cwx` sitting in the same directory as a matching audio track is automatically matched and displayed as live karaoke captions during playback.
 - **Hidden files:** Names starting with `.` (the `.autoplay` marker, the `.autoplay.state` memory file, macOS `._*` AppleDouble twins) are never listed as tracks, counted as chapters, or returned by `+XREC:LS`; dot-directories are never listed as folders or counted as subfolders either.
+
+### Optional book covers
+
+Create `/book-art/` to browse Books one cover at a time. Mirror the folder names under
+`/audiobooks/`. For example, `/audiobooks/Stevenson/Jekyll Hyde/01.mp3` uses
+`/book-art/Stevenson/Jekyll Hyde/cover.rgb`. A book without an author folder uses
+`/book-art/Dracula/cover.rgb`, even when it appears under **Other** in the list.
+
+Use the same [80 × 80 RGB565 format as album covers](#optional-album-covers).
+For portrait artwork, resize to 80 pixels high and pad both sides to make a square.
+The recorder displays the result at 40 × 40 pixels.
+
+The browser shows the author when available, the title and the usual chapter count,
+progress or completion status. A book icon appears while loading or if artwork is missing
+or unreadable. OK opens the chapter list. Remove `/book-art/` to restore the grouped list.
+Music and Books each use their own artwork folder.
 
 ### Optional album covers
 

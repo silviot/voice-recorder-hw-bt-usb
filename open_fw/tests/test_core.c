@@ -973,7 +973,7 @@ static void test_album_cover(void)
     ui_model_t m = { .files = rows, .file_count = 6, .files_is_grouped = 1,
                      .files_lib = OPENFW_LIB_MUSIC, .file_sel = 2 };
     openfw_cover_t c;
-    openfw_cover_reset(&c, &vol);
+    openfw_cover_reset(&c, &vol, m.files_lib);
     assert(!openfw_cover_focus(&c, &m, 1, 0) && !m.cover_page); /* No art tree */
     write_exfat_entry_set(g_disk + 20*512, "art", EXFAT_ATTR_DIR, 1, 3, 512);
     write_exfat_entry_set(g_disk + 21*512, "Artist", EXFAT_ATTR_DIR, 1, 4, 512);
@@ -985,7 +985,7 @@ static void test_album_cover(void)
     write_exfat_entry_set(file, "COVER.RGB", 0x20, 1, 7, 12800);
     uint8_t *raw = g_disk + 25*512;
     for (unsigned i = 0; i < 6400; i++) put_le16(raw + 2*i, (uint16_t)(i*2311u + 123u));
-    openfw_cover_reset(&c, &vol);
+    openfw_cover_reset(&c, &vol, m.files_lib);
     disk.calls = 0;
     assert(openfw_cover_focus(&c, &m, 1, UINT32_MAX - 100));
     assert(c.deadline < 100 && !openfw_cover_step(&c, &vol, &m, c.deadline - 1));
@@ -1035,7 +1035,20 @@ static void test_album_cover(void)
     m.file_sel = 2;
     m.files_lib = OPENFW_LIB_BOOKS;
     assert(!openfw_cover_focus(&c, &m, 1, 0));
+    openfw_cover_reset(&c, &vol, m.files_lib);
+    assert(!openfw_cover_focus(&c, &m, 1, 0)); /* /art alone doesn't enable Books */
+    write_exfat_entry_set(g_disk + 20*512 + 96, "book-art", EXFAT_ATTR_DIR, 1, 3, 512);
+    assert(!exfat_mount(&vol, &dev));
+    openfw_cover_reset(&c, &vol, m.files_lib);
+    for (int i = 2; i <= 4; i += 2) {
+        m.file_sel = i;
+        assert(openfw_cover_focus(&c, &m, 1, 0) && finish_cover(&c, &vol, &m) == 1);
+        assert(!memcmp(expected, cwr_page(CWR_PLAYER), sizeof(expected)));
+    }
+    assert(openfw_cover_focus(&c, &m, 0, 0) && !m.cover_page);
+    m.file_sel = 2;
     m.files_lib = OPENFW_LIB_MUSIC;
+    openfw_cover_reset(&c, &vol, m.files_lib);
     m.files_is_grouped = 0;
     assert(!openfw_cover_focus(&c, &m, 1, 0));
     m.files_is_grouped = 1;
@@ -1066,11 +1079,11 @@ static void test_album_cover(void)
             put_le16(raw + (24-i)*512 + 2*j, (uint16_t)((256*i+j)*2311u + 123u));
     }
     assert(!exfat_mount(&vol, &dev));
-    openfw_cover_reset(&c, &vol);
+    openfw_cover_reset(&c, &vol, m.files_lib);
     memset(cwr_page(CWR_PLAYER), 0, UI_COVER_BYTES);
     assert(openfw_cover_focus(&c, &m, 1, 0) && finish_cover(&c, &vol, &m) == 1);
     assert(!memcmp(expected, cwr_page(CWR_PLAYER), sizeof(expected)));
-    printf("  [PASS] Music album cover debounce, cancellation, RGB565, page ownership and failure paths\n");
+    printf("  [PASS] Book and album cover debounce, cancellation, RGB565, page ownership and failure paths\n");
 }
 
 static void test_exfat_write(void)

@@ -1216,10 +1216,27 @@ static void check_m3_ui(const ui_model_t *base)
                 for (unsigned x = 0; x < UI_COVER_SIDE; x++)
                     assert(g_fb[y + 20][x + 2] == fill * 257u);
         }
+        wm.files_lib = OPENFW_LIB_BOOKS;
+        strcpy(wm.files_title, "Orwell");
+        strcpy(win[1].filename, "1984 - I");
+        win[1].mark = UI_MARK_PLAY;
+        win[1].resume_sec = 3;
+        wm.cover_page = UI_COVER_NOTE;
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(!strcmp(lv_label_get_text(objects.album_note), ui_icon_glyph(UI_ICON_BOOK)));
+        assert(!strcmp(lv_label_get_text(objects.album_line_0), "1984 - I"));
+        assert(strstr(lv_label_get_text(objects.album_footer), "ch 3 of 10"));
+        win[1].mark = UI_MARK_DONE;
+        ui_render_screen(UI_SCR_FILES, &wm);
+        assert(strstr(lv_label_get_text(objects.album_footer), "Finished"));
+        wm.files_lib = OPENFW_LIB_MUSIC;
+        strcpy(wm.files_title, "Artist B");
+        win[1].mark = win[1].resume_sec = 0;
         wm.file_sel = 4;
         wm.cover_page = UI_COVER_NOTE;
         ui_render_screen(UI_SCR_FILES, &wm);
         assert(lv_obj_has_flag(objects.album_cover, LV_OBJ_FLAG_HIDDEN));
+        assert(!strcmp(lv_label_get_text(objects.album_note), ui_icon_glyph(UI_ICON_MUSIC)));
         assert(!strcmp(lv_label_get_text(objects.album_line_0), "Album 2"));
         assert(!strstr(lv_label_get_text(objects.album_footer), "2026"));
         wm.cover_page = 0;

@@ -1538,9 +1538,10 @@ static int same_stem_ci(const char *a, const char *b)
 #define ROW_HDR_Y   1
 #define ROW_HDR_H   16
 
-static const ui_file_entry_t *focused_album(const ui_model_t *m)
+static const ui_file_entry_t *focused_cover(const ui_model_t *m)
 {
-    if (!m->cover_page || m->files_lib != OPENFW_LIB_MUSIC || !m->files_is_grouped ||
+    if (!m->cover_page || !m->files_is_grouped ||
+        (m->files_lib != OPENFW_LIB_MUSIC && m->files_lib != OPENFW_LIB_BOOKS) ||
         !m->files || m->file_sel < 0 || m->file_sel >= m->file_count) return NULL;
     int rel = m->file_sel - m->files_offset;
     if (rel < 0 || (m->files_cap > 0 && rel >= m->files_cap)) return NULL;
@@ -1608,24 +1609,65 @@ static void bind_album_title(const char *title)
     }
 }
 
+static void format_folder_footer(char *foot, size_t cap, uint8_t lang, uint8_t lib,
+                                 const ui_file_entry_t *sf)
+{
+    if (sf->mark == UI_MARK_DONE) {
+        lv_snprintf(foot, cap, "OK %s \xC2\xB7 %s",
+                    ui_tr_lang(lang, UI_STR_OPEN), ui_tr_lang(lang, UI_STR_FINISHED));
+        if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+            lv_snprintf(foot, cap, "OK \xE2\x96\xB6 %s", ui_tr_lang(lang, UI_STR_FINISHED));
+        }
+    } else if (sf->mark == UI_MARK_PLAY && sf->resume_sec > 0u && sf->duration_sec > 0u) {
+        char ch_s[32];
+        lv_snprintf(ch_s, sizeof(ch_s), ui_tr_lang(lang, UI_STR_CH_OF_FMT),
+                    (unsigned)sf->resume_sec, (unsigned)sf->duration_sec);
+        lv_snprintf(foot, cap, "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), ch_s);
+        if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+            lv_snprintf(foot, cap, "OK \xE2\x96\xB6 %u/%u",
+                        (unsigned)sf->resume_sec, (unsigned)sf->duration_sec);
+        }
+    } else if (sf->duration_sec > 0u) {
+        char cnt_s[32];
+        format_count(cnt_s, sizeof(cnt_s), lang, lib == OPENFW_LIB_BOOKS ? UI_NOUN_CHAPTER : UI_NOUN_TRACK,
+                     sf->duration_sec);
+        lv_snprintf(foot, cap, "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), cnt_s);
+        if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
+            lv_snprintf(foot, cap, "OK \xE2\x96\xB6 %u", (unsigned)sf->duration_sec);
+        }
+    } else {
+        lv_snprintf(foot, cap, "OK %s", ui_tr_lang(lang, UI_STR_OPEN));
+    }
+}
+
 static void bind_album(const ui_model_t *m)
 {
-    const ui_file_entry_t *e = focused_album(m);
+    const ui_file_entry_t *e = focused_cover(m);
     uint8_t lang = m->cfg.lang;
     char pos[16], title[64], count[32], foot[80];
     lv_snprintf(pos, sizeof(pos), "%u/%u", (unsigned)m->file_sel_ord, (unsigned)m->file_sel_total);
     int hide_clock = !m->hp_plugged &&
                      text_w(m->files_title, &ui_font_sm) + text_w(pos, &ui_font_sm) + 22 > status_max_x(m, 0, 0);
+    library_style_t style = library_style(m->files_lib);
     bind_status_bar(objects.album_bar, objects.album_bar_ic, objects.album_bar_l, objects.album_bar_sub,
                     objects.album_bar_r, objects.album_bar_hp, objects.album_batt,
-                    objects.album_batt_fill, objects.album_batt_nub, m, UI_COL_MUSIC_BG, UI_COL_TEXT,
-                    e->mark == UI_MARK_PLAY ? UI_ICON_PLAY : UI_ICON_MUSIC, UI_COL_MUSIC,
+                    objects.album_batt_fill, objects.album_batt_nub, m, style.bg, UI_COL_TEXT,
+                    e->mark == UI_MARK_PLAY ? UI_ICON_PLAY : style.icon, style.ink,
                     m->files_title, pos, NULL, hide_clock);
+    set_changed_text(objects.album_note, ui_icon_glyph(style.icon));
+    set_changed_text_color(objects.album_note, ui_color_from_rgb565(style.ink));
+    set_changed_bg_color(objects.album_note, ui_color_from_rgb565(style.bg));
     bind_cover(m->cover_page);
-    const char *name = openfw_album_title(e->filename);
+    bool book = m->files_lib == OPENFW_LIB_BOOKS;
+    const char *name = book ? e->filename : openfw_album_title(e->filename);
     clean_copy_name(title, sizeof(title), name, (int)lv_strlen(name));
     bind_album_title(title[0] ? title : name);
 
+    if (book) {
+        format_folder_footer(foot, sizeof(foot), lang, m->files_lib, e);
+        set_changed_text(objects.album_footer, foot);
+        return;
+    }
     char year[10] = "";
     if (name != e->filename) lv_snprintf(year, sizeof(year), "%.4s · ", e->filename);
     const char *open = ui_tr_lang(lang, UI_STR_OPEN);
@@ -1745,32 +1787,7 @@ static void bind_files(const ui_model_t *m)
                     lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_SHUFFLE_ALL));
                 }
             } else if (sf->is_dir) {
-                if (sf->mark == UI_MARK_DONE) {
-                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s",
-                                ui_tr_lang(lang, UI_STR_OPEN), ui_tr_lang(lang, UI_STR_FINISHED));
-                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
-                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %s", ui_tr_lang(lang, UI_STR_FINISHED));
-                    }
-                } else if (sf->mark == UI_MARK_PLAY && sf->resume_sec > 0u && sf->duration_sec > 0u) {
-                    char ch_s[32];
-                    lv_snprintf(ch_s, sizeof(ch_s), ui_tr_lang(lang, UI_STR_CH_OF_FMT),
-                                (unsigned)sf->resume_sec, (unsigned)sf->duration_sec);
-                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), ch_s);
-                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
-                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %u/%u",
-                                    (unsigned)sf->resume_sec, (unsigned)sf->duration_sec);
-                    }
-                } else if (sf->duration_sec > 0u) {
-                    char cnt_s[32];
-                    format_count(cnt_s, sizeof(cnt_s), lang, m->files_lib == OPENFW_LIB_BOOKS ? UI_NOUN_CHAPTER : UI_NOUN_TRACK,
-                                 sf->duration_sec);
-                    lv_snprintf(foot, sizeof(foot), "OK %s \xC2\xB7 %s", ui_tr_lang(lang, UI_STR_OPEN), cnt_s);
-                    if (lv_text_get_width(foot, (uint32_t)lv_strlen(foot), &ui_font_sm, 0) > 152) {
-                        lv_snprintf(foot, sizeof(foot), "OK \xE2\x96\xB6 %u", (unsigned)sf->duration_sec);
-                    }
-                } else {
-                    lv_snprintf(foot, sizeof(foot), "OK %s", ui_tr_lang(lang, UI_STR_OPEN));
-                }
+                format_folder_footer(foot, sizeof(foot), lang, m->files_lib, sf);
             } else {
                 char pos_s[16], dur_s[16];
                 if (sf->resume_sec > 0u) {
@@ -3214,7 +3231,7 @@ static enum ScreensEnum map_eez_screen(ui_screen_id_t scr, const ui_model_t *m)
     case UI_SCR_REC:      return (!m->sd_ok || m->rec_stopped) ? SCREEN_ID_REC_ERR : SCREEN_ID_REC;
     case UI_SCR_SAVED:    return SCREEN_ID_SAVED;
     case UI_SCR_FILES:    return (m->file_count <= 0 || !m->files) ? SCREEN_ID_FILES_EMPTY :
-                                 focused_album(m) ? SCREEN_ID_ALBUM : SCREEN_ID_FILES;
+                                 focused_cover(m) ? SCREEN_ID_ALBUM : SCREEN_ID_FILES;
     case UI_SCR_PLAYER:   return (m->play_has_transcript && !m->player_hide_cwx) ? SCREEN_ID_PLAYER_TR : SCREEN_ID_PLAYER;
     case UI_SCR_DELETE:   return SCREEN_ID_DELETE_CONFIRM;
     case UI_SCR_SETTINGS: return SCREEN_ID_SETTINGS;

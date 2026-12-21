@@ -28,6 +28,7 @@ code{padding:.1em .3em}pre{padding:.75rem;white-space:pre-wrap}
   Flat Book/
     01 Chapter One.mp3           (grouped under "Other")</pre>
 <ul>
+<li><strong>Optional covers</strong> — Create <code>/book-art/</code> to browse one book at a time. Mirror the book folders, for example <code>/book-art/Stevenson/Jekyll Hyde/cover.rgb</code> or <code>/book-art/Flat Book/cover.rgb</code>. Use 80 × 80 pixels of little-endian RGB565 with no header (12,800 bytes). Pad portrait artwork on both sides. Missing covers show a book icon. Remove <code>/book-art/</code> to return to the grouped list.</li>
 <li><strong>Auto-hide Home tile:</strong> The <strong>Books</strong> tile stays hidden on Home until at least one <code>.m4b</code>, <code>.m4a</code>, <code>.mp3</code>, or <code>.wav</code> exists under <code>/audiobooks/</code> (<code>README.html</code> is ignored).</li>
 <li><strong>Auto-continue &amp; resume:</strong> Single-file <code>.m4b</code> books navigate embedded chapters natively via <code>PREV</code>/<code>NEXT</code>; multi-file chapters advance automatically and save progress/completion in <code>.autoplay.state</code>.</li>
 <li><strong>Safety:</strong> <code>Hold OK</code> deletion is disabled in Books.</li>
