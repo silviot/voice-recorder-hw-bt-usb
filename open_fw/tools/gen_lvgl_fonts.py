@@ -105,10 +105,24 @@ EXTRA_CODEPOINTS = [
     0xE007,  # PUA: Microphone icon (empty recordings list)
     0xE008,  # PUA: Zirmeto Pinecone (Settings and About)
     0xE009,  # PUA: USB disk
+    0xE00A,  # PUA: equalizer
+    0xE00B,  # PUA: voice
+    0xE00C,  # PUA: sun
+    0xE00D,  # PUA: moon
+    0xE00E,  # PUA: clock
+    0xE00F,  # PUA: skip
+    0xE010,  # PUA: globe
+    0xE011,  # PUA: output
+    0xE012,  # PUA: sync
+    0xE013,  # PUA: power
+    0xE014,  # PUA: diagnostics
+    0xE015,  # Settings microphone
+    0xE016,  # Settings USB
+    0xE017,  # Settings headphones
 ]
 
 
-PUA_FIRST, PUA_LAST = 0xE000, 0xE009     # icons in ui_font_sm / ui_font_md only
+PUA_FIRST, PUA_LAST = 0xE000, 0xE017     # icons in ui_font_sm / ui_font_md only
 
 
 def pick_font(override: str | None, candidates: list[str]) -> str:
@@ -285,6 +299,46 @@ def _pua_hit(cp: int, x: float, y: float, s: float) -> bool:
         segs = ((0.5, 0.18, 0.5, 0.88), (0.2, 0.36, 0.2, 0.56), (0.2, 0.56, 0.5, 0.74),
                 (0.8, 0.29, 0.8, 0.46), (0.8, 0.46, 0.5, 0.64))
         return any(_dist_seg(u, v, *seg) <= max(0.047, 0.5 / s) for seg in segs)
+
+    # Settings pictograms share a 14-unit grid and rounded stroke ends.
+    u, v = 14 * x / s, 14 * y / s
+    stroke = max(0.78, 7 / s)
+    dx, dy = u - 7, v - 7
+    radius = math.hypot(dx, dy)
+    if cp == 0xE00A:  # Sound: equalizer
+        return any(_in_rrect(u, v, left, top, 2.4, 13 - top, 0.6)
+                   for left, top in ((1.2, 6), (5.8, 1), (10.4, 4)))
+    if cp == 0xE00B:  # Voice trigger: audio waveform
+        return any(_dist_seg(u, v, cx, 7 - h, cx, 7 + h) <= stroke
+                   for cx, h in ((1, 1), (4, 4), (7, 6), (10, 3), (13, 1)))
+    if cp == 0xE00C:  # Brightness: sun
+        angle = (math.atan2(dy, dx) + math.pi / 8) % (math.pi / 4) - math.pi / 8
+        return radius <= 3.25 or _dist_seg(radius * math.cos(angle), radius * math.sin(angle),
+                                           5.3, 0, 6.35, 0) <= stroke
+    if cp == 0xE00D:  # Screen sleep: crescent
+        return radius <= 6.4 and not _in_circle(u, v, 10.1, 4.1, 5.8)
+    if cp == 0xE00E:  # Clock
+        return (abs(radius - 6) <= stroke or _dist_seg(u, v, 7, 3.5, 7, 7) <= stroke
+                or _dist_seg(u, v, 7, 7, 9.6, 8.6) <= stroke)
+    if cp == 0xE00F:  # Skip to next track
+        return _in_tri(u, v, 1.5, 1.5, 10, 7, 1.5, 12.5) or _in_rect(u, v, 11, 1.5, 2, 11)
+    if cp == 0xE010:  # Language: globe with equator and meridians
+        return (abs(radius - 6.25) <= 0.7 or (radius < 6.25 and
+                (abs(dy) <= 0.7 or abs(math.hypot(2.4 * dx, dy) - 6) <= 1.45)))
+    if cp == 0xE011:  # Audio output: speaker and sound waves
+        return (_in_rect(u, v, 0, 4.6, 3.3, 4.8) or (3 <= u <= 7 and abs(dy) <= u - 0.6)
+                or (u > 7 and abs(dy) <= u - 7 and
+                    any(abs(math.hypot(u - 7, dy) - r) <= stroke for r in (3, 6))))
+    if cp == 0xE012:  # Sync: two opposing arrows
+        if v > 7:
+            u, v = 14 - u, 14 - v
+        return _in_tri(u, v, 9, 0, 14, 3.6, 9, 7) or _in_rect(u, v, 1, 2.6, 9, 2)
+    if cp == 0xE013:  # Auto off: power
+        return ((abs(math.hypot(dx, v - 7.5) - 5.6) <= 0.95 and (dy > 0 or abs(dx) > 2.6))
+                or _dist_seg(u, v, 7, 1, 7, 6.5) <= 1)
+    if cp == 0xE014:  # Debug: oscilloscope trace
+        points = ((0.7, 8), (3.5, 8), (5.5, 1.3), (8.3, 12.7), (10.5, 6), (13.3, 6))
+        return any(_dist_seg(u, v, *a, *b) <= stroke for a, b in zip(points, points[1:]))
 
     return False
 
@@ -479,12 +533,23 @@ def build_font(name: str, ttf_path: str, sym_path: str, px_size: int, gamma: flo
     extra_max = extra_cps[-1]
     unicode_list = [cp - extra_min for cp in extra_cps]
 
+    # Reuse the status icons' pixels with bearings specific to 16px menu rows.
+    settings_aliases = {0xE015: 0xE007, 0xE016: 0xE009, 0xE017: 0xE006}
     for cp in extra_cps:
-        gw, gh, ox, oy, adv, data = render_glyph(
-            font, sym_font, cp, px_size, ascent, line_height, digit_adv, gamma
-        )
-        bidx = len(bitmap)
-        bitmap.extend(data)
+        if cp in settings_aliases:
+            source = extra_gid_start + extra_cps.index(settings_aliases[cp])
+            bidx, _, gw, gh, ox, oy = dscs[source]
+        else:
+            gw, gh, ox, oy, adv, data = render_glyph(
+                font, sym_font, cp, px_size, ascent, line_height, digit_adv, gamma
+            )
+            bidx = len(bitmap)
+            bitmap.extend(data)
+        if 0xE00A <= cp <= PUA_LAST:
+            # Keep the text column aligned even when a long caption needs the small font.
+            adv = 15
+            ox = (adv - gw) // 2
+            oy = 5 - (gh + 1) // 2
         dscs.append((bidx, adv * 16, gw, gh, ox, oy))
 
     lines: list[str] = []

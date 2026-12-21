@@ -2789,20 +2789,31 @@ static void format_setting_val(const ui_model_t *m, int idx, char *val, int vcap
 static void bind_settings(const ui_model_t *m)
 {
     uint8_t lang = m->cfg.lang;
-    /* i18n labels of every row but Audio output/Auto sync/Auto off (BT=1 inserts those at UI_SET_ROW_AOUT..UI_SET_ROW_AUTO_OFF) */
-    static const ui_str_id_t label_ids[] = {
-        UI_STR_SET_SOUND, UI_STR_SET_MICS, UI_STR_SET_VOR,
-        UI_STR_SET_BRIGHTNESS, UI_STR_SET_SCREEN_OFF, UI_STR_SET_CLOCK,
-        UI_STR_SET_SKIP, UI_STR_SET_LANGUAGE, UI_STR_SET_USB_DISK, UI_STR_SET_ABOUT
+    static const struct {
+        ui_icon_t icon;
+        ui_str_id_t label;
+    } settings[] = {
+        { UI_ICON_EQUALIZER, UI_STR_SET_SOUND },
+        { UI_ICON_SET_MIC, UI_STR_SET_MICS },
+        { UI_ICON_VOICE, UI_STR_SET_VOR },
+        { UI_ICON_SUN, UI_STR_SET_BRIGHTNESS },
+        { UI_ICON_MOON, UI_STR_SET_SCREEN_OFF },
+        { UI_ICON_CLOCK, UI_STR_SET_CLOCK },
+        { UI_ICON_SKIP, UI_STR_SET_SKIP },
+        { UI_ICON_GLOBE, UI_STR_SET_LANGUAGE },
+        { UI_ICON_SET_USB, UI_STR_SET_USB_DISK },
+#ifdef UI_SET_ROW_AOUT
+        [UI_SET_ROW_AOUT] = { UI_ICON_OUTPUT, 0 },
+        [UI_SET_ROW_AUTO_SYNC] = { UI_ICON_SYNC, 0 },
+        [UI_SET_ROW_AUTO_OFF] = { UI_ICON_POWER, 0 },
+#endif
+        [UI_SET_ROW_ABOUT] = { UI_ICON_PINECONE, UI_STR_SET_ABOUT },
 #ifdef UI_SET_HSPROBE
-        , UI_STR_SET_HSPROBE, UI_STR_SET_DEBUG
+        [UI_SET_HSPROBE] = { UI_ICON_SET_HP, UI_STR_SET_HSPROBE },
+        [UI_SET_DEBUG] = { UI_ICON_DIAGNOSTICS, UI_STR_SET_DEBUG },
 #endif
     };
-#ifdef UI_SET_ROW_AOUT
-    _Static_assert(sizeof(label_ids) / sizeof(label_ids[0]) == UI_SET_COUNT - 3, "Settings label table");
-#else
-    _Static_assert(sizeof(label_ids) / sizeof(label_ids[0]) == UI_SET_COUNT, "Settings label table");
-#endif
+    _Static_assert(sizeof(settings) / sizeof(settings[0]) == UI_SET_COUNT, "Settings row table");
     int sel_disp = m->set_sel;
     if (sel_disp < 0) sel_disp = 0;
     if (sel_disp > UI_SET_COUNT - 1) sel_disp = UI_SET_COUNT - 1;
@@ -2842,26 +2853,16 @@ static void bind_settings(const ui_model_t *m)
         if (lv_label_get_long_mode(vals[r]) != LV_LABEL_LONG_CLIP) {
             lv_label_set_long_mode(vals[r], LV_LABEL_LONG_CLIP);
         }
-        if (idx == UI_SET_ROW_ABOUT) {
-            char about[40];
-            lv_snprintf(about, sizeof(about), "%s %s", ui_icon_glyph(UI_ICON_PINECONE), ui_tr_lang(lang, UI_STR_SET_ABOUT));
-            set_changed_text(lbls[r], about);
+        const char *label;
 #ifdef UI_SET_ROW_AOUT
-        } else if (idx == UI_SET_ROW_AOUT) {
-            set_changed_text(lbls[r], ui_tr_bt_lang(lang, UI_BT_STR_AUDIO_OUTPUT));
-        } else if (idx == UI_SET_ROW_AUTO_SYNC) {
-            set_changed_text(lbls[r], ui_tr_bt_lang(lang, UI_BT_STR_AUTO_SYNC));
-        } else if (idx == UI_SET_ROW_AUTO_OFF) {
-            set_changed_text(lbls[r], ui_tr_bt_lang(lang, UI_BT_STR_AUTO_OFF));
+        if (idx == UI_SET_ROW_AOUT) label = ui_tr_bt_lang(lang, UI_BT_STR_AUDIO_OUTPUT);
+        else if (idx == UI_SET_ROW_AUTO_SYNC) label = ui_tr_bt_lang(lang, UI_BT_STR_AUTO_SYNC);
+        else if (idx == UI_SET_ROW_AUTO_OFF) label = ui_tr_bt_lang(lang, UI_BT_STR_AUTO_OFF);
+        else
 #endif
-        } else {
-#ifdef UI_SET_ROW_AOUT
-            int label_idx = idx > UI_SET_ROW_AUTO_OFF ? idx - 3 : idx;
-#else
-            int label_idx = idx;
-#endif
-            set_changed_text(lbls[r], ui_tr_lang(lang, label_ids[label_idx]));
-        }
+            label = ui_tr_lang(lang, settings[idx].label);
+        char caption[64];
+        lv_snprintf(caption, sizeof(caption), "%s %s", ui_icon_glyph(settings[idx].icon), label);
 
         char val_buf[32];
         if (idx == 5 && sel && m->set_edit_clock != 0u) {
@@ -2880,6 +2881,10 @@ static void bind_settings(const ui_model_t *m)
         int32_t vx = 146 - vw;
         int32_t lw = vx - 8;
         if (lw < 36) lw = 36;
+        bool compact = text_w(caption, &ui_font_md) > lw;
+        set_changed_text_font(lbls[r], compact ? &ui_font_sm : &ui_font_md);
+        set_changed_y(lbls[r], compact ? 1 : -2);
+        set_changed_text(lbls[r], caption);
         set_changed_width(lbls[r], lw);
         set_changed_x(vals[r], vx);
         set_changed_width(vals[r], vw);
@@ -2946,6 +2951,8 @@ static void bind_list(const ui_model_t *m)
         if (lv_label_get_long_mode(vals[r]) != LV_LABEL_LONG_CLIP) {
             lv_label_set_long_mode(vals[r], LV_LABEL_LONG_CLIP);
         }
+        set_changed_text_font(lbls[r], &ui_font_md);
+        set_changed_y(lbls[r], -2);
         set_changed_text(lbls[r], m->list_lbl[idx]);
         set_changed_text(vals[r], m->list_val[idx]);
         uint32_t vcol = cols[m->list_val_col[idx] & 3u];

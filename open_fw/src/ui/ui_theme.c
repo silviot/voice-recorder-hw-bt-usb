@@ -282,6 +282,20 @@ const char *ui_icon_glyph(ui_icon_t icon)
     case UI_ICON_USB:     return "\xEE\x80\x89"; /* U+E009 PUA USB */
     case UI_ICON_MIC:     return "\xEE\x80\x87"; /* U+E007 PUA microphone */
     case UI_ICON_PINECONE: return "\xEE\x80\x88"; /* U+E008 PUA Pinecone */
+    case UI_ICON_EQUALIZER:    return "\xEE\x80\x8A";
+    case UI_ICON_VOICE:        return "\xEE\x80\x8B";
+    case UI_ICON_SUN:          return "\xEE\x80\x8C";
+    case UI_ICON_MOON:         return "\xEE\x80\x8D";
+    case UI_ICON_CLOCK:        return "\xEE\x80\x8E";
+    case UI_ICON_SKIP:         return "\xEE\x80\x8F";
+    case UI_ICON_GLOBE:        return "\xEE\x80\x90";
+    case UI_ICON_OUTPUT:       return "\xEE\x80\x91";
+    case UI_ICON_SYNC:         return "\xEE\x80\x92";
+    case UI_ICON_POWER:        return "\xEE\x80\x93";
+    case UI_ICON_DIAGNOSTICS:  return "\xEE\x80\x94";
+    case UI_ICON_SET_MIC:      return "\xEE\x80\x95";
+    case UI_ICON_SET_USB:      return "\xEE\x80\x96";
+    case UI_ICON_SET_HP:       return "\xEE\x80\x97";
     default:              return "";
     }
 }

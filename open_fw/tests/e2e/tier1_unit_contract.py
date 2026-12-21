@@ -1173,13 +1173,13 @@ def t1_f12_05(w: Path) -> Tuple[bool, str]:
 
 
 # =============================================================================
-# Feature #13: 10 PUA Vector-Rasterized Glyphs
+# Feature #13: 24 PUA Vector-Rasterized Glyphs
 # =============================================================================
 
 def t1_f13_01(w: Path) -> Tuple[bool, str]:
     res = ec.run_json_cmd([str(ec.PROBES.get_ui_probe(1)), "fonts"])
-    sm_ok = len(res["sm"]) == 10 and all(g["ok"] == 1 and g["w"] > 0 and g["h"] > 0 and g["adv"] > 0 for g in res["sm"])
-    md_ok = len(res["md"]) == 10 and all(g["ok"] == 1 and g["w"] > 0 and g["h"] > 0 and g["adv"] > 0 for g in res["md"])
+    sm_ok = len(res["sm"]) == 24 and all(g["ok"] == 1 and g["w"] > 0 and g["h"] > 0 and g["adv"] > 0 for g in res["sm"])
+    md_ok = len(res["md"]) == 24 and all(g["ok"] == 1 and g["w"] > 0 and g["h"] > 0 and g["adv"] > 0 for g in res["md"])
     return sm_ok and md_ok, f"sm={res['sm']}, md={res['md']}"
 
 
@@ -1189,12 +1189,12 @@ def t1_f13_02(w: Path) -> Tuple[bool, str]:
     assert m, "EXTRA_CODEPOINTS not found"
     cps = ast.literal_eval("[" + m.group(1) + "]")
     strictly_asc = all(cps[i] < cps[i + 1] for i in range(len(cps) - 1))
-    has_pua = all((0xE000 + k) in cps for k in range(10))     # U+E000..U+E009 (including Pinecone and USB)
+    has_pua = all((0xE000 + k) in cps for k in range(24))     # U+E000..U+E017 (including Pinecone and USB)
 
     c_txt = (ec.OPEN_FW_DIR / "src" / "ui" / "ui_fonts.c").read_text(encoding="utf-8")
     ul_matches = re.findall(r"ui_font_(sm|md|lg)_unicode_list\[\]\s*=\s*\{([^}]+)\}", c_txt, re.S)
     c_asc = len(ul_matches) == 3
-    non_pua_cps = [c for c in cps if not (0xE000 <= c <= 0xE009)]
+    non_pua_cps = [c for c in cps if not (0xE000 <= c <= 0xE017)]
     for sz_name, blk in ul_matches:
         vals = [int(x, 16) for x in re.findall(r"0x[0-9A-Fa-f]+", blk)]
         want_len = len(non_pua_cps) if sz_name == "lg" else len(cps)

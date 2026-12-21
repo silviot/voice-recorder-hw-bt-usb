@@ -57,6 +57,20 @@ typedef enum {
     UI_ICON_MUSIC,
     UI_ICON_SHUFFLE,
     UI_ICON_PINECONE,
+    UI_ICON_EQUALIZER,
+    UI_ICON_VOICE,
+    UI_ICON_SUN,
+    UI_ICON_MOON,
+    UI_ICON_CLOCK,
+    UI_ICON_SKIP,
+    UI_ICON_GLOBE,
+    UI_ICON_OUTPUT,
+    UI_ICON_SYNC,
+    UI_ICON_POWER,
+    UI_ICON_DIAGNOSTICS,
+    UI_ICON_SET_MIC,
+    UI_ICON_SET_USB,
+    UI_ICON_SET_HP,
 } ui_icon_t;
 
 /* =========================================================================

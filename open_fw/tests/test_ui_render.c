@@ -694,10 +694,10 @@ static void check_bt_ui(ui_model_t *m)
 
 static void check_m3_ui(const ui_model_t *base)
 {
-    /* 1. PUA glyphs U+E000..U+E009 in sm/md fonts + excluded from lg + icon helpers */
+    /* 1. PUA glyphs U+E000..U+E017 in sm/md fonts + excluded from lg + icon helpers */
     {
         const lv_font_t *fonts[2] = { &ui_font_sm, &ui_font_md };
-        for (uint32_t cp = 0xE000u; cp <= 0xE009u; cp++) {
+        for (uint32_t cp = 0xE000u; cp <= 0xE017u; cp++) {
             lv_font_glyph_dsc_t gd;
             for (int fi = 0; fi < 2; fi++) {
                 assert(lv_font_get_glyph_dsc(fonts[fi], &gd, cp, 0u));
@@ -1416,7 +1416,9 @@ static void check_m3_ui(const ui_model_t *base)
             lm.set_sel = 0;
             ui_render_screen(UI_SCR_SETTINGS, &lm);
             assert(strncmp(lv_label_get_text(objects.set_bar_l), "Einstell", 8) == 0);
-            assert(strcmp(lv_label_get_text(objects.set_lbl_0), ui_tr_lang(UI_LANG_DE, UI_STR_SET_SOUND)) == 0);
+            const char *sound = lv_label_get_text(objects.set_lbl_0);
+            assert(strncmp(sound, ui_icon_glyph(UI_ICON_EQUALIZER), 3) == 0 && sound[3] == ' ');
+            assert(strcmp(sound + 4, ui_tr_lang(UI_LANG_DE, UI_STR_SET_SOUND)) == 0);
             assert(ui_i18n_get_lang() == UI_LANG_FR);
             ui_i18n_set_lang(UI_LANG_EN);
         }
@@ -2357,6 +2359,22 @@ int main(int argc, char **argv)
     before = g_written_pixels;
     ui_render_screen(UI_SCR_SETTINGS, &m);
     assert(g_written_pixels == before);
+
+    /* Every setting retains its own pictogram as the three labels are recycled. */
+    unsigned seen_icons = 0;
+    for (int i = 0; i < UI_SET_COUNT; ++i) {
+        m.set_sel = i;
+        m.set_scroll = i > 2 ? i - 2 : 0;
+        ui_render_screen(UI_SCR_SETTINGS, &m);
+        lv_obj_t *labels[] = { objects.set_lbl_0, objects.set_lbl_1, objects.set_lbl_2 };
+        const unsigned char *caption = (const unsigned char *)lv_label_get_text(labels[i - m.set_scroll]);
+        assert(caption[0] == 0xEE && caption[1] == 0x80 && caption[2] >= 0x80 && caption[2] <= 0x97);
+        assert(caption[3] == ' ' && caption[4]);
+        unsigned bit = 1u << (caption[2] - 0x80);
+        assert(!(seen_icons & bit));
+        seen_icons |= bit;
+    }
+    m.set_sel = 0;
 
     /* Negative set_scroll guard must not read out of bounds */
     m.set_scroll = -1;
