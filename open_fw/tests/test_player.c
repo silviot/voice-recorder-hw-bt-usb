@@ -1903,29 +1903,34 @@ static void test_m4_player_loop_behaviors(void)
     channels = 2u;
     time_limit_ms = 8000u;
 
-    /* 1. track_first == 1: short tap (<350 ms) RIGHT -> returns 1; short tap LEFT at <3 s -> returns -1 */
-    {
+    /* 1. Track mode and Music with the default jump setting: short tap (<350 ms) RIGHT -> returns 1; short tap LEFT at <3 s -> returns -1 */
+    for (int music = 0; music <= 1; ++music) {
+        const char *dir = music ? "/music" : "/record";
+        test_wav_path = music ? "/music/test.wav" : NULL;
         static const press_t p_next[] = { { KEY_RIGHT, 100u, 200u } };
         ui_model_t m = {0};
         m.cfg.spk_vol = 18u;
-        m.player_track_first = 1u;
+        m.play_lib = music ? OPENFW_LIB_MUSIC : OPENFW_LIB_FILES;
+        m.player_track_first = !music;
         m.play_has_next = 1u;
         dial_presses = p_next;
         dial_npress = 1u;
         reset_run(dial_script);
-        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == 1);
+        assert(openfw_play_file_ui(&vol, dir, "test.wav", &m) == 1);
         assert(now_ms >= 200u && now_ms < 450u);
 
         static const press_t p_prev[] = { { KEY_LEFT, 100u, 200u } };
         memset(&m, 0, sizeof(m));
         m.cfg.spk_vol = 18u;
-        m.player_track_first = 1u;
+        m.play_lib = music ? OPENFW_LIB_MUSIC : OPENFW_LIB_FILES;
+        m.player_track_first = !music;
         m.play_has_prev = 1u;
         m.play_file.resume_sec = 1u;
         dial_presses = p_prev;
         dial_npress = 1u;
         reset_run(dial_script);
-        assert(openfw_play_file_ui(&vol, "/record", "test.wav", &m) == -1);
+        assert(openfw_play_file_ui(&vol, dir, "test.wav", &m) == -1);
+        test_wav_path = NULL;
     }
 
     /* 2. track_first == 1: short tap LEFT at >= 3 s restarts at 0:00 (even with play_has_prev == 0!) */

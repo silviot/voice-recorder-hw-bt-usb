@@ -159,7 +159,7 @@ typedef enum {
 #define UI_LIST_ROWS      12        /* UI_SCR_LIST rows (title + 3 visible, scrolled) */
 
 typedef enum {
-    UI_SKIP_JUMP = 0,        /* LEFT/RIGHT tap: jump UI_JUMP_SEC; hold: the player speed dial (settings.bin value 0) */
+    UI_SKIP_JUMP = 0,        /* LEFT/RIGHT tap: jump UI_JUMP_SEC (Music skips tracks); hold: the player speed dial (settings.bin value 0) */
     UI_SKIP_LEGACY_10_30,    /* old 10/30 s skip setting, loaded as UI_SKIP_JUMP */
     UI_SKIP_TRACK,           /* LEFT/RIGHT tap: change file; hold: scrub */
 } ui_skip_mode_t;

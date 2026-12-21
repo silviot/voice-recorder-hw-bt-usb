@@ -2693,7 +2693,7 @@ static void bind_player(const ui_model_t *m, bool entering)
     if (m->play_state == 2u) {
         set_changed_text(objects.player_footer, ui_tr_lang(lang, m->play_has_next ? UI_STR_OK_REPLAY_NEXT : UI_STR_OK_REPLAY));
     } else {
-        if (speed == 0 && (m->player_track_first || m->cfg.skip_mode == UI_SKIP_TRACK)) {
+        if (speed == 0 && (music || m->player_track_first || m->cfg.skip_mode == UI_SKIP_TRACK)) {
             lv_snprintf(ftxt, sizeof(ftxt), "\xE2\x97\x80 %s \xC2\xB7 OK %s \xC2\xB7 \xE2\x96\xB6 %s",
                         ui_tr_lang(lang, UI_STR_PREV), ui_tr_lang(lang, (m->play_state == 0u) ? UI_STR_PAUSE : UI_STR_PLAY),
                         ui_tr_lang(lang, UI_STR_NEXT));

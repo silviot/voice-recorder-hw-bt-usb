@@ -1037,12 +1037,21 @@ static void check_m3_ui(const ui_model_t *base)
         assert(strcmp(lv_label_get_text(objects.player_footer),
                       "\xE2\x97\x80 Prev \xC2\xB7 OK Pause \xC2\xB7 \xE2\x96\xB6 Next") == 0);
 
+        /* Music keeps the track hints even with the default speed dial. */
+        pm.play_lib = OPENFW_LIB_MUSIC;
+        pm.cfg.skip_mode = UI_SKIP_JUMP;
+        pm.player_track_first = 0u;
+        ui_render_screen(UI_SCR_PLAYER, &pm);
+        assert(strstr(lv_label_get_text(objects.player_footer), "Prev"));
+        assert(strstr(lv_label_get_text(objects.player_footer), "Next"));
         pm.play_scrub_speed = 2;
         ui_render_screen(UI_SCR_PLAYER, &pm);
         assert(strncmp(lv_label_get_text(objects.play_bar_l), "Fast", 4) == 0);
         assert(strstr(lv_label_get_text(objects.player_footer), "4\xC3\x97") != NULL);
         pm.play_scrub_speed = 0;
 
+        pm.play_lib = base->play_lib;
+        pm.player_track_first = 1u;
         /* Narrow < 24 px context omission guard */
         pm.play_is_shuffle = 0u;
         strcpy(pm.play_ctx_tag, "123/4567890");

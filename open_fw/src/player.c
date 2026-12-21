@@ -4532,6 +4532,15 @@ int openfw_play_file_ui(exfat_vol_t *vol, const char *dir_path, const char *wav_
                 }
             }
         }
+#endif
+        /* Music taps skip tracks on both the device and the headset. Keep the
+         * configured hold/release behaviour and speed-dial steps unchanged.
+         * Resolve before the paused/dead-route checks below. */
+        if (m->play_lib == OPENFW_LIB_MUSIC && !(scrub.speed && scrub.target != 1)) {
+            if (act == PLAYER_ACT_JUMP_FWD) act = PLAYER_ACT_TRACK_NEXT;
+            else if (act == PLAYER_ACT_JUMP_BACK) act = PLAYER_ACT_TRACK_PREV;
+        }
+#if PLAYER_BT
         if (prot_paused) {
             player_drop_resume_key(&act, &keys);
         } else {

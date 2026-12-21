@@ -20,10 +20,11 @@
  *                 and holding >= PLAYER_OK_HOLD_MS toggles the .cwx view once.
  *   BACK          leave the player
  *   VOL+/VOL-     one step on press, then auto-repeat while held
- *   LEFT/RIGHT    in jump mode (track_first == 0, Books and Recordings with Skip: Jump):
+ *   LEFT/RIGHT    in jump mode (track_first == 0, Skip: Jump):
  *                 at 1x (dial == 0, playing or paused) a tap, released before
  *                 PLAYER_TRACK_HOLD_MS, jumps UI_JUMP_SEC back / forward on release
- *                 (JUMP_BACK/FWD); holding PLAYER_TRACK_HOLD_MS enters the speed dial that
+ *                 (JUMP_BACK/FWD). Music maps these taps to TRACK_PREV/NEXT.
+ *                 Holding PLAYER_TRACK_HOLD_MS enters the speed dial that
  *                 way (SEEK_BACK/FWD) and steps it again every PLAYER_KEY_STEP_MS while held.
  *                 In the dial (dial != 0, see player_keys_set_dial()) a press steps the speed
  *                 at once (-64x .. -1x, 1x .. 64x, see ui_speed_step()) and repeats every

@@ -337,6 +337,12 @@ def t4_04(w: Path) -> Tuple[bool, str]:
         library.write_bytes("/cassini", "last_loc.bin", ec.build_ofl2(
             2, [empty, empty, (folder, "01_First.wav", 0, 1, 2, 1, 0)]))
         last = _press_seq("LEFT", 2300) + _press_seq("ENTER", 2500)
+        # Music taps skip tracks even with the default 10-second jump setting.
+        taps = last + _press_seq("RIGHT", 2950) + ["snap:next@3350"]
+        taps += _press_seq("LEFT", 3500) + ["snap:prev@3900"]
+        nxt, prev = ec.run_fw_sim(card, events=taps, end_ms=4100)["snaps"]
+        if "Second" not in nxt["player_date"] or "First" not in prev["player_date"]:
+            return False, f"{folder} tap NEXT/PREV: {nxt['player_date']} / {prev['player_date']}"
         play = ec.run_fw_sim(card, events=last + ["snap:first@3000", "snap:second@7100"]
                              + _press_seq("BACK", 7900), end_ms=8300, out_img=saved)
         first, second = play["snaps"]
