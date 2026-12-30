@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include "audio_dsp.h"
+#include "board_config.h"
 #include "openfw_fs.h"
 
 #ifndef OPENFW_UNATTENDED_DEV
@@ -286,8 +287,13 @@ void     lcd_draw_char_2x(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t 
 void     lcd_draw_str_2x(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg);
 void     lcd_draw_u32(uint16_t x, uint16_t y, uint32_t v, uint16_t fg, uint16_t bg);
 void     lcd_draw_hex(uint16_t x, uint16_t y, uint32_t v, uint8_t digits, uint16_t fg, uint16_t bg);
-/* Landscape hardware scroll ring: 160 visible columns + 2 hidden GRAM lines. */
+/* Landscape hardware scroll ring: 160 visible columns + 2 hidden GRAM lines on the ST7735S.
+ * No hidden lines are known on the JD9850 panel, so ui_port.c switches screens without the push. */
+#if BOARD_LCD_JD9850
+#define LCD_HSCROLL_LINES 160u
+#else
 #define LCD_HSCROLL_LINES 162u
+#endif
 void     lcd_hscroll_set(uint16_t offset);
 
 /* 1-Bit SDIO / microSD Block Driver (sdio.c) */

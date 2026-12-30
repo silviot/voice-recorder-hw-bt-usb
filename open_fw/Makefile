@@ -120,6 +120,15 @@ $(error LOGS=0 cannot be combined with BT_LOGS=1)
 endif
 endif
 CFLAGS   += -DOPENFW_LOGS=$(LOGS)
+
+# LCD_PANEL=jd9850 builds for units whose panel controller has ID bytes 98 50 (see board_config.h).
+# Use a separate BUILD_DIR per panel.
+LCD_PANEL ?= st7735s
+ifeq ($(LCD_PANEL),jd9850)
+CFLAGS   += -DBOARD_LCD_JD9850=1
+else ifneq ($(LCD_PANEL),st7735s)
+$(error LCD_PANEL must be st7735s or jd9850)
+endif
 # Opt-in wall-clock profiling of compressed playback on the developer recorder.
 ifeq ($(PROFILE_PLAY),1)
 ifneq ($(LOGS),1)
