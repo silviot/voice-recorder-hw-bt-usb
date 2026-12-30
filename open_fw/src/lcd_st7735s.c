@@ -279,8 +279,54 @@ uint64_t lcd_init_begin(void)
 #endif
 }
 
+#if BOARD_LCD_JD9850
+/* Register values this panel needs, observed from its factory firmware: { cmd, len, data... }. */
+static const uint8_t s_jd9850_init[] = {
+    0xDFu, 2u, 0x98u, 0x50u,                                 /* unlock / controller ID */
+    0xDEu, 1u, 0x00u,                                        /* register page 0 */
+    0xB2u, 1u, 0x17u,
+    0xB7u, 2u, 0x1Eu, 0x1Eu,
+    0xB9u, 3u, 0x17u, 0x03u, 0x00u,
+    0xBBu, 6u, 0x6Cu, 0x55u, 0xA2u, 0xBBu, 0x7Fu, 0xEFu,
+    0xC1u, 5u, 0x22u, 0x1Bu, 0x6Au, 0x1Bu, 0x6Au,
+    0xC3u, 8u, 0x01u, 0xA8u, 0xFEu, 0x3Fu, 0x87u, 0xF2u, 0xA4u, 0xA4u,
+    0xC4u, 7u, 0x00u, 0x00u, 0x50u, 0x49u, 0x44u, 0x35u, 0x16u,
+    0xC8u, 32u,                                              /* gamma */
+    0x7Fu, 0x74u, 0x6Cu, 0x68u, 0x29u, 0x2Bu, 0x24u, 0x24u,
+    0x20u, 0x1Eu, 0x18u, 0x07u, 0x02u, 0x00u, 0x00u, 0x80u,
+    0x3Fu, 0x34u, 0x2Cu, 0x28u, 0x29u, 0x2Bu, 0x24u, 0x24u,
+    0x20u, 0x1Eu, 0x18u, 0x07u, 0x02u, 0x00u, 0x00u, 0x80u,
+    0xD0u, 4u, 0x06u, 0x84u, 0x98u, 0x0Fu,
+    0xD3u, 2u, 0x13u, 0xFFu,
+    0xD7u, 2u, 0x6Au, 0xE0u,
+    0xDEu, 1u, 0x01u,                                        /* register page 1 */
+    0xB2u, 2u, 0x10u, 0xA2u,
+    0xB7u, 4u, 0x19u, 0x15u, 0x1Du, 0x20u,
+    0xC2u, 3u, 0x16u, 0x00u, 0xEEu,
+    0xC5u, 2u, 0x11u, 0x00u,
+    0x35u, 1u, 0x00u,                                        /* TEON */
+};
+
+static void jd9850_init_finish(void)
+{
+    for (uint32_t i = 0u; i + 1u < sizeof(s_jd9850_init); i += 2u + s_jd9850_init[i + 1u]) {
+        st7735s_write_cmd(s_jd9850_init[i]);
+        st7735s_write_bytes(&s_jd9850_init[i + 2u], s_jd9850_init[i + 1u]);
+    }
+    lcd_set_rotation(0);
+    st7735s_write_cmd(0x3Au); /* COLMOD: 16-bit RGB565 */
+    st7735s_write_u8(0x05u);
+    st7735s_write_cmd(0x11u); /* SLPOUT again, as the factory sequence does */
+    mdelay(120u);
+    lcd_fill_rect(0u, 0u, LCD_WIDTH, LCD_HEIGHT, 0u); /* no edge snow at DISPON */
+    st7735s_write_cmd(0x29u); /* DISPON */
+    mdelay(10u);
+}
+#endif
+
 void lcd_init_finish(uint64_t t_slpout_us)
 {
+#if !BOARD_LCD_JD9850
     static const uint8_t init_b1[] = { 0x05u, 0x3Au, 0x3Au };
     static const uint8_t init_b3[] = { 0x05u, 0x3Au, 0x3Au, 0x05u, 0x3Au, 0x3Au };
     static const uint8_t init_c0[] = { 0x62u, 0x02u, 0x04u };
@@ -295,6 +341,7 @@ void lcd_init_finish(uint64_t t_slpout_us)
         0x10u, 0x0Eu, 0x03u, 0x03u, 0x0Fu, 0x06u, 0x02u, 0x08u,
         0x0Au, 0x13u, 0x26u, 0x36u, 0x00u, 0x0Du, 0x0Eu, 0x10u,
     };
+#endif
 
 #ifdef OPENFW_HOST_MMIO
     (void)t_slpout_us;
@@ -306,6 +353,9 @@ void lcd_init_finish(uint64_t t_slpout_us)
     }
 #endif
 
+#if BOARD_LCD_JD9850
+    jd9850_init_finish();
+#else
     st7735s_write_cmd(0xB1u);
     st7735s_write_bytes(init_b1, sizeof(init_b1));
     st7735s_write_cmd(0xB2u);
@@ -351,6 +401,7 @@ void lcd_init_finish(uint64_t t_slpout_us)
     }
     st7735s_write_cmd(0x29u); /* DISPON */
     mdelay(10u);
+#endif
 }
 
 void lcd_init(void)
@@ -358,6 +409,23 @@ void lcd_init(void)
     lcd_init_finish(lcd_init_begin());
 }
 
+#if BOARD_LCD_JD9850
+/* Portrait addressing starts at (0, 0) in the factory firmware. Landscape clears MX, so a
+ * controller RAM wider than the 80-column glass would show up as a row offset here. */
+#ifndef LCD_JD9850_LANDSCAPE_Y_OFF
+#define LCD_JD9850_LANDSCAPE_Y_OFF 0u
+#endif
+
+void lcd_set_rotation(int landscape)
+{
+    st7735s_write_cmd(0x36u); /* MADCTL */
+    st7735s_write_u8(landscape ? 0xB0u : 0xD0u); /* MY=1, ML=1, RGB; MV=1 or MX=1 */
+    g_lcd_w     = landscape ? LCD_HEIGHT : LCD_WIDTH;
+    g_lcd_h     = landscape ? LCD_WIDTH : LCD_HEIGHT;
+    g_lcd_x_off = 0u;
+    g_lcd_y_off = landscape ? LCD_JD9850_LANDSCAPE_Y_OFF : 0u;
+}
+#else
 void lcd_set_rotation(int landscape)
 {
     st7735s_write_cmd(0x36u); /* MADCTL */
@@ -375,6 +443,7 @@ void lcd_set_rotation(int landscape)
         g_lcd_y_off = 1u; /* 162-row GRAM -> 1 px margin on top/bottom */
     }
 }
+#endif
 
 /*
  * Landscape horizontal hardware scroll (ST7735S VSCRDEF 33h / VSCSAD 37h).

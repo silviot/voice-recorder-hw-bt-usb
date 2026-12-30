@@ -98,6 +98,9 @@ make -C open_fw LOGS=1 all update-up
 python3 tools/dev_cycle.py flash --provision-sd
 ```
 
+> [!NOTE]
+> **Two screen controllers exist.** Some recorders whose factory firmware also says `pen133_2.0.65` have a different LCD controller (ID bytes `98 50`, probably a Jadard JD9850) instead of the ST7735S. For those, run `make -C open_fw LOGS=1 LCD_PANEL=jd9850 all update-up`, then flash as above without `--build` (which rebuilds for the ST7735S). Run `make -C open_fw clean` when you switch panels. One known sign: the factory `FIRM` partition in `inspect_fw.py dumps/firmware_2M.bin` is `0x188F2C` bytes, not `0x165E8C`.
+
 *(If you do not want Bluetooth support, build with `make -C open_fw BT=0 LOGS=1 all update-up` instead.)*
 
 What `flash --provision-sd` does:

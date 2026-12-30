@@ -42,6 +42,14 @@
 #define BOARD_DISP_COLOR_DEPTH  16
 #endif
 
+/* Panel controller. Units with the same stock version string (pen133_2.0.65) ship with either:
+ *   0: ST7735S (default)
+ *   1: a controller with ID bytes 98 50 (probably Jadard JD9850); build with LCD_PANEL=jd9850.
+ * Bus pins, crossbar and reset are identical. The bus has no RD# line, so it cannot be probed. */
+#ifndef BOARD_LCD_JD9850
+#define BOARD_LCD_JD9850        0
+#endif
+
 /* Full-screen draw buffer (160 * 80 * 2 B = 25.6 KiB SRAM): single-pass render, fastest animations */
 #ifndef BOARD_DISP_BUF_LINES
 #define BOARD_DISP_BUF_LINES    80
